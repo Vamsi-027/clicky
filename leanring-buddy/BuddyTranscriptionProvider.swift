@@ -52,7 +52,7 @@ enum BuddyTranscriptionProviderFactory {
         let openAIProvider = OpenAIAudioTranscriptionProvider()
 
         if preferredProvider == .appleSpeech {
-            return AppleSpeechTranscriptionProvider()
+            return makeOnDeviceAppleProvider()
         }
 
         if preferredProvider == .assemblyAI {
@@ -93,6 +93,18 @@ enum BuddyTranscriptionProviderFactory {
 
         if openAIProvider.isConfigured {
             return openAIProvider
+        }
+
+        return AppleSpeechTranscriptionProvider()
+    }
+
+    /// On macOS 26+, uses Apple's newer SpeechAnalyzer engine (more accurate),
+    /// which itself falls back to the older SFSpeechRecognizer engine while
+    /// its model downloads or if this Mac can't run it. Older macOS versions
+    /// go straight to the SFSpeechRecognizer-based provider.
+    private static func makeOnDeviceAppleProvider() -> any BuddyTranscriptionProvider {
+        if #available(macOS 26.0, *) {
+            return AppleSpeechAnalyzerTranscriptionProvider()
         }
 
         return AppleSpeechTranscriptionProvider()
