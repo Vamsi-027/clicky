@@ -11,7 +11,7 @@ Clicky sends every push-to-talk recording to AssemblyAI through the Cloudflare W
 - Push-to-talk speech is transcribed on the Mac by default.
 - On macOS 26 and later, use Apple's newer SpeechAnalyzer engine, which is more accurate than the older one.
 - On older macOS (the app supports 14.2+), fall back to the Apple Speech code that is already in the app.
-- AssemblyAI and OpenAI stay available by changing one Info.plist value.
+- AssemblyAI and OpenAI stay available by changing one Info.plist value. (Update 2026-12-04: AssemblyAI was later removed entirely at Vamsi's request; OpenAI remains.)
 
 ## Non-goals
 
