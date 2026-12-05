@@ -6,18 +6,43 @@
 import Foundation
 
 /// Claude API helper with streaming for progressive text display.
-class ClaudeAPI {
+/// Talks either to the Clicky Cloudflare Worker (which adds the Anthropic
+/// key server-side) or, when the user pasted their own Anthropic key,
+/// straight to the Anthropic API.
+class ClaudeAPI: BuddyChatProvider {
+    private static let anthropicMessagesEndpointURLString = "https://api.anthropic.com/v1/messages"
+
     private static let tlsWarmupLock = NSLock()
     private static var hasStartedTLSWarmup = false
 
     private let apiURL: URL
     var model: String
     private let session: URLSession
+    /// The user's own Anthropic key. Nil when requests go through the Worker.
+    private let anthropicAPIKey: String?
 
     init(proxyURL: String, model: String = "claude-sonnet-4-6") {
         self.apiURL = URL(string: proxyURL)!
         self.model = model
+        self.anthropicAPIKey = nil
+        self.session = Self.makeURLSession()
 
+        // Fire a lightweight HEAD request in the background to pre-establish the TLS
+        // connection. This caches the TLS session ticket so the first real API call
+        // (which carries a large image payload) doesn't need a cold TLS handshake.
+        warmUpTLSConnectionIfNeeded()
+    }
+
+    /// Calls the Anthropic API directly with a key the user pasted into the
+    /// panel. The key stays on this Mac and is billed to the user's account.
+    init(anthropicAPIKey: String, model: String) {
+        self.apiURL = URL(string: Self.anthropicMessagesEndpointURLString)!
+        self.model = model
+        self.anthropicAPIKey = anthropicAPIKey
+        self.session = Self.makeURLSession()
+    }
+
+    private static func makeURLSession() -> URLSession {
         // Use .default instead of .ephemeral so TLS session tickets are cached.
         // Ephemeral sessions do a full TLS handshake on every request, which causes
         // transient -1200 (errSSLPeerHandshakeFail) errors with large image payloads.
@@ -28,12 +53,7 @@ class ClaudeAPI {
         config.waitsForConnectivity = true
         config.urlCache = nil
         config.httpCookieStorage = nil
-        self.session = URLSession(configuration: config)
-
-        // Fire a lightweight HEAD request in the background to pre-establish the TLS
-        // connection. This caches the TLS session ticket so the first real API call
-        // (which carries a large image payload) doesn't need a cold TLS handshake.
-        warmUpTLSConnectionIfNeeded()
+        return URLSession(configuration: config)
     }
 
     private func makeAPIRequest() -> URLRequest {
@@ -41,7 +61,39 @@ class ClaudeAPI {
         request.httpMethod = "POST"
         request.timeoutInterval = 120
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let anthropicAPIKey {
+            request.setValue(anthropicAPIKey, forHTTPHeaderField: "x-api-key")
+            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            if Self.modelSupportsServerSideRefusalFallback(model) {
+                request.setValue("server-side-fallback-2026-07-01", forHTTPHeaderField: "anthropic-beta")
+            }
+        }
         return request
+    }
+
+    /// Opus 5.5 and Sonnet 5.5 can decline a request through a safety
+    /// classifier; with server-side fallbacks Anthropic retries it on another
+    /// model instead of returning an empty reply. Haiku has no fallback.
+    private static func modelSupportsServerSideRefusalFallback(_ modelIdentifier: String) -> Bool {
+        return modelIdentifier == "claude-opus-5-5" || modelIdentifier == "claude-sonnet-5-5"
+    }
+
+    /// Extra request fields used only when calling Anthropic directly with
+    /// the user's key. The Worker path keeps its original request shape.
+    private func directAPIRequestFields() -> [String: Any] {
+        guard anthropicAPIKey != nil else { return [:] }
+
+        // Current Claude models always think before answering. Low effort
+        // keeps spoken replies quick, and the larger token limit leaves room
+        // for that thinking plus the short answer.
+        var directAPIRequestFields: [String: Any] = [
+            "max_tokens": 4096,
+            "output_config": ["effort": "low"]
+        ]
+        if Self.modelSupportsServerSideRefusalFallback(model) {
+            directAPIRequestFields["fallbacks"] = "default"
+        }
+        return directAPIRequestFields
     }
 
     /// Detects the MIME type of image data by inspecting the first bytes.
@@ -101,7 +153,7 @@ class ClaudeAPI {
     func analyzeImageStreaming(
         images: [(data: Data, label: String)],
         systemPrompt: String,
-        conversationHistory: [(userPlaceholder: String, assistantResponse: String)] = [],
+        conversationHistory: [(userPlaceholder: String, assistantResponse: String)],
         userPrompt: String,
         onTextChunk: @MainActor @Sendable (String) -> Void
     ) async throws -> (text: String, duration: TimeInterval) {
@@ -139,13 +191,14 @@ class ClaudeAPI {
         ])
         messages.append(["role": "user", "content": contentBlocks])
 
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "model": model,
             "max_tokens": 1024,
             "stream": true,
             "system": systemPrompt,
             "messages": messages
         ]
+        body.merge(directAPIRequestFields()) { _, directAPIValue in directAPIValue }
 
         let bodyData = try JSONSerialization.data(withJSONObject: body)
         request.httpBody = bodyData

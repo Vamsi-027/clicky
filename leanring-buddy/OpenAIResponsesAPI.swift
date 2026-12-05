@@ -1,0 +1,230 @@
+//
+//  OpenAIResponsesAPI.swift
+//  leanring-buddy
+//
+//  Streaming vision client for OpenAI's Responses API. Used two ways:
+//  with the access token from "Sign in with ChatGPT" (the request is paid
+//  for by the user's ChatGPT plan) or with a pasted OpenAI API key.
+//
+//  The ChatGPT plan route only accepts a subset of the Responses API
+//  (https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations):
+//  `store: false` and `stream: true` are required, history goes in `input`
+//  (no `previous_response_id`), the system prompt goes in `instructions`,
+//  and sampling fields like `temperature` must be left out. This client
+//  sticks to that subset for both routes so they behave the same.
+//
+
+import Foundation
+
+final class OpenAIResponsesAPI: BuddyChatProvider {
+    private static let responsesEndpointURL = URL(string: "https://api.openai.com/v1/responses")!
+
+    var model: String
+    /// Returns the bearer credential for each request: a fresh ChatGPT
+    /// access token or the user's API key.
+    private let bearerCredentialProvider: () async throws -> String
+    /// True when requests are paid for by the user's ChatGPT plan, so plan
+    /// usage-limit errors can be turned into a spoken explanation.
+    private let isUsingChatGPTPlan: Bool
+    private let session: URLSession
+
+    init(
+        model: String,
+        isUsingChatGPTPlan: Bool,
+        bearerCredentialProvider: @escaping () async throws -> String
+    ) {
+        self.model = model
+        self.isUsingChatGPTPlan = isUsingChatGPTPlan
+        self.bearerCredentialProvider = bearerCredentialProvider
+
+        // Same session setup as ClaudeAPI: cached TLS tickets for large image
+        // uploads, but no URL or cookie caching on disk.
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = 120
+        configuration.timeoutIntervalForResource = 300
+        configuration.waitsForConnectivity = true
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        self.session = URLSession(configuration: configuration)
+    }
+
+    func analyzeImageStreaming(
+        images: [(data: Data, label: String)],
+        systemPrompt: String,
+        conversationHistory: [(userPlaceholder: String, assistantResponse: String)],
+        userPrompt: String,
+        onTextChunk: @MainActor @Sendable (String) -> Void
+    ) async throws -> (text: String, duration: TimeInterval) {
+        let startTime = Date()
+
+        guard !model.isEmpty else {
+            throw BuddyChatProviderSetupError.noModelSelected
+        }
+
+        let bearerCredential = try await bearerCredentialProvider()
+
+        var inputMessages: [[String: Any]] = []
+
+        // Earlier turns are plain text: the transcript and what Clicky said.
+        for (userPlaceholder, assistantResponse) in conversationHistory {
+            inputMessages.append(["role": "user", "content": userPlaceholder])
+            inputMessages.append(["role": "assistant", "content": assistantResponse])
+        }
+
+        // Current turn: each screenshot followed by its label, then the
+        // transcript. Data URLs keep everything in one request (the ChatGPT
+        // plan route doesn't support the Files upload API).
+        var currentTurnContentParts: [[String: Any]] = []
+        for image in images {
+            currentTurnContentParts.append([
+                "type": "input_image",
+                "image_url": "data:\(Self.detectImageMediaType(for: image.data));base64,\(image.data.base64EncodedString())"
+            ])
+            currentTurnContentParts.append([
+                "type": "input_text",
+                "text": image.label
+            ])
+        }
+        currentTurnContentParts.append([
+            "type": "input_text",
+            "text": userPrompt
+        ])
+        inputMessages.append(["role": "user", "content": currentTurnContentParts])
+
+        let requestBody: [String: Any] = [
+            "model": model,
+            "instructions": systemPrompt,
+            "input": inputMessages,
+            "store": false,
+            "stream": true
+        ]
+
+        var request = URLRequest(url: Self.responsesEndpointURL)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 120
+        request.setValue("Bearer \(bearerCredential)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+
+        let requestBodyData = try JSONSerialization.data(withJSONObject: requestBody)
+        request.httpBody = requestBodyData
+        let payloadMB = Double(requestBodyData.count) / 1_048_576.0
+        print("🌐 OpenAI Responses streaming request (\(isUsingChatGPTPlan ? "ChatGPT plan" : "API key"), \(model)): \(String(format: "%.1f", payloadMB))MB, \(images.count) image(s)")
+
+        let (byteStream, response) = try await session.bytes(for: request)
+
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw NSError(domain: "OpenAIResponsesAPI", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid HTTP response"])
+        }
+
+        guard (200...299).contains(httpResponse.statusCode) else {
+            var errorBodyLines: [String] = []
+            for try await line in byteStream.lines {
+                errorBodyLines.append(line)
+            }
+            let errorBody = errorBodyLines.joined(separator: "\n")
+            throw makeError(statusCode: httpResponse.statusCode, errorDetails: Self.parseJSONObject(errorBody), rawErrorText: errorBody)
+        }
+
+        var accumulatedResponseText = ""
+        var didReceiveCompletedEvent = false
+
+        // Each SSE event carries its type inside the JSON payload, so the
+        // `event:` lines can be skipped.
+        for try await line in byteStream.lines {
+            guard line.hasPrefix("data:") else { continue }
+            let eventJSONString = line.dropFirst("data:".count).trimmingCharacters(in: .whitespaces)
+            guard eventJSONString != "[DONE]",
+                  let eventPayload = Self.parseJSONObject(eventJSONString),
+                  let eventType = eventPayload["type"] as? String else {
+                continue
+            }
+
+            switch eventType {
+            case "response.output_text.delta":
+                if let textDelta = eventPayload["delta"] as? String {
+                    accumulatedResponseText += textDelta
+                    let currentAccumulatedText = accumulatedResponseText
+                    await onTextChunk(currentAccumulatedText)
+                }
+            case "response.failed":
+                let failureDetails = (eventPayload["response"] as? [String: Any])?["error"] as? [String: Any]
+                throw makeError(statusCode: httpResponse.statusCode, errorDetails: failureDetails, rawErrorText: eventJSONString)
+            case "error":
+                throw makeError(statusCode: httpResponse.statusCode, errorDetails: eventPayload, rawErrorText: eventJSONString)
+            case "response.incomplete":
+                // Usually the output token limit. Keep the partial text
+                // rather than failing the whole reply.
+                print("⚠️ OpenAI response incomplete; using partial text")
+                didReceiveCompletedEvent = true
+            case "response.completed":
+                didReceiveCompletedEvent = true
+            default:
+                break
+            }
+
+            if didReceiveCompletedEvent { break }
+        }
+
+        // OpenAI's docs say to treat a reply as successful only after
+        // `response.completed`; anything else is an interrupted stream.
+        guard didReceiveCompletedEvent else {
+            throw NSError(
+                domain: "OpenAIResponsesAPI",
+                code: -2,
+                userInfo: [NSLocalizedDescriptionKey: "The response stream ended before it completed."]
+            )
+        }
+
+        let duration = Date().timeIntervalSince(startTime)
+        return (text: accumulatedResponseText, duration: duration)
+    }
+
+    // MARK: - Errors
+
+    /// Error codes OpenAI uses when a ChatGPT plan has no usage left for
+    /// this app, per the Sign in with ChatGPT docs.
+    private static let chatGPTPlanUsageUnavailableErrorCodes: Set<String> = [
+        "subscription_sharing_usage_limit_exceeded",
+        "subscription_sharing_usage_unavailable"
+    ]
+
+    private func makeError(statusCode: Int, errorDetails: [String: Any]?, rawErrorText: String) -> Error {
+        // The error object is either the payload itself or nested under "error".
+        let nestedErrorDetails = (errorDetails?["error"] as? [String: Any]) ?? errorDetails
+        let errorCode = nestedErrorDetails?["code"] as? String
+
+        if isUsingChatGPTPlan {
+            if let errorCode, Self.chatGPTPlanUsageUnavailableErrorCodes.contains(errorCode) {
+                return BuddyChatProviderSetupError.chatGPTUsageLimitReached
+            }
+            if statusCode == 401 {
+                return BuddyChatProviderSetupError.chatGPTSessionExpired
+            }
+        }
+
+        let errorMessage = (nestedErrorDetails?["message"] as? String) ?? rawErrorText
+        return NSError(
+            domain: "OpenAIResponsesAPI",
+            code: statusCode,
+            userInfo: [NSLocalizedDescriptionKey: "API Error (\(statusCode), \(errorCode ?? "no code")): \(errorMessage)"]
+        )
+    }
+
+    // MARK: - Helpers
+
+    private static func parseJSONObject(_ jsonString: String) -> [String: Any]? {
+        guard let jsonData = jsonString.data(using: .utf8) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: jsonData)) as? [String: Any]
+    }
+
+    /// Screen captures are JPEG; pasted images may be PNG. The declared type
+    /// has to match the bytes.
+    private static func detectImageMediaType(for imageData: Data) -> String {
+        let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47]
+        if imageData.count >= 4 && [UInt8](imageData.prefix(4)) == pngSignature {
+            return "image/png"
+        }
+        return "image/jpeg"
+    }
+}
