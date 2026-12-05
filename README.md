@@ -2,8 +2,6 @@
 
 Clicky is an AI teacher that lives as a buddy next to your cursor on your Mac. It can see your screen, talk to you, and point at things on screen. Kinda like having a real teacher sitting next to you.
 
-![Clicky — an ai buddy that lives on your mac](clicky-demo.gif)
-
 Hold **Control + Option** and ask a question. Clicky takes a screenshot, asks Claude, answers out loud, and flies its blue cursor to whatever it's talking about.
 
 ## What makes this version different
@@ -142,7 +140,7 @@ PRs and issues welcome. If you're using Claude Code, it already knows the codeba
 
 ## Credits and license
 
-Clicky was originally created by [Farza](https://github.com/farzaa/clicky) and released under the MIT license; this repo builds on that open-source version. It's MIT licensed too (see `LICENSE`).
+Clicky is MIT licensed (see `LICENSE`).
 
 Third-party pieces it uses:
 - [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) voice model — Apache 2.0
