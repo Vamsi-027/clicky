@@ -19,7 +19,7 @@ struct SpokenSentenceChunker {
     /// The first chunk may also end at a comma, colon or semicolon so the
     /// voice starts sooner, but only once it has at least this many words
     /// (shorter clauses sound clipped when spoken on their own).
-    private static let minimumWordCountForEarlyFirstClauseBreak = 5
+    private static let minimumWordCountForEarlyFirstClauseBreak = 3
 
     /// Safety valve for a very long run of text with no punctuation: break
     /// at the last space instead of waiting forever.
