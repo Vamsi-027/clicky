@@ -72,9 +72,186 @@ final class CompanionManager: ObservableObject {
     /// through this so keys never ship in the app binary.
     private static let workerBaseURL = "https://your-worker-name.your-subdomain.workers.dev"
 
-    private lazy var claudeAPI: ClaudeAPI = {
-        return ClaudeAPI(proxyURL: "\(Self.workerBaseURL)/chat", model: selectedModel)
+    /// Claude through the Cloudflare Worker. Only used when the user picks
+    /// "Clicky Worker" as their provider.
+    private lazy var workerClaudeAPI: ClaudeAPI = {
+        return ClaudeAPI(
+            proxyURL: "\(Self.workerBaseURL)/chat",
+            model: Self.loadSelectedModel(for: .clickyWorker)
+        )
     }()
+
+    // MARK: - Chat Provider Selection
+
+    /// Owns the "Sign in with ChatGPT" flow and its tokens. The default way
+    /// to power Clicky, since it needs no API key or Worker.
+    let chatGPTSignInManager = ChatGPTSignInManager()
+    private var chatGPTSignInStateCancellable: AnyCancellable?
+
+    /// Answers questions with the user's ChatGPT plan. Asks the sign-in
+    /// manager for a fresh access token on every request.
+    private lazy var chatGPTPlanChatProvider: OpenAIResponsesAPI = {
+        return OpenAIResponsesAPI(model: "", isUsingChatGPTPlan: true) { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await self.chatGPTSignInManager.validAccessToken()
+        }
+    }()
+
+    /// Clients for pasted API keys, built on first use and dropped when the
+    /// user changes or removes that key.
+    private var cachedAPIKeyChatProvidersByKind: [BuddyChatProviderKind: any BuddyChatProvider] = [:]
+
+    private static let selectedChatProviderKindUserDefaultsKey = "selectedChatProviderKind"
+
+    /// Which service answers questions. Persisted to UserDefaults.
+    @Published private(set) var selectedChatProviderKind: BuddyChatProviderKind = CompanionManager.loadSelectedChatProviderKind()
+
+    /// Providers whose API key is saved in the Keychain, so the panel can
+    /// show "Key saved" without reading the secret itself.
+    @Published private(set) var providerKindsWithSavedAPIKey: Set<BuddyChatProviderKind> = CompanionManager.loadProviderKindsWithSavedAPIKey()
+
+    private static func loadSelectedChatProviderKind() -> BuddyChatProviderKind {
+        guard let savedRawValue = UserDefaults.standard.string(forKey: selectedChatProviderKindUserDefaultsKey),
+              let savedProviderKind = BuddyChatProviderKind(rawValue: savedRawValue) else {
+            return BuddyChatProviderKind.defaultProviderKind
+        }
+        return savedProviderKind
+    }
+
+    private static func loadSelectedModel(for providerKind: BuddyChatProviderKind) -> String {
+        if let savedModelIdentifier = UserDefaults.standard.string(forKey: providerKind.selectedModelUserDefaultsKey) {
+            return savedModelIdentifier
+        }
+        return providerKind.builtInModelOptions.first?.modelIdentifier ?? ""
+    }
+
+    private static func loadProviderKindsWithSavedAPIKey() -> Set<BuddyChatProviderKind> {
+        let providerKindsWithKeys = BuddyChatProviderKind.allCases.filter { providerKind in
+            guard let keychainAccountName = providerKind.apiKeyKeychainAccountName else { return false }
+            return ClickyKeychainStore.readSecret(forAccountName: keychainAccountName) != nil
+        }
+        return Set(providerKindsWithKeys)
+    }
+
+    func setSelectedChatProviderKind(_ providerKind: BuddyChatProviderKind) {
+        selectedChatProviderKind = providerKind
+        UserDefaults.standard.set(providerKind.rawValue, forKey: Self.selectedChatProviderKindUserDefaultsKey)
+        selectedModel = Self.loadSelectedModel(for: providerKind)
+
+        if providerKind == .chatGPTSignIn && chatGPTSignInManager.availableModelOptions.isEmpty {
+            Task { await chatGPTSignInManager.refreshAvailableModels() }
+        }
+    }
+
+    /// The models the panel offers for the selected provider.
+    var availableChatModelOptions: [BuddyChatModelOption] {
+        if selectedChatProviderKind == .chatGPTSignIn {
+            return chatGPTSignInManager.availableModelOptions
+        }
+        return selectedChatProviderKind.builtInModelOptions
+    }
+
+    /// The model that will actually be used. For the ChatGPT plan, a saved
+    /// choice the account can no longer use falls back to the first model
+    /// OpenAI lists for it.
+    var effectiveSelectedModelIdentifier: String {
+        let modelOptions = availableChatModelOptions
+        if modelOptions.contains(where: { $0.modelIdentifier == selectedModel }) {
+            return selectedModel
+        }
+        if selectedChatProviderKind == .chatGPTSignIn {
+            return modelOptions.first?.modelIdentifier ?? ""
+        }
+        return selectedModel
+    }
+
+    /// Saves a pasted API key to the Keychain for `providerKind`.
+    func saveAPIKey(_ pastedAPIKey: String, for providerKind: BuddyChatProviderKind) {
+        let trimmedAPIKey = pastedAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedAPIKey.isEmpty,
+              let keychainAccountName = providerKind.apiKeyKeychainAccountName else { return }
+
+        if ClickyKeychainStore.saveSecret(trimmedAPIKey, forAccountName: keychainAccountName) {
+            providerKindsWithSavedAPIKey.insert(providerKind)
+            cachedAPIKeyChatProvidersByKind[providerKind] = nil
+        }
+    }
+
+    func removeAPIKey(for providerKind: BuddyChatProviderKind) {
+        guard let keychainAccountName = providerKind.apiKeyKeychainAccountName else { return }
+        ClickyKeychainStore.deleteSecret(forAccountName: keychainAccountName)
+        providerKindsWithSavedAPIKey.remove(providerKind)
+        cachedAPIKeyChatProvidersByKind[providerKind] = nil
+    }
+
+    /// The last four characters of a saved key, for "Key saved ••••abcd".
+    func savedAPIKeySuffix(for providerKind: BuddyChatProviderKind) -> String? {
+        guard let keychainAccountName = providerKind.apiKeyKeychainAccountName,
+              let savedAPIKey = ClickyKeychainStore.readSecret(forAccountName: keychainAccountName) else {
+            return nil
+        }
+        return String(savedAPIKey.suffix(4))
+    }
+
+    /// Returns the client for the selected provider with the selected model
+    /// set. Throws a `BuddyChatProviderSetupError` the user can act on when
+    /// that provider isn't set up yet.
+    private func makeChatProviderForCurrentSelection() throws -> any BuddyChatProvider {
+        let chatProvider: any BuddyChatProvider
+
+        switch selectedChatProviderKind {
+        case .clickyWorker:
+            chatProvider = workerClaudeAPI
+        case .chatGPTSignIn:
+            guard chatGPTSignInManager.isSignedIn else {
+                throw BuddyChatProviderSetupError.chatGPTNotSignedIn
+            }
+            chatProvider = chatGPTPlanChatProvider
+        case .openAIAPIKey, .anthropicAPIKey, .geminiAPIKey:
+            chatProvider = try makeAPIKeyChatProvider(for: selectedChatProviderKind)
+        }
+
+        chatProvider.model = effectiveSelectedModelIdentifier
+        return chatProvider
+    }
+
+    private func makeAPIKeyChatProvider(for providerKind: BuddyChatProviderKind) throws -> any BuddyChatProvider {
+        if let cachedChatProvider = cachedAPIKeyChatProvidersByKind[providerKind] {
+            return cachedChatProvider
+        }
+
+        guard let keychainAccountName = providerKind.apiKeyKeychainAccountName,
+              let savedAPIKey = ClickyKeychainStore.readSecret(forAccountName: keychainAccountName) else {
+            throw BuddyChatProviderSetupError.missingAPIKey(providerDisplayName: providerKind.displayName)
+        }
+
+        let newChatProvider: any BuddyChatProvider
+        switch providerKind {
+        case .openAIAPIKey:
+            newChatProvider = OpenAIResponsesAPI(model: selectedModel, isUsingChatGPTPlan: false) {
+                return savedAPIKey
+            }
+        case .anthropicAPIKey:
+            newChatProvider = ClaudeAPI(anthropicAPIKey: savedAPIKey, model: selectedModel)
+        case .geminiAPIKey:
+            newChatProvider = GeminiAPI(apiKey: savedAPIKey, model: selectedModel)
+        case .chatGPTSignIn, .clickyWorker:
+            throw BuddyChatProviderSetupError.missingAPIKey(providerDisplayName: providerKind.displayName)
+        }
+
+        cachedAPIKeyChatProvidersByKind[providerKind] = newChatProvider
+        return newChatProvider
+    }
+
+    /// The panel reads the sign-in manager's state through this manager, so
+    /// forward its changes to redraw the panel.
+    private func bindChatGPTSignInStateObservation() {
+        chatGPTSignInStateCancellable = chatGPTSignInManager.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+    }
 
     /// Speaks Claude's replies aloud. On-device (Kokoro), so no proxy route.
     private lazy var speechSynthesisProvider: any BuddySpeechSynthesisProvider = {
@@ -108,13 +285,13 @@ final class CompanionManager: ObservableObject {
     /// Used by the panel to show accurate status text ("Active" vs "Ready").
     @Published private(set) var isOverlayVisible: Bool = false
 
-    /// The Claude model used for voice responses. Persisted to UserDefaults.
-    @Published var selectedModel: String = UserDefaults.standard.string(forKey: "selectedClaudeModel") ?? "claude-sonnet-4-6"
+    /// The model chosen for the selected provider. Each provider remembers
+    /// its own choice in UserDefaults.
+    @Published var selectedModel: String = CompanionManager.loadSelectedModel(for: CompanionManager.loadSelectedChatProviderKind())
 
     func setSelectedModel(_ model: String) {
         selectedModel = model
-        UserDefaults.standard.set(model, forKey: "selectedClaudeModel")
-        claudeAPI.model = model
+        UserDefaults.standard.set(model, forKey: selectedChatProviderKind.selectedModelUserDefaultsKey)
     }
 
     /// User preference for whether the Clicky cursor should be shown.
@@ -171,9 +348,13 @@ final class CompanionManager: ObservableObject {
         bindVoiceStateObservation()
         bindAudioPowerLevel()
         bindShortcutTransitions()
-        // Eagerly touch the Claude API so its TLS warmup handshake completes
-        // well before the onboarding demo fires at ~40s into the video.
-        _ = claudeAPI
+        bindChatGPTSignInStateObservation()
+        // Eagerly touch the Worker client so its TLS warmup handshake
+        // completes well before the onboarding demo fires at ~40s into the
+        // video. Only needed when the Worker is the selected provider.
+        if selectedChatProviderKind == .clickyWorker {
+            _ = workerClaudeAPI
+        }
 
         // Start loading the on-device voice model now (downloading it on
         // first launch) so the first spoken reply doesn't wait on it.
@@ -606,7 +787,8 @@ final class CompanionManager: ObservableObject {
                     (userPlaceholder: entry.userTranscript, assistantResponse: entry.assistantResponse)
                 }
 
-                let (fullResponseText, _) = try await claudeAPI.analyzeImageStreaming(
+                let chatProvider = try makeChatProviderForCurrentSelection()
+                let (fullResponseText, _) = try await chatProvider.analyzeImageStreaming(
                     images: labeledImages,
                     systemPrompt: Self.companionVoiceResponseSystemPrompt,
                     conversationHistory: historyForAPI,
@@ -714,7 +896,13 @@ final class CompanionManager: ObservableObject {
             } catch {
                 ClickyAnalytics.trackResponseError(error: error.localizedDescription)
                 print("⚠️ Companion response error: \(error)")
-                speakCreditsErrorFallback()
+                if let setupError = error as? BuddyChatProviderSetupError {
+                    // Something the user can fix, like signing in or adding
+                    // a key, so tell them what to do.
+                    speakCreditsErrorFallback(utterance: setupError.spokenExplanation)
+                } else {
+                    speakCreditsErrorFallback()
+                }
             }
 
             if !Task.isCancelled {
@@ -758,8 +946,9 @@ final class CompanionManager: ObservableObject {
     /// Claude request fails (for example, the Worker is unreachable or out of
     /// credits). Uses NSSpeechSynthesizer so it works without any
     /// other speech engine.
-    private func speakCreditsErrorFallback() {
-        let utterance = "Sorry, I couldn't get an answer right now. Please try again in a moment."
+    private func speakCreditsErrorFallback(
+        utterance: String = "Sorry, I couldn't get an answer right now. Please try again in a moment."
+    ) {
         let synthesizer = NSSpeechSynthesizer()
         synthesizer.startSpeaking(utterance)
         voiceState = .responding
@@ -923,9 +1112,11 @@ final class CompanionManager: ObservableObject {
                 let dimensionInfo = " (image dimensions: \(cursorScreenCapture.screenshotWidthInPixels)x\(cursorScreenCapture.screenshotHeightInPixels) pixels)"
                 let labeledImages = [(data: cursorScreenCapture.imageData, label: cursorScreenCapture.label + dimensionInfo)]
 
-                let (fullResponseText, _) = try await claudeAPI.analyzeImageStreaming(
+                let chatProvider = try makeChatProviderForCurrentSelection()
+                let (fullResponseText, _) = try await chatProvider.analyzeImageStreaming(
                     images: labeledImages,
                     systemPrompt: Self.onboardingDemoSystemPrompt,
+                    conversationHistory: [],
                     userPrompt: "look around my screen and find something interesting to point at",
                     onTextChunk: { _ in }
                 )

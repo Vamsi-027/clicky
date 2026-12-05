@@ -5,16 +5,17 @@
 
 ## Overview
 
-macOS menu bar companion app. Lives entirely in the macOS status bar (no dock icon, no main window). Clicking the menu bar icon opens a custom floating panel with companion voice controls. Uses push-to-talk (ctrl+option) to capture voice input, transcribes it on-device with Apple's speech engines, and sends the transcript + a screenshot of the user's screen to Claude. Claude responds with text (streamed via SSE) and voice (on-device Kokoro TTS). A blue cursor overlay can fly to and point at UI elements Claude references on any connected monitor.
+macOS menu bar companion app. Lives entirely in the macOS status bar (no dock icon, no main window). Clicking the menu bar icon opens a custom floating panel with companion voice controls. Uses push-to-talk (ctrl+option) to capture voice input, transcribes it on-device with Apple's speech engines, and sends the transcript + a screenshot of the user's screen to the chat model the user picked (their ChatGPT plan via Sign in with ChatGPT by default, or their own OpenAI / Claude / Gemini API key, or Claude through the Cloudflare Worker). The model responds with text (streamed via SSE) and voice (on-device Kokoro TTS). A blue cursor overlay can fly to and point at UI elements the model references on any connected monitor.
 
-The Anthropic API key lives on a Cloudflare Worker proxy — nothing sensitive ships in the app.
+Nothing sensitive ships in the app. ChatGPT sign-in tokens and pasted API keys are stored per user in the macOS Keychain; the optional Worker holds the project's Anthropic key as a secret.
 
 ## Architecture
 
 - **App Type**: Menu bar-only (`LSUIElement=true`), no dock icon or main window
 - **Framework**: SwiftUI (macOS native) with AppKit bridging for menu bar panel and cursor overlay
 - **Pattern**: MVVM with `@StateObject` / `@Published` state management
-- **AI Chat**: Claude (Sonnet 4.6 default, Opus 4.6 optional) via Cloudflare Worker proxy with SSE streaming
+- **AI Chat**: Pluggable via the `BuddyChatProvider` protocol, chosen in the panel ("Answers from") and persisted in UserDefaults. Providers: `chatGPTSignIn` (default; user's ChatGPT Plus/Pro plan through OpenAI's Sign in with ChatGPT, Responses API, models fetched at runtime), `openAIAPIKey` (Responses API), `anthropicAPIKey` (Messages API direct, Opus/Sonnet/Haiku 5.5, low effort, server-side refusal fallback), `geminiAPIKey` (streamGenerateContent SSE), `clickyWorker` (Claude Sonnet/Opus 4.6 via the Cloudflare Worker). All stream SSE and take labeled screenshots, so `[POINT:...]` parsing is shared.
+- **Sign in with ChatGPT**: `ChatGPTSignInManager` runs OAuth with PKCE against auth.openai.com, receives the redirect on a one-shot `127.0.0.1` server (`ChatGPTLoopbackCallbackServer`, Network framework), stores the issued client id + host id in UserDefaults and tokens in the Keychain, refreshes rotating tokens (serialized), and lists models from `GET /v1/models`. Plan-usage requests must use `store: false`, `stream: true`, `instructions`, and no sampling fields.
 - **Speech-to-Text**: On-device by default (`VoiceTranscriptionProvider = apple`): Apple SpeechAnalyzer/SpeechTranscriber on macOS 26+, falling back to SFSpeechRecognizer while the speech model downloads or on older macOS. OpenAI upload transcription remains selectable via Info.plist (`openai`)
 - **Text-to-Speech**: On-device Kokoro-82M (Apache 2.0) via the FluidAudio Swift package (pinned to 0.18.5), behind the `BuddySpeechSynthesisProvider` protocol. Voice `af_heart`. The ~330 MB Core ML model downloads to `~/.cache/fluidaudio` on first launch and is preloaded at app start. No fallback voice yet.
 - **Screen Capture**: ScreenCaptureKit (macOS 14.2+), multi-monitor support
@@ -25,7 +26,7 @@ The Anthropic API key lives on a Cloudflare Worker proxy — nothing sensitive s
 
 ### API Proxy (Cloudflare Worker)
 
-The app never calls external APIs directly. All requests go through a Cloudflare Worker (`worker/src/index.ts`) that holds the real API keys as secrets.
+Optional. Used only when the user picks the "Clicky Worker" provider; the other providers call OpenAI, Anthropic or Google directly with the user's own credentials. The Worker (`worker/src/index.ts`) holds the project's Anthropic key as a secret.
 
 | Route | Upstream | Purpose |
 |-------|----------|---------|
@@ -48,9 +49,9 @@ Worker secrets: `ANTHROPIC_API_KEY`
 | File | Lines | Purpose |
 |------|-------|---------|
 | `leanring_buddyApp.swift` | ~89 | Menu bar app entry point. Uses `@NSApplicationDelegateAdaptor` with `CompanionAppDelegate` which creates `MenuBarPanelManager` and starts `CompanionManager`. No main window — the app lives entirely in the status bar. |
-| `CompanionManager.swift` | ~1026 | Central state machine. Owns dictation, shortcut monitoring, screen capture, Claude API, speech synthesis, and overlay management. Tracks voice state (idle/listening/processing/responding), conversation history, model selection, and cursor visibility. Coordinates the full push-to-talk → screenshot → Claude → TTS → pointing pipeline. |
+| `CompanionManager.swift` | ~1160 | Central state machine. Owns dictation, shortcut monitoring, screen capture, chat provider selection (provider kind, per-provider model, pasted keys, ChatGPT sign-in manager), speech synthesis, and overlay management. Tracks voice state (idle/listening/processing/responding), conversation history, model selection, and cursor visibility. Coordinates the full push-to-talk → screenshot → Claude → TTS → pointing pipeline. |
 | `MenuBarPanelManager.swift` | ~243 | NSStatusItem + custom NSPanel lifecycle. Creates the menu bar icon, manages the floating companion panel (show/hide/position), installs click-outside-to-dismiss monitor. |
-| `CompanionPanelView.swift` | ~761 | SwiftUI panel content for the menu bar dropdown. Shows companion status, push-to-talk instructions, model picker (Sonnet/Opus), permissions UI, GitHub feedback button, and quit button. Dark aesthetic using `DS` design system. |
+| `CompanionPanelView.swift` | ~1010 | SwiftUI panel content for the menu bar dropdown. Shows companion status, push-to-talk instructions, "Answers from" provider menu, Continue with ChatGPT / Manage usage / Sign out, API key field (SecureField, Keychain), model menu, permissions UI, GitHub feedback button, and quit button. Dark aesthetic using `DS` design system. |
 | `OverlayWindow.swift` | ~881 | Full-screen transparent overlay hosting the blue cursor, response text, waveform, and spinner. Handles cursor animation, element pointing with bezier arcs, multi-monitor coordinate mapping, and fade-out transitions. |
 | `CompanionResponseOverlay.swift` | ~217 | SwiftUI view for the response text bubble and waveform displayed next to the cursor in the overlay. |
 | `CompanionScreenCaptureUtility.swift` | ~132 | Multi-monitor screenshot capture using ScreenCaptureKit. Returns labeled image data for each connected display. |
@@ -61,7 +62,13 @@ Worker secrets: `ANTHROPIC_API_KEY`
 | `AppleSpeechAnalyzerTranscriptionProvider.swift` | ~380 | Default on-device provider (macOS 26+). Uses `SpeechAnalyzer` + `SpeechTranscriber`, downloads the speech model at launch, converts mic buffers to the analyzer's format, and falls back to `AppleSpeechTranscriptionProvider` until the model is ready. Keyterms are not applied (SpeechTranscriber doesn't support contextual strings). |
 | `BuddyAudioConversionSupport.swift` | ~108 | Audio conversion helpers. Converts live mic buffers to PCM16 mono audio and builds WAV payloads for upload-based providers. |
 | `GlobalPushToTalkShortcutMonitor.swift` | ~132 | System-wide push-to-talk monitor. Owns the listen-only `CGEvent` tap and publishes press/release transitions. |
-| `ClaudeAPI.swift` | ~291 | Claude vision API client with streaming (SSE) and non-streaming modes. TLS warmup optimization, image MIME detection, conversation history support. |
+| `ClaudeAPI.swift` | ~340 | Claude vision API client with streaming (SSE) and non-streaming modes. Talks to the Worker, or directly to the Anthropic API with a pasted key. TLS warmup optimization, image MIME detection, conversation history support. |
+| `BuddyChatProvider.swift` | ~190 | Chat provider protocol, `BuddyChatProviderKind` (display names, key placeholders, built-in model lists, UserDefaults keys) and `BuddyChatProviderSetupError` (spoken explanations for sign-in / missing key / usage limit). |
+| `ChatGPTSignInManager.swift` | ~640 | Sign in with ChatGPT: OAuth + PKCE, token exchange and rotating refresh, ID token claim checks, Keychain credentials, model catalog, sign-out with best-effort revocation. |
+| `ChatGPTLoopbackCallbackServer.swift` | ~290 | One-shot HTTP server on 127.0.0.1 (port 1455, else any free port) that receives the ChatGPT sign-in redirect and validates `state` and `Host`. |
+| `OpenAIResponsesAPI.swift` | ~220 | Streaming Responses API vision client used with a ChatGPT plan token or an OpenAI API key. Maps plan usage-limit errors to spoken explanations. |
+| `GeminiAPI.swift` | ~160 | Streaming Gemini vision client (`streamGenerateContent?alt=sse`, key in `x-goog-api-key`). |
+| `ClickyKeychainStore.swift` | ~90 | Keychain wrapper for pasted API keys and ChatGPT tokens. |
 | `OpenAIAPI.swift` | ~142 | OpenAI GPT vision API client. |
 | `BuddySpeechSynthesisProvider.swift` | ~40 | Protocol surface and factory for text-to-speech backends (`speakText`, `stopPlayback`, `isPlaying`, `prepareInBackground`). Currently always returns the Kokoro provider. |
 | `KokoroSpeechSynthesisProvider.swift` | ~100 | Default on-device TTS. Wraps FluidAudio's `KokoroAneManager`, loads/downloads the model once (shared task, retried on failure), synthesizes WAV and plays it via `AVAudioPlayer`. |

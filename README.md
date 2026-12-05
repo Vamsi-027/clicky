@@ -2,13 +2,27 @@
 
 Clicky is an AI teacher that lives as a buddy next to your cursor on your Mac. It can see your screen, talk to you, and point at things on screen. Kinda like having a real teacher sitting next to you.
 
-Hold **Control + Option** and ask a question. Clicky takes a screenshot, asks Claude, answers out loud, and flies its blue cursor to whatever it's talking about.
+Hold **Control + Option** and ask a question. Clicky takes a screenshot, asks the AI model you picked, answers out loud, and flies its blue cursor to whatever it's talking about.
 
 ## What makes this version different
 
 - **Your voice stays on your Mac.** Speech-to-text uses Apple's on-device speech engines (SpeechAnalyzer on macOS 26+).
 - **Free, natural voice built in.** Replies are spoken by [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M), an open voice model that runs on your Mac through [FluidAudio](https://github.com/FluidInference/FluidAudio). No ElevenLabs or other paid voice service.
-- **One API key.** The only paid service is Claude, through a small Cloudflare Worker that keeps your Anthropic key out of the app.
+- **Use the AI plan you already have.** Sign in with your ChatGPT Plus or Pro plan, no API key needed. Or paste your own OpenAI, Claude or Gemini API key (Gemini has a free tier). Keys stay in your Mac's Keychain.
+
+## Choose where answers come from
+
+Open Clicky from the menu bar and pick an option under **Answers from**:
+
+| Option | What you need | Who pays |
+|---|---|---|
+| ChatGPT plan (default) | A ChatGPT Plus or Pro account. Click **Continue with ChatGPT** and allow plan usage in the browser. | Your ChatGPT plan's included usage. Set a cap under **Manage usage**. |
+| OpenAI API key | A key from [platform.openai.com](https://platform.openai.com/api-keys) | Your OpenAI API account |
+| Claude API key | A key from [platform.claude.com](https://platform.claude.com/settings/keys) | Your Anthropic API account |
+| Gemini API key | A key from [Google AI Studio](https://aistudio.google.com/apikey) | Free tier, or your Google Cloud billing. On the free tier Google may use what you send, screenshots included, to improve its products. |
+| Clicky Worker | Your own Cloudflare Worker with an Anthropic key (see below) | Your Anthropic API account |
+
+Sign in with ChatGPT is OpenAI's program for open-source and locally run apps. If you ship a paid or hosted version of Clicky, OpenAI asks you to [apply first](https://openai.com/form/sign-in-with-chatgpt-interest/).
 
 ## Get started with Claude Code
 
@@ -36,13 +50,12 @@ If you want to do it yourself, here's the deal.
 
 - macOS 14.2+ (for ScreenCaptureKit)
 - Xcode 16+ (the FluidAudio package needs Swift 6 tools)
-- Node.js 18+ (for the Cloudflare Worker)
-- A [Cloudflare](https://cloudflare.com) account (free tier works)
-- An API key for [Anthropic](https://console.anthropic.com). Speech-to-text and text-to-speech run on your Mac, so they need no keys. The first launch downloads the Kokoro voice model (about 330 MB).
+- A ChatGPT Plus or Pro plan, or an API key from OpenAI, Anthropic or Google (see [Choose where answers come from](#choose-where-answers-come-from)).
+- Only for the Clicky Worker option: Node.js 18+ and a [Cloudflare](https://cloudflare.com) account (free tier works). Speech-to-text and text-to-speech run on your Mac, so they need no keys. The first launch downloads the Kokoro voice model (about 330 MB).
 
-### 1. Set up the Cloudflare Worker
+### 1. Set up the Cloudflare Worker (optional)
 
-The Worker is a tiny proxy that holds your Anthropic API key. The app talks to the Worker, the Worker talks to Claude. This way your key never ships in the app binary.
+Skip this if you'll use your ChatGPT plan or paste an API key in the app. The Worker is a tiny proxy that holds your Anthropic API key. The app talks to the Worker, the Worker talks to Claude. This way your key never ships in the app binary.
 
 ```bash
 cd worker
@@ -115,7 +128,7 @@ The app will appear in your menu bar (not the dock). Click the icon to open the 
 
 If you want the full technical breakdown, read `CLAUDE.md`. But here's the short version:
 
-**Menu bar app** (no dock icon) with two `NSPanel` windows — one for the control panel dropdown, one for the full-screen transparent cursor overlay. Push-to-talk transcribes your voice on-device with Apple's speech engines, sends the transcript + screenshot to Claude via streaming SSE, and speaks the response with Kokoro, an on-device voice model run through the FluidAudio package. Claude can embed `[POINT:x,y:label:screenN]` tags in its responses to make the cursor fly to specific UI elements across multiple monitors. The Claude API is proxied through a Cloudflare Worker.
+**Menu bar app** (no dock icon) with two `NSPanel` windows — one for the control panel dropdown, one for the full-screen transparent cursor overlay. Push-to-talk transcribes your voice on-device with Apple's speech engines, sends the transcript + screenshot to the chosen model (ChatGPT plan, OpenAI, Claude or Gemini) via streaming SSE, and speaks the response with Kokoro, an on-device voice model run through the FluidAudio package. The model can embed `[POINT:x,y:label:screenN]` tags in its responses to make the cursor fly to specific UI elements across multiple monitors. The optional Clicky Worker proxies Claude through Cloudflare.
 
 ## Project structure
 
@@ -123,7 +136,11 @@ If you want the full technical breakdown, read `CLAUDE.md`. But here's the short
 leanring-buddy/          # Swift source (yes, the typo stays)
   CompanionManager.swift    # Central state machine
   CompanionPanelView.swift  # Menu bar panel UI
-  ClaudeAPI.swift           # Claude streaming client
+  BuddyChatProvider.swift   # Chat provider protocol + provider list
+  ChatGPTSignInManager.swift # Sign in with ChatGPT (OAuth + tokens)
+  OpenAIResponsesAPI.swift  # ChatGPT plan / OpenAI key streaming client
+  GeminiAPI.swift           # Gemini key streaming client
+  ClaudeAPI.swift           # Claude streaming client (Worker or key)
   BuddySpeechSynthesisProvider.swift  # Text-to-speech provider protocol
   KokoroSpeechSynthesisProvider.swift # On-device Kokoro voice
   OverlayWindow.swift       # Blue cursor overlay

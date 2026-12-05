@@ -13,6 +13,9 @@ import SwiftUI
 struct CompanionPanelView: View {
     @ObservedObject var companionManager: CompanionManager
     @State private var emailInput: String = ""
+    /// Text in the API key field. Cleared once the key is saved so the key
+    /// is never left sitting in the panel.
+    @State private var pastedAPIKeyInput: String = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -29,7 +32,7 @@ struct CompanionPanelView: View {
                 Spacer()
                     .frame(height: 12)
 
-                modelPickerRow
+                chatProviderSection
                     .padding(.horizontal, 16)
             }
 
@@ -596,46 +599,293 @@ struct CompanionPanelView: View {
         .padding(.vertical, 4)
     }
 
+    // MARK: - Chat Provider
+
+    /// Where answers come from: the ChatGPT plan sign-in, a pasted API key,
+    /// or the Clicky Worker, plus the model picker for that provider.
+    private var chatProviderSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            chatProviderPickerRow
+
+            switch companionManager.selectedChatProviderKind {
+            case .chatGPTSignIn:
+                chatGPTSignInContent
+            case .openAIAPIKey, .anthropicAPIKey, .geminiAPIKey:
+                pastedAPIKeyContent(for: companionManager.selectedChatProviderKind)
+            case .clickyWorker:
+                EmptyView()
+            }
+
+            if !companionManager.availableChatModelOptions.isEmpty {
+                modelPickerRow
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var chatProviderPickerRow: some View {
+        HStack {
+            Text("Answers from")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(DS.Colors.textSecondary)
+
+            Spacer()
+
+            Menu {
+                ForEach(BuddyChatProviderKind.allCases) { providerKind in
+                    Button(action: {
+                        pastedAPIKeyInput = ""
+                        companionManager.setSelectedChatProviderKind(providerKind)
+                    }) {
+                        if providerKind == companionManager.selectedChatProviderKind {
+                            Label(providerKind.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(providerKind.displayName)
+                        }
+                    }
+                }
+            } label: {
+                menuLabel(text: companionManager.selectedChatProviderKind.displayName)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .pointerCursor()
+        }
+    }
+
+    // MARK: - Sign in with ChatGPT
+
+    @ViewBuilder
+    private var chatGPTSignInContent: some View {
+        let chatGPTSignInManager = companionManager.chatGPTSignInManager
+
+        VStack(alignment: .leading, spacing: 8) {
+            if chatGPTSignInManager.isSigningIn {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Finish signing in in your browser…")
+                        .font(.system(size: 11))
+                        .foregroundColor(DS.Colors.textTertiary)
+                    Spacer()
+                    smallTextButton(title: "Cancel") {
+                        chatGPTSignInManager.cancelSignIn()
+                    }
+                }
+            } else if chatGPTSignInManager.isSignedIn {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(chatGPTSignInManager.isPlanUsageEnabled ? DS.Colors.success : DS.Colors.warning)
+                        .frame(width: 6, height: 6)
+                    Text(chatGPTSignInManager.signedInAccountEmail ?? "Signed in")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(DS.Colors.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    smallTextButton(title: "Sign out") {
+                        chatGPTSignInManager.signOut()
+                    }
+                }
+
+                if chatGPTSignInManager.isPlanUsageEnabled {
+                    HStack {
+                        Text("Using your ChatGPT plan")
+                            .font(.system(size: 11))
+                            .foregroundColor(DS.Colors.textTertiary)
+                        Spacer()
+                        smallTextButton(title: "Manage usage") {
+                            NSWorkspace.shared.open(ChatGPTSignInManager.manageUsagePageURL)
+                        }
+                    }
+                } else {
+                    Text("ChatGPT plan usage isn't allowed for Clicky yet.")
+                        .font(.system(size: 11))
+                        .foregroundColor(DS.Colors.warning)
+                    primaryActionButton(title: "Allow plan usage") {
+                        chatGPTSignInManager.startSignIn(forceConsentScreen: true)
+                    }
+                }
+            } else {
+                Text("Use your ChatGPT Plus or Pro plan. No API key needed.")
+                    .font(.system(size: 11))
+                    .foregroundColor(DS.Colors.textTertiary)
+                primaryActionButton(title: "Continue with ChatGPT") {
+                    chatGPTSignInManager.startSignIn()
+                }
+            }
+
+            if let lastSignInErrorMessage = chatGPTSignInManager.lastSignInErrorMessage {
+                Text(lastSignInErrorMessage)
+                    .font(.system(size: 11))
+                    .foregroundColor(DS.Colors.destructiveText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    // MARK: - Pasted API Key
+
+    @ViewBuilder
+    private func pastedAPIKeyContent(for providerKind: BuddyChatProviderKind) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if companionManager.providerKindsWithSavedAPIKey.contains(providerKind) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(DS.Colors.success)
+                        .frame(width: 6, height: 6)
+                    Text("Key saved ••••\(companionManager.savedAPIKeySuffix(for: providerKind) ?? "")")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(DS.Colors.textSecondary)
+                    Spacer()
+                    smallTextButton(title: "Remove") {
+                        companionManager.removeAPIKey(for: providerKind)
+                    }
+                }
+            } else {
+                HStack(spacing: 6) {
+                    SecureField(providerKind.apiKeyFieldPlaceholder, text: $pastedAPIKeyInput)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                        .foregroundColor(DS.Colors.textPrimary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(
+                            RoundedRectangle(cornerRadius: DS.CornerRadius.medium, style: .continuous)
+                                .fill(Color.white.opacity(0.08))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: DS.CornerRadius.medium, style: .continuous)
+                                .stroke(DS.Colors.borderSubtle, lineWidth: 0.5)
+                        )
+                        .onSubmit {
+                            savePastedAPIKey(for: providerKind)
+                        }
+
+                    let isPastedAPIKeyEmpty = pastedAPIKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    Button(action: {
+                        savePastedAPIKey(for: providerKind)
+                    }) {
+                        Text("Save")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(DS.Colors.textOnAccent)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(
+                                RoundedRectangle(cornerRadius: DS.CornerRadius.medium, style: .continuous)
+                                    .fill(isPastedAPIKeyEmpty ? DS.Colors.accent.opacity(0.4) : DS.Colors.accent)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .pointerCursor(isEnabled: !isPastedAPIKeyEmpty)
+                    .disabled(isPastedAPIKeyEmpty)
+                }
+
+                HStack {
+                    Text("Stored in your Mac's Keychain.")
+                        .font(.system(size: 11))
+                        .foregroundColor(DS.Colors.textTertiary)
+                    Spacer()
+                    if let apiKeyCreationPageURL = providerKind.apiKeyCreationPageURL {
+                        smallTextButton(title: "Get a key") {
+                            NSWorkspace.shared.open(apiKeyCreationPageURL)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func savePastedAPIKey(for providerKind: BuddyChatProviderKind) {
+        companionManager.saveAPIKey(pastedAPIKeyInput, for: providerKind)
+        pastedAPIKeyInput = ""
+    }
+
     // MARK: - Model Picker
 
     private var modelPickerRow: some View {
-        HStack {
+        let effectiveSelectedModelIdentifier = companionManager.effectiveSelectedModelIdentifier
+        let selectedModelDisplayName = companionManager.availableChatModelOptions
+            .first(where: { $0.modelIdentifier == effectiveSelectedModelIdentifier })?
+            .displayName ?? effectiveSelectedModelIdentifier
+
+        return HStack {
             Text("Model")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundColor(DS.Colors.textSecondary)
 
             Spacer()
 
-            HStack(spacing: 0) {
-                modelOptionButton(label: "Sonnet", modelID: "claude-sonnet-4-6")
-                modelOptionButton(label: "Opus", modelID: "claude-opus-4-6")
+            Menu {
+                ForEach(companionManager.availableChatModelOptions) { modelOption in
+                    Button(action: {
+                        companionManager.setSelectedModel(modelOption.modelIdentifier)
+                    }) {
+                        if modelOption.modelIdentifier == effectiveSelectedModelIdentifier {
+                            Label(modelOption.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(modelOption.displayName)
+                        }
+                    }
+                }
+            } label: {
+                menuLabel(text: selectedModelDisplayName)
             }
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.white.opacity(0.06))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .stroke(DS.Colors.borderSubtle, lineWidth: 0.5)
-            )
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .pointerCursor()
         }
-        .padding(.vertical, 4)
     }
 
-    private func modelOptionButton(label: String, modelID: String) -> some View {
-        let isSelected = companionManager.selectedModel == modelID
-        return Button(action: {
-            companionManager.setSelectedModel(modelID)
-        }) {
-            Text(label)
+    // MARK: - Chat Provider Building Blocks
+
+    /// Pill-shaped label for the provider and model menus, matching the old
+    /// segmented model picker's look.
+    private func menuLabel(text: String) -> some View {
+        HStack(spacing: 4) {
+            Text(text)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundColor(isSelected ? DS.Colors.textPrimary : DS.Colors.textTertiary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
+                .foregroundColor(DS.Colors.textPrimary)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundColor(DS.Colors.textTertiary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.white.opacity(0.06))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(DS.Colors.borderSubtle, lineWidth: 0.5)
+        )
+    }
+
+    private func primaryActionButton(title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(DS.Colors.textOnAccent)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
                 .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(isSelected ? Color.white.opacity(0.1) : Color.clear)
+                    RoundedRectangle(cornerRadius: DS.CornerRadius.medium, style: .continuous)
+                        .fill(DS.Colors.accent)
                 )
+        }
+        .buttonStyle(.plain)
+        .pointerCursor()
+    }
+
+    private func smallTextButton(title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(DS.Colors.textTertiary)
+                .underline()
         }
         .buttonStyle(.plain)
         .pointerCursor()
