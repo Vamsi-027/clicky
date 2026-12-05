@@ -142,6 +142,8 @@ PRs and issues welcome. If you're using Claude Code, it already knows the codeba
 
 Clicky is MIT licensed (see `LICENSE`).
 
+This project is built on the original open-source [Clicky](https://github.com/farzaa/clicky) by [Farza](https://github.com/farzaa), released under the MIT license. Thanks to Farza for creating it and open-sourcing it. His copyright notice is kept in `LICENSE`, as the MIT license requires.
+
 Third-party pieces it uses:
 - [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) voice model — Apache 2.0
 - [FluidAudio](https://github.com/FluidInference/FluidAudio) — Apache 2.0
