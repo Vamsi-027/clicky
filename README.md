@@ -55,32 +55,24 @@ If you want to do it yourself, here's the deal.
 ### Prerequisites
 
 - macOS 14.2+ (for ScreenCaptureKit)
-- Xcode 15+
+- Xcode 16+ (the FluidAudio package needs Swift 6 tools)
 - Node.js 18+ (for the Cloudflare Worker)
 - A [Cloudflare](https://cloudflare.com) account (free tier works)
-- API keys for: [Anthropic](https://console.anthropic.com), [ElevenLabs](https://elevenlabs.io)
+- An API key for [Anthropic](https://console.anthropic.com). Speech-to-text and text-to-speech run on your Mac, so they need no keys. The first launch downloads the Kokoro voice model (about 330 MB).
 
 ### 1. Set up the Cloudflare Worker
 
-The Worker is a tiny proxy that holds your API keys. The app talks to the Worker, the Worker talks to the APIs. This way your keys never ship in the app binary.
+The Worker is a tiny proxy that holds your Anthropic API key. The app talks to the Worker, the Worker talks to Claude. This way your key never ships in the app binary.
 
 ```bash
 cd worker
 npm install
 ```
 
-Now add your secrets. Wrangler will prompt you to paste each one:
+Now add your secret. Wrangler will prompt you to paste it:
 
 ```bash
 npx wrangler secret put ANTHROPIC_API_KEY
-npx wrangler secret put ELEVENLABS_API_KEY
-```
-
-For the ElevenLabs voice ID, open `wrangler.toml` and set it there (it's not sensitive):
-
-```toml
-[vars]
-ELEVENLABS_VOICE_ID = "your-voice-id-here"
 ```
 
 Deploy it:
@@ -100,12 +92,10 @@ cd worker
 npx wrangler dev
 ```
 
-This starts a local server (usually `http://localhost:8787`) that behaves exactly like the deployed Worker. You'll need to create a `.dev.vars` file in the `worker/` directory with your keys:
+This starts a local server (usually `http://localhost:8787`) that behaves exactly like the deployed Worker. You'll need to create a `.dev.vars` file in the `worker/` directory with your key:
 
 ```
 ANTHROPIC_API_KEY=sk-ant-...
-ELEVENLABS_API_KEY=...
-ELEVENLABS_VOICE_ID=...
 ```
 
 Then update the proxy URLs in the Swift code to point to `http://localhost:8787` instead of the deployed Worker URL while developing. Grep for `clicky-proxy` to find them all.
@@ -119,7 +109,7 @@ grep -r "clicky-proxy" leanring-buddy/
 ```
 
 You'll find it in:
-- `CompanionManager.swift` — Claude chat + ElevenLabs TTS
+- `CompanionManager.swift` — Claude chat
 
 ### 4. Open in Xcode and run
 
@@ -146,7 +136,7 @@ The app will appear in your menu bar (not the dock). Click the icon to open the 
 
 If you want the full technical breakdown, read `CLAUDE.md`. But here's the short version:
 
-**Menu bar app** (no dock icon) with two `NSPanel` windows — one for the control panel dropdown, one for the full-screen transparent cursor overlay. Push-to-talk transcribes your voice on-device with Apple's speech engines, sends the transcript + screenshot to Claude via streaming SSE, and plays the response through ElevenLabs TTS. Claude can embed `[POINT:x,y:label:screenN]` tags in its responses to make the cursor fly to specific UI elements across multiple monitors. Both APIs are proxied through a Cloudflare Worker.
+**Menu bar app** (no dock icon) with two `NSPanel` windows — one for the control panel dropdown, one for the full-screen transparent cursor overlay. Push-to-talk transcribes your voice on-device with Apple's speech engines, sends the transcript + screenshot to Claude via streaming SSE, and speaks the response with Kokoro, an on-device voice model run through the FluidAudio package. Claude can embed `[POINT:x,y:label:screenN]` tags in its responses to make the cursor fly to specific UI elements across multiple monitors. The Claude API is proxied through a Cloudflare Worker.
 
 ## Project structure
 
@@ -155,12 +145,13 @@ leanring-buddy/          # Swift source (yes, the typo stays)
   CompanionManager.swift    # Central state machine
   CompanionPanelView.swift  # Menu bar panel UI
   ClaudeAPI.swift           # Claude streaming client
-  ElevenLabsTTSClient.swift # Text-to-speech playback
+  BuddySpeechSynthesisProvider.swift  # Text-to-speech provider protocol
+  KokoroSpeechSynthesisProvider.swift # On-device Kokoro voice
   OverlayWindow.swift       # Blue cursor overlay
   AppleSpeech*.swift        # On-device transcription
   BuddyDictation*.swift     # Push-to-talk pipeline
 worker/                  # Cloudflare Worker proxy
-  src/index.ts              # Two routes: /chat, /tts
+  src/index.ts              # One route: /chat
 CLAUDE.md                # Full architecture doc (agents read this)
 ```
 
