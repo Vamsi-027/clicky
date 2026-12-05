@@ -1,34 +1,16 @@
-## Get HeyClicky for Mac and Windows
+# Clicky
 
-The official app is **[HeyClicky](https://www.heyclicky.com/)**, an AI buddy for Mac and Windows, made by me and the team.
-
-- **Mac:** [download HeyClicky for Mac](https://www.heyclicky.com/for-mac) (macOS 14.2 or later)
-- **Windows:** [download HeyClicky for Windows](https://www.heyclicky.com/for-windows) (Windows 10 and 11)
-
-Those are the only official downloads. Other Windows apps built from this repo are community ports, not made by us.
-
----
-
-Update: April 27, 2026.
-
-Hi there! I'm Farza, the guy that made Clicky.
-
-The existing codebase remains open source. Tinker with it, make it yours, start a company out of it, do whatever you want I don't mind. But, for all the new stuff I'm hacking on, gonna keep it private. To get the latest version, HeyClicky for Mac or Windows, go to [heyclicky.com](https://www.heyclicky.com/).
-
-I also tweeted about this [here](https://x.com/FarzaTV/status/2043402737828962489).
-
-Go crazy with this repo!! It's an MIT license.
-
-# Hi, this is Clicky.
-It's an AI teacher that lives as a buddy next to your cursor. It can see your screen, talk to you, and even point at stuff. Kinda like having a real teacher next to you.
-
-Download HeyClicky for free for [Mac](https://www.heyclicky.com/for-mac) or [Windows](https://www.heyclicky.com/for-windows).
-
-Here's the [original tweet](https://x.com/FarzaTV/status/2041314633978659092) that kinda blew up for a demo for more context.
+Clicky is an AI teacher that lives as a buddy next to your cursor on your Mac. It can see your screen, talk to you, and point at things on screen. Kinda like having a real teacher sitting next to you.
 
 ![Clicky — an ai buddy that lives on your mac](clicky-demo.gif)
 
-This is the open-source version of Clicky for those that want to hack on it, build their own features, or just see how it works under the hood.
+Hold **Control + Option** and ask a question. Clicky takes a screenshot, asks Claude, answers out loud, and flies its blue cursor to whatever it's talking about.
+
+## What makes this version different
+
+- **Your voice stays on your Mac.** Speech-to-text uses Apple's on-device speech engines (SpeechAnalyzer on macOS 26+).
+- **Free, natural voice built in.** Replies are spoken by [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M), an open voice model that runs on your Mac through [FluidAudio](https://github.com/FluidInference/FluidAudio). No ElevenLabs or other paid voice service.
+- **One API key.** The only paid service is Claude, through a small Cloudflare Worker that keeps your Anthropic key out of the app.
 
 ## Get started with Claude Code
 
@@ -39,11 +21,11 @@ Once you get Claude running, paste this:
 ```
 Hi Claude.
 
-Clone https://github.com/farzaa/clicky.git into my current directory.
+Clone https://github.com/Vamsi-027/clicky.git into my current directory.
 
 Then read the CLAUDE.md. I want to get Clicky running locally on my Mac.
 
-Help me set up everything — the Cloudflare Worker with my own API keys, the proxy URLs, and getting it building in Xcode. Walk me through it.
+Help me set up everything — the Cloudflare Worker with my Anthropic API key, the proxy URL, and getting it building in Xcode. Walk me through it.
 ```
 
 That's it. It'll clone the repo, read the docs, and walk you through the whole setup. Once you're running you can just keep talking to it — build features, fix bugs, whatever. Go crazy.
@@ -98,18 +80,17 @@ This starts a local server (usually `http://localhost:8787`) that behaves exactl
 ANTHROPIC_API_KEY=sk-ant-...
 ```
 
-Then update the proxy URLs in the Swift code to point to `http://localhost:8787` instead of the deployed Worker URL while developing. Grep for `clicky-proxy` to find them all.
+Then point the Worker URL in the Swift code at `http://localhost:8787` instead of the deployed Worker while developing (see step 3).
 
-### 3. Update the proxy URLs in the app
+### 3. Update the Worker URL in the app
 
-The app has the Worker URL hardcoded in a few places. Search for `your-worker-name.your-subdomain.workers.dev` and replace it with your Worker URL:
+The app has the Worker URL hardcoded as a placeholder. Replace `your-worker-name.your-subdomain.workers.dev` with your Worker URL:
 
 ```bash
-grep -r "clicky-proxy" leanring-buddy/
+grep -r "your-worker-name.your-subdomain.workers.dev" leanring-buddy/
 ```
 
-You'll find it in:
-- `CompanionManager.swift` — Claude chat
+You'll find it in `CompanionManager.swift` (`workerBaseURL`).
 
 ### 4. Open in Xcode and run
 
@@ -122,7 +103,7 @@ In Xcode:
 2. Set your signing team under Signing & Capabilities
 3. Hit **Cmd + R** to build and run
 
-The app will appear in your menu bar (not the dock). Click the icon to open the panel, grant the permissions it asks for, and you're good.
+The app will appear in your menu bar (not the dock). Click the icon to open the panel, grant the permissions it asks for, and you're good. On first launch it downloads the Kokoro voice model (about 330 MB) in the background, so the first spoken reply may take a moment.
 
 ### Permissions the app needs
 
@@ -157,6 +138,14 @@ CLAUDE.md                # Full architecture doc (agents read this)
 
 ## Contributing
 
-PRs welcome. If you're using Claude Code, it already knows the codebase — just tell it what you want to build and point it at `CLAUDE.md`.
+PRs and issues welcome. If you're using Claude Code, it already knows the codebase — just tell it what you want to build and point it at `CLAUDE.md`.
 
-Got feedback? DM me on X [@farzatv](https://x.com/farzatv).
+## Credits and license
+
+Clicky was originally created by [Farza](https://github.com/farzaa/clicky) and released under the MIT license; this repo builds on that open-source version. It's MIT licensed too (see `LICENSE`).
+
+Third-party pieces it uses:
+- [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) voice model — Apache 2.0
+- [FluidAudio](https://github.com/FluidInference/FluidAudio) — Apache 2.0
+- [Sparkle](https://github.com/sparkle-project/Sparkle) — MIT
+- [PostHog iOS/macOS SDK](https://github.com/PostHog/posthog-ios) — MIT
