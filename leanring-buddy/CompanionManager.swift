@@ -788,13 +788,25 @@ final class CompanionManager: ObservableObject {
                 }
 
                 let chatProvider = try makeChatProviderForCurrentSelection()
+
+                // Speak the reply while it streams in: each finished sentence
+                // goes to the voice as soon as it arrives instead of waiting
+                // for the whole reply. The spinner stays until the first
+                // sentence actually starts playing.
+                let speechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: { [weak self] in
+                    guard let self, self.voiceState == .processing else { return }
+                    self.voiceState = .responding
+                })
+                let streamedReplySpeechFeeder = StreamedReplySpeechFeeder(speechStream: speechStream)
+
                 let (fullResponseText, _) = try await chatProvider.analyzeImageStreaming(
                     images: labeledImages,
                     systemPrompt: Self.companionVoiceResponseSystemPrompt,
                     conversationHistory: historyForAPI,
                     userPrompt: transcript,
-                    onTextChunk: { _ in
-                        // No streaming text display — spinner stays until TTS plays
+                    onTextChunk: { accumulatedReplyText in
+                        // No streaming text display, but the voice follows the stream
+                        streamedReplySpeechFeeder.handleAccumulatedReplyText(accumulatedReplyText)
                     }
                 )
 
@@ -803,6 +815,10 @@ final class CompanionManager: ObservableObject {
                 // Parse the [POINT:...] tag from Claude's response
                 let parseResult = Self.parsePointingCoordinates(from: fullResponseText)
                 let spokenText = parseResult.spokenText
+
+                // The reply is complete: speak any held-back text and the
+                // final partial sentence.
+                streamedReplySpeechFeeder.finishReply(finalSpokenText: spokenText)
 
                 // Handle element pointing if Claude returned coordinates.
                 // Switch to idle BEFORE setting the location so the triangle
@@ -875,27 +891,27 @@ final class CompanionManager: ObservableObject {
 
                 ClickyAnalytics.trackAIResponseReceived(response: spokenText)
 
-                // Play the response via TTS. Keep the spinner (processing state)
-                // until the audio actually starts playing, then switch to responding.
-                if !spokenText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    do {
-                        try await speechSynthesisProvider.speakText(spokenText)
-                        // speakText returns after playback starts — audio is now playing
-                        voiceState = .responding
-                    } catch is CancellationError {
-                        // User spoke again while the reply was being synthesized
-                    } catch {
-                        // No fallback voice yet: the reply stays silent if
-                        // on-device synthesis fails.
-                        ClickyAnalytics.trackTTSError(error: error.localizedDescription)
-                        print("⚠️ Speech synthesis error: \(error)")
-                    }
+                // The reply is already being spoken sentence by sentence. Keep
+                // this task (and the processing state) alive until the first
+                // sentence actually starts playing.
+                do {
+                    try await speechStream.waitUntilFirstAudioStarts()
+                } catch is CancellationError {
+                    // User spoke again while the reply was being synthesized
+                } catch {
+                    // No fallback voice yet: the reply stays silent if
+                    // on-device synthesis fails.
+                    ClickyAnalytics.trackTTSError(error: error.localizedDescription)
+                    print("⚠️ Speech synthesis error: \(error)")
                 }
             } catch is CancellationError {
                 // User spoke again — response was interrupted
             } catch {
                 ClickyAnalytics.trackResponseError(error: error.localizedDescription)
                 print("⚠️ Companion response error: \(error)")
+                // Stop any sentences of the failed reply that were already
+                // being spoken, so they don't overlap the error message.
+                speechSynthesisProvider.stopPlayback()
                 if let setupError = error as? BuddyChatProviderSetupError {
                     // Something the user can fix, like signing in or adding
                     // a key, so tell them what to do.

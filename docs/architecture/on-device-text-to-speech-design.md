@@ -37,3 +37,19 @@ Compared on 2026-12-05 against PocketTTS (also in FluidAudio) and Apple's `AVSpe
 1. Fallback voice: `AVSpeechSynthesizer` while the model downloads or on failure, or none.
 2. Download on first launch versus bundling the model.
 3. Speaking sentence by sentence while Claude streams (faster first audio).
+
+## Update 2026-12-05: streaming the reply into Kokoro
+
+Vamsi asked for the voice to follow the chat reply as it streams instead of waiting for the whole reply.
+
+**Can Kokoro take streaming text?** Not word by word. Kokoro predicts the timing and intonation of a whole input at once, so it needs at least a complete sentence or clause. FluidAudio 0.18.5 only takes complete text; FluidAudio's unreleased main branch adds `synthesizeStreaming(text:)`, which still needs the full text up front and only streams the audio out. Google's MediaPipe text-to-speech (which also runs Kokoro) has a `TtsStream` with `pushText` / `finishInput` for LLM output, but internally it does the same thing: a sentence chunker, then one synthesis per clause. Its Swift SDK is documented for iOS 15+ only, runs Kokoro on CPU+GPU rather than the Neural Engine, and would mean a second ~295 MB model, so we kept FluidAudio and built the same pattern on top of it. HeyClicky does the same with its cloud voice (one request per `say()` line).
+
+**Design.**
+- `BuddySpeechStream` (`pushText`, `finishInput`, `waitUntilFirstAudioStarts`) mirrors MediaPipe's TtsStream. `openSpeechStream(onFirstAudioStarted:)` replaces `speakText`.
+- `StreamedReplySpeechFeeder` takes the chat provider's accumulated text on every update, pushes only the new part, and holds back everything from the first `[` so the `[POINT:...]` tag is never spoken. When the reply completes it pushes any held-back text that wasn't the tag and finishes the stream.
+- `SpokenSentenceChunker` cuts at `.`, `!`, `?`, `…` once the following space has arrived (so "3.5" and "example.com" aren't split), skips common abbreviations and initials, cuts at line breaks, lets the first chunk end early at a comma/colon/semicolon once it has 5+ words (so the voice starts sooner), and forces a break past 280 characters.
+- `KokoroSpeechStream` runs one worker task that synthesizes chunks in order and queues each clip on an `AVAudioPlayerNode`; because queuing doesn't block, sentence two is synthesized while sentence one plays, and clips play back to back. A failed sentence is skipped; if all fail, `waitUntilFirstAudioStarts` throws and the error is reported as before.
+- Push-to-talk calls `stopPlayback()`, which cancels the worker and stops the player node (dropping queued clips). The engine is paused when nothing is playing.
+- The spinner switches to "responding" when the first clip starts, as before. If the chat request fails mid-reply, the partial speech is stopped before the error line is spoken.
+
+**Expected effect.** The voice starts roughly one sentence (or the first clause) into the reply instead of after the whole reply. Each sentence carries Kokoro's own short leading silence, which reads as a natural pause between sentences.
