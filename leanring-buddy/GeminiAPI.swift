@@ -35,6 +35,7 @@ final class GeminiAPI: BuddyChatProvider {
         systemPrompt: String,
         conversationHistory: [(userPlaceholder: String, assistantResponse: String)],
         userPrompt: String,
+        allowWebSearch: Bool,
         onTextChunk: @MainActor @Sendable (String) -> Void
     ) async throws -> (text: String, duration: TimeInterval) {
         let startTime = Date()
@@ -71,10 +72,14 @@ final class GeminiAPI: BuddyChatProvider {
         currentTurnParts.append(["text": userPrompt])
         conversationContents.append(["role": "user", "parts": currentTurnParts])
 
-        let requestBody: [String: Any] = [
+        var requestBody: [String: Any] = [
             "systemInstruction": ["parts": [["text": systemPrompt]]],
             "contents": conversationContents
         ]
+        if allowWebSearch {
+            // Grounding with Google Search, run on Google's side.
+            requestBody["tools"] = [["google_search": [String: Any]()]]
+        }
 
         var request = URLRequest(url: streamingEndpointURL)
         request.httpMethod = "POST"
@@ -87,7 +92,7 @@ final class GeminiAPI: BuddyChatProvider {
         let requestBodyData = try JSONSerialization.data(withJSONObject: requestBody)
         request.httpBody = requestBodyData
         let payloadMB = Double(requestBodyData.count) / 1_048_576.0
-        print("🌐 Gemini streaming request (\(model)): \(String(format: "%.1f", payloadMB))MB, \(images.count) image(s)")
+        print("🌐 Gemini streaming request (\(model)): \(String(format: "%.1f", payloadMB))MB, \(images.count) image(s)\(allowWebSearch ? ", web search on" : "")")
 
         let (byteStream, response) = try await session.bytes(for: request)
 

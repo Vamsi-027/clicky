@@ -289,9 +289,16 @@ enum ScreenContextImageBuilder {
     /// 1024 instead of the old 1280 cuts about a third of them per full screen.
     static let maximumSentLongEdgeInPixels = 1024
 
+    /// Width of the highlight trail drawn into the screenshot, in points.
+    private static let highlightTrailLineWidthInPoints: CGFloat = 6
+
+    /// `screenHighlightGesture`, when given, is drawn into the full
+    /// screenshot of the display it was made on, so the model sees exactly
+    /// what was marked (Clicky's own overlay is never in screenshots).
     static func makeImagesToSend(
         for targets: [ScreenContextTarget],
-        from snapshot: ScreenContextSnapshot
+        from snapshot: ScreenContextSnapshot,
+        screenHighlightGesture: ScreenHighlightGesture? = nil
     ) -> [CompanionScreenCapture] {
         var imagesToSend: [CompanionScreenCapture] = []
         let sentImageCount = targets.count
@@ -302,18 +309,38 @@ enum ScreenContextImageBuilder {
             case .wholeDisplay(let displayIndex):
                 guard snapshot.capturedDisplays.indices.contains(displayIndex) else { continue }
                 let capturedDisplay = snapshot.capturedDisplays[displayIndex]
+
+                var displayImage = capturedDisplay.screenshotImage
+                var showsHighlightTrail = false
+                if let screenHighlightGesture,
+                   capturedDisplay.displayFrameInAppKitCoordinates.contains(CGPoint(
+                    x: screenHighlightGesture.displayFrameInAppKitCoordinates.midX,
+                    y: screenHighlightGesture.displayFrameInAppKitCoordinates.midY
+                   )),
+                   let displayImageWithTrail = drawingHighlightTrail(
+                    screenHighlightGesture.strokePointsInDisplayPointsTopLeftOrigin,
+                    onto: capturedDisplay.screenshotImage,
+                    displaySizeInPoints: capturedDisplay.displayFrameInAppKitCoordinates.size
+                   ) {
+                    displayImage = displayImageWithTrail
+                    showsHighlightTrail = true
+                }
+
                 guard let encodedImage = makeResizedJPEG(
-                    from: capturedDisplay.screenshotImage,
+                    from: displayImage,
                     maximumLongEdgeInPixels: maximumSentLongEdgeInPixels
                 ) else { continue }
 
-                let imageLabel: String
+                var imageLabel: String
                 if sentImageCount == 1 && capturedDisplay.isCursorScreen {
                     imageLabel = "user's screen (cursor is here)"
                 } else if capturedDisplay.isCursorScreen {
                     imageLabel = "screen \(imageNumber) of \(sentImageCount) — cursor is on this screen (primary focus)"
                 } else {
                     imageLabel = "screen \(imageNumber) of \(sentImageCount) — secondary screen"
+                }
+                if showsHighlightTrail {
+                    imageLabel += ", with the user's highlight drawn on it in blue"
                 }
 
                 imagesToSend.append(CompanionScreenCapture(
@@ -330,38 +357,6 @@ enum ScreenContextImageBuilder {
             case .singleWindow(let visibleWindow):
                 guard snapshot.capturedDisplays.indices.contains(visibleWindow.displayIndex) else { continue }
                 let capturedDisplay = snapshot.capturedDisplays[visibleWindow.displayIndex]
-                let displaySizeInPoints = capturedDisplay.displayFrameInAppKitCoordinates.size
-                guard displaySizeInPoints.width > 0, displaySizeInPoints.height > 0 else { continue }
-
-                // The capture is in pixels, the window frame in points.
-                let pixelsPerPointHorizontally = CGFloat(capturedDisplay.screenshotImage.width) / displaySizeInPoints.width
-                let pixelsPerPointVertically = CGFloat(capturedDisplay.screenshotImage.height) / displaySizeInPoints.height
-                let windowFrame = visibleWindow.frameInDisplayPointsTopLeftOrigin
-                let cropRectInPixels = CGRect(
-                    x: windowFrame.minX * pixelsPerPointHorizontally,
-                    y: windowFrame.minY * pixelsPerPointVertically,
-                    width: windowFrame.width * pixelsPerPointHorizontally,
-                    height: windowFrame.height * pixelsPerPointVertically
-                ).integral.intersection(CGRect(
-                    x: 0, y: 0,
-                    width: capturedDisplay.screenshotImage.width,
-                    height: capturedDisplay.screenshotImage.height
-                ))
-                guard !cropRectInPixels.isNull, cropRectInPixels.width >= 1, cropRectInPixels.height >= 1,
-                      let croppedWindowImage = capturedDisplay.screenshotImage.cropping(to: cropRectInPixels),
-                      let encodedImage = makeResizedJPEG(
-                        from: croppedWindowImage,
-                        maximumLongEdgeInPixels: maximumSentLongEdgeInPixels
-                      ) else { continue }
-
-                // The exact region that ended up in the image, in display
-                // points, so a [POINT:x,y] in the crop maps back to the screen.
-                let croppedRegionInDisplayPointsTopLeftOrigin = CGRect(
-                    x: cropRectInPixels.minX / pixelsPerPointHorizontally,
-                    y: cropRectInPixels.minY / pixelsPerPointVertically,
-                    width: cropRectInPixels.width / pixelsPerPointHorizontally,
-                    height: cropRectInPixels.height / pixelsPerPointVertically
-                )
 
                 let windowDescription = visibleWindow.windowTitle.isEmpty
                     ? "the \(visibleWindow.owningApplicationName) window"
@@ -371,22 +366,151 @@ enum ScreenContextImageBuilder {
                     : "a screen the cursor is not on"
                 let imageLabel = "screen \(imageNumber) of \(sentImageCount) — only \(windowDescription), cropped from \(displayDescription)"
 
-                var windowImageToSend = CompanionScreenCapture(
-                    imageData: encodedImage.jpegData,
-                    label: imageLabel,
-                    isCursorScreen: capturedDisplay.isCursorScreen,
-                    displayWidthInPoints: Int(displaySizeInPoints.width),
-                    displayHeightInPoints: Int(displaySizeInPoints.height),
-                    displayFrame: capturedDisplay.displayFrameInAppKitCoordinates,
-                    screenshotWidthInPixels: encodedImage.widthInPixels,
-                    screenshotHeightInPixels: encodedImage.heightInPixels
-                )
-                windowImageToSend.capturedRegionInDisplayPointsTopLeftOrigin = croppedRegionInDisplayPointsTopLeftOrigin
-                imagesToSend.append(windowImageToSend)
+                if let croppedImageToSend = makeCroppedImage(
+                    of: visibleWindow.frameInDisplayPointsTopLeftOrigin,
+                    from: capturedDisplay,
+                    imageLabel: imageLabel
+                ) {
+                    imagesToSend.append(croppedImageToSend)
+                }
+
+            case .highlightedArea(let displayIndex, let areaInDisplayPointsTopLeftOrigin):
+                guard snapshot.capturedDisplays.indices.contains(displayIndex) else { continue }
+                let capturedDisplay = snapshot.capturedDisplays[displayIndex]
+
+                let displayDescription = capturedDisplay.isCursorScreen
+                    ? "the screen the cursor is on"
+                    : "a screen the cursor is not on"
+                let imageLabel = "screen \(imageNumber) of \(sentImageCount) — close-up of the area the user highlighted on \(displayDescription), at full resolution and without the drawn highlight"
+
+                if let croppedImageToSend = makeCroppedImage(
+                    of: areaInDisplayPointsTopLeftOrigin,
+                    from: capturedDisplay,
+                    imageLabel: imageLabel
+                ) {
+                    imagesToSend.append(croppedImageToSend)
+                }
             }
         }
 
         return imagesToSend
+    }
+
+    /// Cuts an area (display points, top-left origin) out of the sharp local
+    /// capture and records exactly which area it is, so a [POINT:x,y] in the
+    /// crop maps back to the right spot on the screen.
+    private static func makeCroppedImage(
+        of areaInDisplayPointsTopLeftOrigin: CGRect,
+        from capturedDisplay: ScreenContextCapturedDisplay,
+        imageLabel: String
+    ) -> CompanionScreenCapture? {
+        let displaySizeInPoints = capturedDisplay.displayFrameInAppKitCoordinates.size
+        guard displaySizeInPoints.width > 0, displaySizeInPoints.height > 0 else { return nil }
+
+        // The capture is in pixels, the area in points.
+        let pixelsPerPointHorizontally = CGFloat(capturedDisplay.screenshotImage.width) / displaySizeInPoints.width
+        let pixelsPerPointVertically = CGFloat(capturedDisplay.screenshotImage.height) / displaySizeInPoints.height
+        let cropRectInPixels = CGRect(
+            x: areaInDisplayPointsTopLeftOrigin.minX * pixelsPerPointHorizontally,
+            y: areaInDisplayPointsTopLeftOrigin.minY * pixelsPerPointVertically,
+            width: areaInDisplayPointsTopLeftOrigin.width * pixelsPerPointHorizontally,
+            height: areaInDisplayPointsTopLeftOrigin.height * pixelsPerPointVertically
+        ).integral.intersection(CGRect(
+            x: 0, y: 0,
+            width: capturedDisplay.screenshotImage.width,
+            height: capturedDisplay.screenshotImage.height
+        ))
+        guard !cropRectInPixels.isNull, cropRectInPixels.width >= 1, cropRectInPixels.height >= 1,
+              let croppedImage = capturedDisplay.screenshotImage.cropping(to: cropRectInPixels),
+              let encodedImage = makeResizedJPEG(
+                from: croppedImage,
+                maximumLongEdgeInPixels: maximumSentLongEdgeInPixels
+              ) else { return nil }
+
+        // The exact region that ended up in the image, in display points.
+        let croppedRegionInDisplayPointsTopLeftOrigin = CGRect(
+            x: cropRectInPixels.minX / pixelsPerPointHorizontally,
+            y: cropRectInPixels.minY / pixelsPerPointVertically,
+            width: cropRectInPixels.width / pixelsPerPointHorizontally,
+            height: cropRectInPixels.height / pixelsPerPointVertically
+        )
+
+        var croppedImageToSend = CompanionScreenCapture(
+            imageData: encodedImage.jpegData,
+            label: imageLabel,
+            isCursorScreen: capturedDisplay.isCursorScreen,
+            displayWidthInPoints: Int(displaySizeInPoints.width),
+            displayHeightInPoints: Int(displaySizeInPoints.height),
+            displayFrame: capturedDisplay.displayFrameInAppKitCoordinates,
+            screenshotWidthInPixels: encodedImage.widthInPixels,
+            screenshotHeightInPixels: encodedImage.heightInPixels
+        )
+        croppedImageToSend.capturedRegionInDisplayPointsTopLeftOrigin = croppedRegionInDisplayPointsTopLeftOrigin
+        return croppedImageToSend
+    }
+
+    /// Cuts the full-resolution close-up of an area out of a captured
+    /// display, for on-device text recognition. Nil if the area is empty.
+    static func makeCloseUpImageForTextRecognition(
+        of areaInDisplayPointsTopLeftOrigin: CGRect,
+        from capturedDisplay: ScreenContextCapturedDisplay
+    ) -> CGImage? {
+        let displaySizeInPoints = capturedDisplay.displayFrameInAppKitCoordinates.size
+        guard displaySizeInPoints.width > 0, displaySizeInPoints.height > 0 else { return nil }
+        let pixelsPerPointHorizontally = CGFloat(capturedDisplay.screenshotImage.width) / displaySizeInPoints.width
+        let pixelsPerPointVertically = CGFloat(capturedDisplay.screenshotImage.height) / displaySizeInPoints.height
+        let cropRectInPixels = CGRect(
+            x: areaInDisplayPointsTopLeftOrigin.minX * pixelsPerPointHorizontally,
+            y: areaInDisplayPointsTopLeftOrigin.minY * pixelsPerPointVertically,
+            width: areaInDisplayPointsTopLeftOrigin.width * pixelsPerPointHorizontally,
+            height: areaInDisplayPointsTopLeftOrigin.height * pixelsPerPointVertically
+        ).integral
+        return capturedDisplay.screenshotImage.cropping(to: cropRectInPixels)
+    }
+
+    /// Draws the trail (display points, top-left origin) onto the capture in
+    /// Clicky blue, matching what the user saw on screen.
+    private static func drawingHighlightTrail(
+        _ strokePointsInDisplayPointsTopLeftOrigin: [[CGPoint]],
+        onto displayImage: CGImage,
+        displaySizeInPoints: CGSize
+    ) -> CGImage? {
+        guard displaySizeInPoints.width > 0, displaySizeInPoints.height > 0,
+              let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let drawingContext = CGContext(
+                data: nil,
+                width: displayImage.width,
+                height: displayImage.height,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: sRGBColorSpace,
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+              ) else { return nil }
+
+        let imageHeightInPixels = CGFloat(displayImage.height)
+        drawingContext.draw(displayImage, in: CGRect(x: 0, y: 0, width: displayImage.width, height: displayImage.height))
+
+        let pixelsPerPointHorizontally = CGFloat(displayImage.width) / displaySizeInPoints.width
+        let pixelsPerPointVertically = CGFloat(displayImage.height) / displaySizeInPoints.height
+        drawingContext.setStrokeColor(CGColor(srgbRed: 0.2, green: 0.5, blue: 1.0, alpha: 0.85))
+        drawingContext.setLineWidth(highlightTrailLineWidthInPoints * pixelsPerPointHorizontally)
+        drawingContext.setLineCap(.round)
+        drawingContext.setLineJoin(.round)
+
+        for strokePoints in strokePointsInDisplayPointsTopLeftOrigin where strokePoints.count >= 2 {
+            // Core Graphics contexts have a bottom-left origin, so flip y.
+            let strokePointsInPixels = strokePoints.map { pointInDisplayPoints in
+                CGPoint(
+                    x: pointInDisplayPoints.x * pixelsPerPointHorizontally,
+                    y: imageHeightInPixels - pointInDisplayPoints.y * pixelsPerPointVertically
+                )
+            }
+            drawingContext.beginPath()
+            drawingContext.addLines(between: strokePointsInPixels)
+            drawingContext.strokePath()
+        }
+
+        return drawingContext.makeImage()
     }
 
     /// Scales the image down (never up) so its long edge fits, then encodes

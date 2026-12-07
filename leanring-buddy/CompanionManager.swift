@@ -285,6 +285,19 @@ final class CompanionManager: ObservableObject {
     /// until the decider picks what the question needs.
     private var pendingScreenContextSnapshotTask: Task<ScreenContextSnapshot, Error>?
 
+    /// Follows the mouse while the shortcut is held, so the user can circle
+    /// or underline what they're asking about (highlight to search). The
+    /// overlay draws its trail. See ScreenHighlightGesture.swift.
+    let screenHighlightGestureRecorder = ScreenHighlightGestureRecorder()
+
+    /// The highlight drawn during the last push-to-talk, waiting for its
+    /// transcript. Nil when the mouse barely moved (a normal question).
+    private var pendingScreenHighlightGesture: ScreenHighlightGesture?
+
+    /// Accessibility text read under the highlight right at key release,
+    /// before the user moves on, off the main thread.
+    private var pendingHighlightAccessibilityTextTask: Task<[String], Never>?
+
     private static let alwaysSendAllScreensUserDefaultsKey = "alwaysSendAllScreens"
 
     /// When on, every display is sent in full on every question, the way
@@ -699,8 +712,16 @@ final class CompanionManager: ObservableObject {
             currentResponseTask?.cancel()
             pendingScreenContextSnapshotTask?.cancel()
             pendingScreenContextSnapshotTask = nil
+            pendingScreenHighlightGesture = nil
+            pendingHighlightAccessibilityTextTask?.cancel()
+            pendingHighlightAccessibilityTextTask = nil
             speechSynthesisProvider.stopPlayback()
             clearDetectedElementLocation()
+
+            // Follow the mouse while the shortcut is held, so moving it
+            // around something marks it (no click needed). Also clears the
+            // previous question's trail.
+            screenHighlightGestureRecorder.startRecording()
 
             // Dismiss the onboarding prompt if it's showing
             if showOnboardingPrompt {
@@ -744,10 +765,30 @@ final class CompanionManager: ObservableObject {
             // finishes, so the answer doesn't wait on the capture. Only when
             // a recording is actually running (a quick tap produces no
             // transcript, so nothing would use the capture).
+            let screenHighlightGesture = screenHighlightGestureRecorder.stopRecording()
             if buddyDictationManager.isDictationInProgress {
                 pendingScreenContextSnapshotTask = Task {
                     try await ScreenContextSnapshotCapture.captureSnapshot()
                 }
+
+                // If the user marked something, read the text under the
+                // mark now, while that window is still in front.
+                pendingScreenHighlightGesture = screenHighlightGesture
+                if let screenHighlightGesture {
+                    print("🖍️ Highlight: \(screenHighlightGesture.gestureSentence)")
+                    let trailPointsInCoreGraphicsCoordinates = screenHighlightGesture.samplePointsInCoreGraphicsCoordinates
+                    pendingHighlightAccessibilityTextTask = Task.detached(priority: .userInitiated) {
+                        let accessibilitySamplePoints = ScreenHighlightTextReader.makeAccessibilitySamplePoints(
+                            trailPointsInCoreGraphicsCoordinates: trailPointsInCoreGraphicsCoordinates
+                        )
+                        return ScreenHighlightTextReader.readAccessibilityText(
+                            atSamplePointsInCoreGraphicsCoordinates: accessibilitySamplePoints
+                        )
+                    }
+                }
+            } else if screenHighlightGesture != nil {
+                // A quick tap produces no question, so drop the trail.
+                screenHighlightGestureRecorder.clearTrailNow()
             }
 
             buddyDictationManager.stopPushToTalkFromKeyboardShortcut()
@@ -804,6 +845,13 @@ final class CompanionManager: ObservableObject {
         currentResponseTask?.cancel()
         speechSynthesisProvider.stopPlayback()
 
+        // Take the highlight drawn with this question, if any, so a later
+        // question can't reuse it.
+        let screenHighlightGesture = pendingScreenHighlightGesture
+        pendingScreenHighlightGesture = nil
+        let highlightAccessibilityTextTask = pendingHighlightAccessibilityTextTask
+        pendingHighlightAccessibilityTextTask = nil
+
         currentResponseTask = Task {
             // Stay in processing (spinner) state — no streaming text displayed
             voiceState = .processing
@@ -826,7 +874,19 @@ final class CompanionManager: ObservableObject {
                 // Decide what part of the screen this question needs.
                 let decisionStartDate = Date()
                 let screenContextDecision: ScreenContextDecision
-                if isAlwaysSendingAllScreens {
+                // A highlight decides by itself: the marked display with the
+                // mark drawn on it, plus a sharp close-up of the marked area.
+                let highlightDecision: ScreenContextDecision? = screenHighlightGesture.flatMap { screenHighlightGesture in
+                    ScreenContextDecider.highlightDecision(
+                        snapshot: screenContextSnapshot,
+                        screenHighlightGesture: screenHighlightGesture,
+                        alsoSendEveryDisplay: isAlwaysSendingAllScreens
+                    )
+                }
+                let isHighlightQuestion = highlightDecision != nil
+                if let highlightDecision {
+                    screenContextDecision = highlightDecision
+                } else if isAlwaysSendingAllScreens {
                     screenContextDecision = ScreenContextDecider.everyFullDisplayDecision(
                         snapshot: screenContextSnapshot,
                         reasonForLogs: "\"Always send all my screens\" is on"
@@ -841,7 +901,8 @@ final class CompanionManager: ObservableObject {
 
                 var screenCaptures = ScreenContextImageBuilder.makeImagesToSend(
                     for: screenContextDecision.targets,
-                    from: screenContextSnapshot
+                    from: screenContextSnapshot,
+                    screenHighlightGesture: screenHighlightGesture
                 )
                 Self.logScreenContextDecision(
                     screenContextDecision,
@@ -857,15 +918,35 @@ final class CompanionManager: ObservableObject {
 
                 let chatProvider = try makeChatProviderForCurrentSelection()
 
+                // For a highlight, add what was marked and the text read
+                // there to the question, and let the model search the web.
+                var questionForModel = transcript
+                var highlightNoteForSystemPrompt = ""
+                if isHighlightQuestion, let screenHighlightGesture {
+                    let highlightedTextLines = await collectHighlightedText(
+                        accessibilityTextTask: highlightAccessibilityTextTask,
+                        screenContextDecision: screenContextDecision,
+                        snapshot: screenContextSnapshot
+                    )
+                    guard !Task.isCancelled else { return }
+                    questionForModel = transcript + Self.highlightDetailsForUserPrompt(
+                        screenHighlightGesture: screenHighlightGesture,
+                        highlightedTextLines: highlightedTextLines
+                    )
+                    highlightNoteForSystemPrompt = Self.highlightNoteForSystemPrompt
+                }
+
                 var spokenReplyAttempt = try await streamSpokenReply(
                     screenCaptures: screenCaptures,
                     systemPrompt: Self.companionVoiceResponseSystemPrompt
+                        + highlightNoteForSystemPrompt
                         + Self.screenContextNoteForSystemPrompt(
                             sentScreenCaptures: screenCaptures,
                             sendsLessThanEveryFullDisplay: screenContextDecision.sendsLessThanEveryFullDisplay
                         ),
                     historyForAPI: historyForAPI,
-                    transcript: transcript,
+                    questionForModel: questionForModel,
+                    allowWebSearch: isHighlightQuestion,
                     chatProvider: chatProvider
                 )
 
@@ -885,13 +966,15 @@ final class CompanionManager: ObservableObject {
                     )
                     screenCaptures = ScreenContextImageBuilder.makeImagesToSend(
                         for: everyFullDisplayDecision.targets,
-                        from: screenContextSnapshot
+                        from: screenContextSnapshot,
+                        screenHighlightGesture: screenHighlightGesture
                     )
                     spokenReplyAttempt = try await streamSpokenReply(
                         screenCaptures: screenCaptures,
-                        systemPrompt: Self.companionVoiceResponseSystemPrompt,
+                        systemPrompt: Self.companionVoiceResponseSystemPrompt + highlightNoteForSystemPrompt,
                         historyForAPI: historyForAPI,
-                        transcript: transcript,
+                        questionForModel: questionForModel,
+                        allowWebSearch: isHighlightQuestion,
                         chatProvider: chatProvider
                     )
 
@@ -1001,9 +1084,21 @@ final class CompanionManager: ObservableObject {
                     ClickyAnalytics.trackTTSError(error: error.localizedDescription)
                     print("⚠️ Speech synthesis error: \(error)")
                 }
+
+                // Keep the highlight on screen while the answer is spoken,
+                // then fade it. The voice has no "finished" callback, so the
+                // time is estimated from the reply's length.
+                if screenHighlightGesture != nil && !Task.isCancelled {
+                    screenHighlightGestureRecorder.clearTrail(
+                        afterDelaySeconds: Self.estimatedSpeakingDurationInSeconds(of: spokenText) + 2
+                    )
+                }
             } catch is CancellationError {
                 // User spoke again — response was interrupted
             } catch {
+                if screenHighlightGesture != nil {
+                    screenHighlightGestureRecorder.clearTrailNow()
+                }
                 ClickyAnalytics.trackResponseError(error: error.localizedDescription)
                 print("⚠️ Companion response error: \(error)")
                 // Stop any sentences of the failed reply that were already
@@ -1041,7 +1136,8 @@ final class CompanionManager: ObservableObject {
         screenCaptures: [CompanionScreenCapture],
         systemPrompt: String,
         historyForAPI: [(userPlaceholder: String, assistantResponse: String)],
-        transcript: String,
+        questionForModel: String,
+        allowWebSearch: Bool,
         chatProvider: any BuddyChatProvider
     ) async throws -> SpokenReplyAttempt {
         // Build image labels with the actual screenshot pixel dimensions
@@ -1060,22 +1156,136 @@ final class CompanionManager: ObservableObject {
         // [NEED_SCREEN] reply is never spoken.
         let streamedReplySpeechFeeder = StreamedReplySpeechFeeder(speechStream: speechStream)
 
-        let (fullResponseText, _) = try await chatProvider.analyzeImageStreaming(
-            images: labeledImages,
-            systemPrompt: systemPrompt,
-            conversationHistory: historyForAPI,
-            userPrompt: transcript,
-            onTextChunk: { accumulatedReplyText in
-                // No streaming text display, but the voice follows the stream
-                streamedReplySpeechFeeder.handleAccumulatedReplyText(accumulatedReplyText)
-            }
-        )
+        let replyTextArrivalTracker = ReplyTextArrivalTracker()
+        let handleAccumulatedReplyText: @MainActor @Sendable (String) -> Void = { accumulatedReplyText in
+            replyTextArrivalTracker.hasReceivedAnyText = true
+            // No streaming text display, but the voice follows the stream
+            streamedReplySpeechFeeder.handleAccumulatedReplyText(accumulatedReplyText)
+        }
+
+        let fullResponseText: String
+        do {
+            let streamedReply = try await chatProvider.analyzeImageStreaming(
+                images: labeledImages,
+                systemPrompt: systemPrompt,
+                conversationHistory: historyForAPI,
+                userPrompt: questionForModel,
+                allowWebSearch: allowWebSearch,
+                onTextChunk: handleAccumulatedReplyText
+            )
+            fullResponseText = streamedReply.text
+        } catch {
+            // Web search depends on the model, the plan or the account
+            // (for example a ChatGPT workspace may not allow it). If the
+            // request with web search failed before saying anything, ask
+            // once more without it instead of failing the question.
+            let canRetryWithoutWebSearch = allowWebSearch
+                && !replyTextArrivalTracker.hasReceivedAnyText
+                && !Task.isCancelled
+                && !(error is CancellationError)
+                && !(error is BuddyChatProviderSetupError)
+            guard canRetryWithoutWebSearch else { throw error }
+
+            print("🔎 Request with web search failed (\(error.localizedDescription)); asking again without web search")
+            let streamedReplyWithoutWebSearch = try await chatProvider.analyzeImageStreaming(
+                images: labeledImages,
+                systemPrompt: systemPrompt,
+                conversationHistory: historyForAPI,
+                userPrompt: questionForModel,
+                allowWebSearch: false,
+                onTextChunk: handleAccumulatedReplyText
+            )
+            fullResponseText = streamedReplyWithoutWebSearch.text
+        }
 
         return SpokenReplyAttempt(
             fullResponseText: fullResponseText,
             speechStream: speechStream,
             streamedReplySpeechFeeder: streamedReplySpeechFeeder
         )
+    }
+
+    /// Remembers whether any reply text arrived, so a failed web search
+    /// request is retried only when nothing has been spoken yet.
+    private final class ReplyTextArrivalTracker {
+        var hasReceivedAnyText = false
+    }
+
+    // MARK: - Highlight To Search
+
+    /// Text read from the highlighted spot: accessibility text first (exact
+    /// and instant), and on-device text recognition on the sharp close-up
+    /// when the app there exposes too little (images, video, canvases, some
+    /// web content). Recognition runs off the main thread.
+    private func collectHighlightedText(
+        accessibilityTextTask: Task<[String], Never>?,
+        screenContextDecision: ScreenContextDecision,
+        snapshot: ScreenContextSnapshot
+    ) async -> [String] {
+        let accessibilityTextLines = await accessibilityTextTask?.value ?? []
+        let accessibilityCharacterCount = accessibilityTextLines.reduce(0) { countSoFar, textLine in countSoFar + textLine.count }
+        if accessibilityCharacterCount >= ScreenHighlightTextReader.minimumAccessibilityCharacterCountToSkipTextRecognition {
+            print("🖍️ Highlight text: \(accessibilityTextLines.count) accessibility item(s), \(accessibilityCharacterCount) characters")
+            return accessibilityTextLines
+        }
+
+        // Find the close-up the decision picked and recognize text in it.
+        var closeUpImageForTextRecognition: CGImage?
+        for target in screenContextDecision.targets {
+            if case .highlightedArea(let displayIndex, let areaInDisplayPointsTopLeftOrigin) = target,
+               snapshot.capturedDisplays.indices.contains(displayIndex) {
+                closeUpImageForTextRecognition = ScreenContextImageBuilder.makeCloseUpImageForTextRecognition(
+                    of: areaInDisplayPointsTopLeftOrigin,
+                    from: snapshot.capturedDisplays[displayIndex]
+                )
+                break
+            }
+        }
+        guard let closeUpImageForTextRecognition else { return accessibilityTextLines }
+
+        let recognizedTextLines = await Task.detached(priority: .userInitiated) {
+            ScreenHighlightTextReader.recognizeText(in: closeUpImageForTextRecognition)
+        }.value
+        print("🖍️ Highlight text: \(accessibilityTextLines.count) accessibility item(s), \(recognizedTextLines.count) line(s) recognized in the close-up")
+        return accessibilityTextLines + recognizedTextLines
+    }
+
+    /// Added to the user's question: what they drew and the text read
+    /// there, so the model knows exactly what "this" means.
+    static func highlightDetailsForUserPrompt(
+        screenHighlightGesture: ScreenHighlightGesture,
+        highlightedTextLines: [String]
+    ) -> String {
+        var highlightDetails = "\n\n[highlight] " + screenHighlightGesture.gestureSentence
+        if highlightedTextLines.isEmpty {
+            highlightDetails += "\nclicky couldn't read any text at the highlighted spot, so go by the images."
+        } else {
+            highlightDetails += "\ntext clicky read at the highlighted spot (may include text right next to it):"
+            var collectedCharacterCount = 0
+            for highlightedTextLine in highlightedTextLines {
+                guard collectedCharacterCount + highlightedTextLine.count <= ScreenHighlightTextReader.maximumCollectedCharacterCount else { break }
+                collectedCharacterCount += highlightedTextLine.count
+                highlightDetails += "\n- " + highlightedTextLine
+            }
+        }
+        return highlightDetails
+    }
+
+    /// Explains a highlight question to the model.
+    private static let highlightNoteForSystemPrompt = """
+
+
+    the user highlighted something:
+    while holding the shortcut, the user moved the mouse to mark what they're asking about. the screen image has that mark drawn on it as a blue line (the line is clicky's, not part of the app). the close-up image shows the marked area at full resolution without the line. the user's message ends with a [highlight] note describing the mark and the text clicky read there. "this", "that", "it" or "these" mean the marked thing. answer about the marked thing first.
+    you can search the web. search when the answer needs current or specific facts, like news, prices, reviews, release dates, or identifying a person, product, place or error message. after searching, still answer in one or two spoken sentences. never read out links, urls or source names unless asked.
+    you can point at the marked thing or something near it, using the screen image's coordinates.
+    """
+
+    /// Roughly how long the voice takes to say a reply, at about two and a
+    /// half words per second.
+    static func estimatedSpeakingDurationInSeconds(of spokenText: String) -> TimeInterval {
+        let wordCount = spokenText.split(whereSeparator: { $0.isWhitespace }).count
+        return TimeInterval(wordCount) / 2.5
     }
 
     // MARK: - Screen Context
@@ -1132,6 +1342,8 @@ final class CompanionManager: ObservableObject {
                 return "display \(displayIndex + 1)"
             case .singleWindow(let visibleWindow):
                 return "\(visibleWindow.owningApplicationName) window on display \(visibleWindow.displayIndex + 1)"
+            case .highlightedArea(let displayIndex, _):
+                return "highlight close-up on display \(displayIndex + 1)"
             }
         }
         let sentImageBytes = sentScreenCaptures.reduce(0) { totalBytes, capture in totalBytes + capture.imageData.count }

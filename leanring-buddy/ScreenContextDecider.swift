@@ -40,6 +40,8 @@ enum ScreenContextIntent: String, CaseIterable {
 enum ScreenContextTarget {
     case wholeDisplay(displayIndex: Int)
     case singleWindow(ScreenContextVisibleWindow)
+    /// A sharp close-up of the area the user highlighted with the mouse.
+    case highlightedArea(displayIndex: Int, areaInDisplayPointsTopLeftOrigin: CGRect)
 }
 
 struct ScreenContextDecision {
@@ -327,6 +329,78 @@ final class ScreenContextDecider {
         return ScreenContextDecision(targets: everyFullDisplay, sendsLessThanEveryFullDisplay: false, reasonForLogs: reasonForLogs)
     }
 
+    // MARK: - Highlight
+
+    /// The close-up always shows at least this much around the highlight,
+    /// so a tiny circle still includes enough surrounding context.
+    private static let minimumHighlightCloseUpSizeInPoints: CGFloat = 240
+
+    /// When the user highlighted something: the display they marked (the
+    /// trail is drawn into it) plus a full-resolution close-up of the marked
+    /// area, instead of HeyClicky's every-display-with-no-crop. With
+    /// `alsoSendEveryDisplay` (the "Always send all my screens" setting),
+    /// every display plus the close-up. Nil if the marked display wasn't
+    /// captured.
+    static func highlightDecision(
+        snapshot: ScreenContextSnapshot,
+        screenHighlightGesture: ScreenHighlightGesture,
+        alsoSendEveryDisplay: Bool
+    ) -> ScreenContextDecision? {
+        let highlightedDisplayCenter = CGPoint(
+            x: screenHighlightGesture.displayFrameInAppKitCoordinates.midX,
+            y: screenHighlightGesture.displayFrameInAppKitCoordinates.midY
+        )
+        guard let highlightedDisplayIndex = snapshot.capturedDisplays.firstIndex(where: { capturedDisplay in
+            capturedDisplay.displayFrameInAppKitCoordinates.contains(highlightedDisplayCenter)
+        }) else { return nil }
+
+        let displaySizeInPoints = snapshot.capturedDisplays[highlightedDisplayIndex].displayFrameInAppKitCoordinates.size
+        let closeUpArea = paddedCloseUpArea(
+            around: screenHighlightGesture.markedAreaInDisplayPointsTopLeftOrigin,
+            displaySizeInPoints: displaySizeInPoints
+        )
+        let closeUpTarget = ScreenContextTarget.highlightedArea(
+            displayIndex: highlightedDisplayIndex,
+            areaInDisplayPointsTopLeftOrigin: closeUpArea
+        )
+
+        if alsoSendEveryDisplay {
+            let everyFullDisplay = (0..<snapshot.capturedDisplays.count).map { displayIndex in
+                ScreenContextTarget.wholeDisplay(displayIndex: displayIndex)
+            }
+            return ScreenContextDecision(
+                targets: everyFullDisplay + [closeUpTarget],
+                sendsLessThanEveryFullDisplay: false,
+                reasonForLogs: "highlight, with \"Always send all my screens\" on"
+            )
+        }
+
+        return ScreenContextDecision(
+            targets: [.wholeDisplay(displayIndex: highlightedDisplayIndex), closeUpTarget],
+            sendsLessThanEveryFullDisplay: snapshot.capturedDisplays.count > 1,
+            reasonForLogs: "rule: highlight"
+        )
+    }
+
+    /// Adds 15% (at least 40 points) on every side, grows to the minimum
+    /// close-up size around the same center, and keeps it on the display.
+    private static func paddedCloseUpArea(around markedArea: CGRect, displaySizeInPoints: CGSize) -> CGRect {
+        let horizontalPadding = max(40, markedArea.width * 0.15)
+        let verticalPadding = max(40, markedArea.height * 0.15)
+        var closeUpArea = markedArea.insetBy(dx: -horizontalPadding, dy: -verticalPadding)
+
+        if closeUpArea.width < minimumHighlightCloseUpSizeInPoints {
+            closeUpArea = closeUpArea.insetBy(dx: -(minimumHighlightCloseUpSizeInPoints - closeUpArea.width) / 2, dy: 0)
+        }
+        if closeUpArea.height < minimumHighlightCloseUpSizeInPoints {
+            closeUpArea = closeUpArea.insetBy(dx: 0, dy: -(minimumHighlightCloseUpSizeInPoints - closeUpArea.height) / 2)
+        }
+
+        let displayBounds = CGRect(origin: .zero, size: displaySizeInPoints)
+        let clippedCloseUpArea = closeUpArea.intersection(displayBounds)
+        return clippedCloseUpArea.isNull ? displayBounds : clippedCloseUpArea
+    }
+
     // MARK: - Window Scoring
 
     /// Scores each window: +2 for the top window of the app in front (where
@@ -407,6 +481,8 @@ final class ScreenContextDecider {
                 deduplicatedTargets.append(target)
             case .singleWindow(let visibleWindow):
                 guard !wholeDisplayIndexesAlreadyAdded.contains(visibleWindow.displayIndex) else { continue }
+                deduplicatedTargets.append(target)
+            case .highlightedArea:
                 deduplicatedTargets.append(target)
             }
         }

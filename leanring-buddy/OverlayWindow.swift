@@ -186,6 +186,13 @@ struct BlueCursorView: View {
             // Nearly transparent background (helps with compositing)
             Color.black.opacity(0.001)
 
+            // Highlight to search: the paint trail left by moving the mouse
+            // while Ctrl+Option is held.
+            ScreenHighlightTrailView(
+                screenHighlightGestureRecorder: companionManager.screenHighlightGestureRecorder,
+                screenFrame: screenFrame
+            )
+
             // Welcome speech bubble (first launch only)
             if isCursorOnThisScreen && showWelcome && !welcomeText.isEmpty {
                 Text(welcomeText)
@@ -706,6 +713,43 @@ struct BlueCursorView: View {
 
 /// A small blue waveform that replaces the triangle cursor while
 /// the user is holding the push-to-talk shortcut and speaking.
+/// Draws the highlight paint trail on this screen. Observes only the
+/// recorder, so redrawing the trail 60 times a second doesn't re-render the
+/// rest of the cursor overlay. Click-through like the rest of the overlay.
+/// The overlay is never in screenshots (Clicky excludes its own windows), so
+/// CompanionManager draws the trail into the screenshot separately.
+private struct ScreenHighlightTrailView: View {
+    @ObservedObject var screenHighlightGestureRecorder: ScreenHighlightGestureRecorder
+    let screenFrame: CGRect
+
+    var body: some View {
+        Canvas { graphicsContext, _ in
+            for strokePointsInAppKitCoordinates in screenHighlightGestureRecorder.visibleTrailStrokesInAppKitCoordinates {
+                guard strokePointsInAppKitCoordinates.count >= 2 else { continue }
+                var trailPath = Path()
+                for (pointIndex, appKitPoint) in strokePointsInAppKitCoordinates.enumerated() {
+                    // AppKit (bottom-left origin, global) → this view (top-left origin)
+                    let pointInThisView = CGPoint(
+                        x: appKitPoint.x - screenFrame.minX,
+                        y: screenFrame.maxY - appKitPoint.y
+                    )
+                    if pointIndex == 0 {
+                        trailPath.move(to: pointInThisView)
+                    } else {
+                        trailPath.addLine(to: pointInThisView)
+                    }
+                }
+                graphicsContext.stroke(
+                    trailPath,
+                    with: .color(DS.Colors.overlayCursorBlue.opacity(0.75)),
+                    style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round)
+                )
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 private struct BlueCursorWaveformView: View {
     let audioPowerLevel: CGFloat
 
