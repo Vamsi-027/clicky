@@ -17,6 +17,7 @@ import AppKit
 import Combine
 import CoreGraphics
 import Foundation
+import SwiftUI
 
 /// One continuous mark: the mouse moving without a pause longer than
 /// ScreenHighlightGestureRecorder.pauseThatStartsNewStrokeInSeconds.
@@ -47,6 +48,13 @@ final class ScreenHighlightGestureRecorder: ObservableObject {
     /// observable object so redrawing the trail 60 times a second doesn't
     /// re-render everything that observes CompanionManager.
     @Published private(set) var visibleTrailStrokesInAppKitCoordinates: [[CGPoint]] = []
+
+    /// Goes from 1 to 0 when the trail fades out, so it disappears smoothly
+    /// instead of blinking off.
+    @Published private(set) var trailOpacity: Double = 1
+
+    /// How long the fade-out takes.
+    private static let trailFadeOutDurationInSeconds: TimeInterval = 0.4
 
     /// The mouse must travel at least this far for the gesture to count as a
     /// highlight. Below it, the hand just drifted during a normal question.
@@ -115,14 +123,21 @@ final class ScreenHighlightGestureRecorder: ObservableObject {
         )
     }
 
-    /// Keeps the trail on screen while the answer is spoken, then removes it
-    /// this many seconds later.
+    /// Leaves the trail up briefly after the shortcut is released so the
+    /// user sees what they marked, then fades it out. The mark is already
+    /// drawn into the screenshot, so the answer doesn't need it on screen.
     func clearTrail(afterDelaySeconds delayInSeconds: TimeInterval) {
         pendingTrailClearTask?.cancel()
         pendingTrailClearTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delayInSeconds * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            withAnimation(.easeOut(duration: Self.trailFadeOutDurationInSeconds)) {
+                self.trailOpacity = 0
+            }
+            try? await Task.sleep(nanoseconds: UInt64(Self.trailFadeOutDurationInSeconds * 1_000_000_000))
             guard !Task.isCancelled else { return }
-            self?.visibleTrailStrokesInAppKitCoordinates = []
+            self.visibleTrailStrokesInAppKitCoordinates = []
+            self.trailOpacity = 1
         }
     }
 
@@ -130,6 +145,7 @@ final class ScreenHighlightGestureRecorder: ObservableObject {
         pendingTrailClearTask?.cancel()
         pendingTrailClearTask = nil
         visibleTrailStrokesInAppKitCoordinates = []
+        trailOpacity = 1
     }
 
     private func sampleMouseLocation() {

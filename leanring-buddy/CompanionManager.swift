@@ -776,6 +776,11 @@ final class CompanionManager: ObservableObject {
                 pendingScreenHighlightGesture = screenHighlightGesture
                 if let screenHighlightGesture {
                     print("🖍️ Highlight: \(screenHighlightGesture.gestureSentence)")
+                    // The mark goes into the screenshot, so it only needs to
+                    // stay on screen briefly, like HeyClicky (about 2 s).
+                    screenHighlightGestureRecorder.clearTrail(
+                        afterDelaySeconds: Self.highlightTrailVisibleAfterReleaseInSeconds
+                    )
                     let trailPointsInCoreGraphicsCoordinates = screenHighlightGesture.samplePointsInCoreGraphicsCoordinates
                     pendingHighlightAccessibilityTextTask = Task.detached(priority: .userInitiated) {
                         let accessibilitySamplePoints = ScreenHighlightTextReader.makeAccessibilitySamplePoints(
@@ -1084,21 +1089,9 @@ final class CompanionManager: ObservableObject {
                     ClickyAnalytics.trackTTSError(error: error.localizedDescription)
                     print("⚠️ Speech synthesis error: \(error)")
                 }
-
-                // Keep the highlight on screen while the answer is spoken,
-                // then fade it. The voice has no "finished" callback, so the
-                // time is estimated from the reply's length.
-                if screenHighlightGesture != nil && !Task.isCancelled {
-                    screenHighlightGestureRecorder.clearTrail(
-                        afterDelaySeconds: Self.estimatedSpeakingDurationInSeconds(of: spokenText) + 2
-                    )
-                }
             } catch is CancellationError {
                 // User spoke again — response was interrupted
             } catch {
-                if screenHighlightGesture != nil {
-                    screenHighlightGestureRecorder.clearTrailNow()
-                }
                 ClickyAnalytics.trackResponseError(error: error.localizedDescription)
                 print("⚠️ Companion response error: \(error)")
                 // Stop any sentences of the failed reply that were already
@@ -1281,12 +1274,9 @@ final class CompanionManager: ObservableObject {
     you can point at the marked thing or something near it, using the screen image's coordinates.
     """
 
-    /// Roughly how long the voice takes to say a reply, at about two and a
-    /// half words per second.
-    static func estimatedSpeakingDurationInSeconds(of spokenText: String) -> TimeInterval {
-        let wordCount = spokenText.split(whereSeparator: { $0.isWhitespace }).count
-        return TimeInterval(wordCount) / 2.5
-    }
+    /// How long the highlight trail stays on screen after the shortcut is
+    /// released, before it fades out.
+    private static let highlightTrailVisibleAfterReleaseInSeconds: TimeInterval = 2
 
     // MARK: - Screen Context
 

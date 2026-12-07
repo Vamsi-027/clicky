@@ -746,6 +746,7 @@ private struct ScreenHighlightTrailView: View {
                 )
             }
         }
+        .opacity(screenHighlightGestureRecorder.trailOpacity)
         .allowsHitTesting(false)
     }
 }
