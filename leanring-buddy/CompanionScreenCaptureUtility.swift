@@ -19,6 +19,11 @@ struct CompanionScreenCapture {
     let displayFrame: CGRect
     let screenshotWidthInPixels: Int
     let screenshotHeightInPixels: Int
+    /// The part of the display this image shows, in display points with a
+    /// top-left origin, when the image is a cropped window rather than the
+    /// whole display. Nil means the whole display. Used to map a
+    /// [POINT:x,y] in the image back to the right spot on the screen.
+    var capturedRegionInDisplayPointsTopLeftOrigin: CGRect? = nil
 }
 
 @MainActor

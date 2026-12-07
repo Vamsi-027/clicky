@@ -275,6 +275,27 @@ final class CompanionManager: ObservableObject {
     /// speaks again before the delay elapses.
     private var transientHideTask: Task<Void, Never>?
 
+    /// Decides on the Mac which screens or windows a question needs, so
+    /// only those are uploaded. See ScreenContextDecider.swift.
+    private let screenContextDecider = ScreenContextDecider()
+
+    /// Screens and window list captured the moment the user lets go of the
+    /// shortcut, while speech-to-text is still finishing, so the capture
+    /// isn't added to the wait for an answer. Nothing in it is uploaded
+    /// until the decider picks what the question needs.
+    private var pendingScreenContextSnapshotTask: Task<ScreenContextSnapshot, Error>?
+
+    private static let alwaysSendAllScreensUserDefaultsKey = "alwaysSendAllScreens"
+
+    /// When on, every display is sent in full on every question, the way
+    /// Clicky worked before the screen decision step. Off by default.
+    @Published private(set) var isAlwaysSendingAllScreens: Bool = UserDefaults.standard.bool(forKey: CompanionManager.alwaysSendAllScreensUserDefaultsKey)
+
+    func setAlwaysSendingAllScreens(_ isEnabled: Bool) {
+        isAlwaysSendingAllScreens = isEnabled
+        UserDefaults.standard.set(isEnabled, forKey: Self.alwaysSendAllScreensUserDefaultsKey)
+    }
+
     /// True when all three required permissions (accessibility, screen recording,
     /// microphone) are granted. Used by the panel to show a single "all good" state.
     var allPermissionsGranted: Bool {
@@ -359,6 +380,12 @@ final class CompanionManager: ObservableObject {
         // Start loading the on-device voice model now (downloading it on
         // first launch) so the first spoken reply doesn't wait on it.
         speechSynthesisProvider.prepareInBackground()
+
+        // Embed the screen decision example phrases now, right after launch,
+        // instead of during the first question.
+        Task {
+            screenContextDecider.intentClassifier.prepareIfNeeded()
+        }
 
         // If the user already completed onboarding AND all permissions are
         // still granted, show the cursor overlay immediately. If permissions
@@ -670,6 +697,8 @@ final class CompanionManager: ObservableObject {
 
             // Cancel any in-progress response and TTS from a previous utterance
             currentResponseTask?.cancel()
+            pendingScreenContextSnapshotTask?.cancel()
+            pendingScreenContextSnapshotTask = nil
             speechSynthesisProvider.stopPlayback()
             clearDetectedElementLocation()
 
@@ -710,6 +739,17 @@ final class CompanionManager: ObservableObject {
             ClickyAnalytics.trackPushToTalkReleased()
             pendingKeyboardShortcutStartTask?.cancel()
             pendingKeyboardShortcutStartTask = nil
+
+            // Capture the screens and window list now, while speech-to-text
+            // finishes, so the answer doesn't wait on the capture. Only when
+            // a recording is actually running (a quick tap produces no
+            // transcript, so nothing would use the capture).
+            if buddyDictationManager.isDictationInProgress {
+                pendingScreenContextSnapshotTask = Task {
+                    try await ScreenContextSnapshotCapture.captureSnapshot()
+                }
+            }
+
             buddyDictationManager.stopPushToTalkFromKeyboardShortcut()
         case .none:
             break
@@ -769,18 +809,46 @@ final class CompanionManager: ObservableObject {
             voiceState = .processing
 
             do {
-                // Capture all connected screens so the AI has full context
-                let screenCaptures = try await CompanionScreenCaptureUtility.captureAllScreensAsJPEG()
+                // Use the screens captured when the shortcut was released.
+                // If there isn't one (for example the transcript came from
+                // somewhere other than the keyboard shortcut), capture now.
+                let screenContextSnapshotTask = pendingScreenContextSnapshotTask
+                pendingScreenContextSnapshotTask = nil
+                let screenContextSnapshot: ScreenContextSnapshot
+                if let screenContextSnapshotTask {
+                    screenContextSnapshot = try await screenContextSnapshotTask.value
+                } else {
+                    screenContextSnapshot = try await ScreenContextSnapshotCapture.captureSnapshot()
+                }
 
                 guard !Task.isCancelled else { return }
 
-                // Build image labels with the actual screenshot pixel dimensions
-                // so Claude's coordinate space matches the image it sees. We
-                // scale from screenshot pixels to display points ourselves.
-                let labeledImages = screenCaptures.map { capture in
-                    let dimensionInfo = " (image dimensions: \(capture.screenshotWidthInPixels)x\(capture.screenshotHeightInPixels) pixels)"
-                    return (data: capture.imageData, label: capture.label + dimensionInfo)
+                // Decide what part of the screen this question needs.
+                let decisionStartDate = Date()
+                let screenContextDecision: ScreenContextDecision
+                if isAlwaysSendingAllScreens {
+                    screenContextDecision = ScreenContextDecider.everyFullDisplayDecision(
+                        snapshot: screenContextSnapshot,
+                        reasonForLogs: "\"Always send all my screens\" is on"
+                    )
+                } else {
+                    screenContextDecision = screenContextDecider.decide(
+                        transcript: transcript,
+                        snapshot: screenContextSnapshot
+                    )
                 }
+                let decisionMilliseconds = Int(Date().timeIntervalSince(decisionStartDate) * 1000)
+
+                var screenCaptures = ScreenContextImageBuilder.makeImagesToSend(
+                    for: screenContextDecision.targets,
+                    from: screenContextSnapshot
+                )
+                Self.logScreenContextDecision(
+                    screenContextDecision,
+                    sentScreenCaptures: screenCaptures,
+                    snapshot: screenContextSnapshot,
+                    decisionMilliseconds: decisionMilliseconds
+                )
 
                 // Pass conversation history so Claude remembers prior exchanges
                 let historyForAPI = conversationHistory.map { entry in
@@ -789,28 +857,50 @@ final class CompanionManager: ObservableObject {
 
                 let chatProvider = try makeChatProviderForCurrentSelection()
 
-                // Speak the reply while it streams in: each finished sentence
-                // goes to the voice as soon as it arrives instead of waiting
-                // for the whole reply. The spinner stays until the first
-                // sentence actually starts playing.
-                let speechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: { [weak self] in
-                    guard let self, self.voiceState == .processing else { return }
-                    self.voiceState = .responding
-                })
-                let streamedReplySpeechFeeder = StreamedReplySpeechFeeder(speechStream: speechStream)
-
-                let (fullResponseText, _) = try await chatProvider.analyzeImageStreaming(
-                    images: labeledImages,
-                    systemPrompt: Self.companionVoiceResponseSystemPrompt,
-                    conversationHistory: historyForAPI,
-                    userPrompt: transcript,
-                    onTextChunk: { accumulatedReplyText in
-                        // No streaming text display, but the voice follows the stream
-                        streamedReplySpeechFeeder.handleAccumulatedReplyText(accumulatedReplyText)
-                    }
+                var spokenReplyAttempt = try await streamSpokenReply(
+                    screenCaptures: screenCaptures,
+                    systemPrompt: Self.companionVoiceResponseSystemPrompt
+                        + Self.screenContextNoteForSystemPrompt(
+                            sentScreenCaptures: screenCaptures,
+                            sendsLessThanEveryFullDisplay: screenContextDecision.sendsLessThanEveryFullDisplay
+                        ),
+                    historyForAPI: historyForAPI,
+                    transcript: transcript,
+                    chatProvider: chatProvider
                 )
 
                 guard !Task.isCancelled else { return }
+
+                // The model said it can't answer without seeing more of the
+                // screen. Send every display in full, from the screenshots
+                // already captured, and ask again. Happens at most once.
+                if Self.replyAsksForTheFullScreen(spokenReplyAttempt.fullResponseText)
+                    && screenContextDecision.sendsLessThanEveryFullDisplay {
+                    print("🖼️ Screen decision: the reply asked for the full screen, resending with every display")
+                    speechSynthesisProvider.stopPlayback()
+
+                    let everyFullDisplayDecision = ScreenContextDecider.everyFullDisplayDecision(
+                        snapshot: screenContextSnapshot,
+                        reasonForLogs: "retry after [NEED_SCREEN]"
+                    )
+                    screenCaptures = ScreenContextImageBuilder.makeImagesToSend(
+                        for: everyFullDisplayDecision.targets,
+                        from: screenContextSnapshot
+                    )
+                    spokenReplyAttempt = try await streamSpokenReply(
+                        screenCaptures: screenCaptures,
+                        systemPrompt: Self.companionVoiceResponseSystemPrompt,
+                        historyForAPI: historyForAPI,
+                        transcript: transcript,
+                        chatProvider: chatProvider
+                    )
+
+                    guard !Task.isCancelled else { return }
+                }
+
+                let fullResponseText = Self.removingFullScreenRequests(from: spokenReplyAttempt.fullResponseText)
+                let speechStream = spokenReplyAttempt.speechStream
+                let streamedReplySpeechFeeder = spokenReplyAttempt.streamedReplySpeechFeeder
 
                 // Parse the [POINT:...] tag from Claude's response
                 let parseResult = Self.parsePointingCoordinates(from: fullResponseText)
@@ -830,13 +920,14 @@ final class CompanionManager: ObservableObject {
                 }
 
                 // Pick the screen capture matching Claude's screen number,
-                // falling back to the cursor screen if not specified.
+                // falling back to the cursor screen, then to the only image
+                // sent (which may be a window on another display).
                 let targetScreenCapture: CompanionScreenCapture? = {
                     if let screenNumber = parseResult.screenNumber,
                        screenNumber >= 1 && screenNumber <= screenCaptures.count {
                         return screenCaptures[screenNumber - 1]
                     }
-                    return screenCaptures.first(where: { $0.isCursorScreen })
+                    return screenCaptures.first(where: { $0.isCursorScreen }) ?? screenCaptures.first
                 }()
 
                 if let pointCoordinate = parseResult.coordinate,
@@ -854,9 +945,15 @@ final class CompanionManager: ObservableObject {
                     let clampedX = max(0, min(pointCoordinate.x, screenshotWidth))
                     let clampedY = max(0, min(pointCoordinate.y, screenshotHeight))
 
-                    // Scale from screenshot pixels to display points
-                    let displayLocalX = clampedX * (displayWidth / screenshotWidth)
-                    let displayLocalY = clampedY * (displayHeight / screenshotHeight)
+                    // The part of the display the image shows: the whole
+                    // display, or a cropped window's frame on it.
+                    let capturedRegion = targetScreenCapture.capturedRegionInDisplayPointsTopLeftOrigin
+                        ?? CGRect(x: 0, y: 0, width: displayWidth, height: displayHeight)
+
+                    // Scale from screenshot pixels to display points, offset
+                    // by where the captured region sits on the display
+                    let displayLocalX = capturedRegion.minX + clampedX * (capturedRegion.width / screenshotWidth)
+                    let displayLocalY = capturedRegion.minY + clampedY * (capturedRegion.height / screenshotHeight)
 
                     // Convert from top-left origin (screenshot) to bottom-left origin (AppKit)
                     let appKitY = displayHeight - displayLocalY
@@ -926,6 +1023,121 @@ final class CompanionManager: ObservableObject {
                 scheduleTransientHideIfNeeded()
             }
         }
+    }
+
+    /// One streamed reply: the full text, plus the speech stream that has
+    /// been speaking it sentence by sentence.
+    private struct SpokenReplyAttempt {
+        let fullResponseText: String
+        let speechStream: any BuddySpeechStream
+        let streamedReplySpeechFeeder: StreamedReplySpeechFeeder
+    }
+
+    /// Sends the question with the chosen screenshots and speaks the reply
+    /// while it streams in: each finished sentence goes to the voice as soon
+    /// as it arrives instead of waiting for the whole reply. The spinner
+    /// stays until the first sentence actually starts playing.
+    private func streamSpokenReply(
+        screenCaptures: [CompanionScreenCapture],
+        systemPrompt: String,
+        historyForAPI: [(userPlaceholder: String, assistantResponse: String)],
+        transcript: String,
+        chatProvider: any BuddyChatProvider
+    ) async throws -> SpokenReplyAttempt {
+        // Build image labels with the actual screenshot pixel dimensions
+        // so Claude's coordinate space matches the image it sees. We
+        // scale from screenshot pixels to display points ourselves.
+        let labeledImages = screenCaptures.map { capture in
+            let dimensionInfo = " (image dimensions: \(capture.screenshotWidthInPixels)x\(capture.screenshotHeightInPixels) pixels)"
+            return (data: capture.imageData, label: capture.label + dimensionInfo)
+        }
+
+        let speechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: { [weak self] in
+            guard let self, self.voiceState == .processing else { return }
+            self.voiceState = .responding
+        })
+        // The feeder holds back everything from the first "[", so a
+        // [NEED_SCREEN] reply is never spoken.
+        let streamedReplySpeechFeeder = StreamedReplySpeechFeeder(speechStream: speechStream)
+
+        let (fullResponseText, _) = try await chatProvider.analyzeImageStreaming(
+            images: labeledImages,
+            systemPrompt: systemPrompt,
+            conversationHistory: historyForAPI,
+            userPrompt: transcript,
+            onTextChunk: { accumulatedReplyText in
+                // No streaming text display, but the voice follows the stream
+                streamedReplySpeechFeeder.handleAccumulatedReplyText(accumulatedReplyText)
+            }
+        )
+
+        return SpokenReplyAttempt(
+            fullResponseText: fullResponseText,
+            speechStream: speechStream,
+            streamedReplySpeechFeeder: streamedReplySpeechFeeder
+        )
+    }
+
+    // MARK: - Screen Context
+
+    /// The tag the model replies with when what it was sent isn't enough.
+    private static let fullScreenRequestTag = "[NEED_SCREEN]"
+
+    static func replyAsksForTheFullScreen(_ responseText: String) -> Bool {
+        return responseText.contains(fullScreenRequestTag)
+    }
+
+    /// Removes a [NEED_SCREEN] tag so it is never spoken (for example if the
+    /// model asks again after already getting every screen).
+    static func removingFullScreenRequests(from responseText: String) -> String {
+        return responseText.replacingOccurrences(of: fullScreenRequestTag, with: "")
+    }
+
+    /// Tells the model what it was sent this time and how to ask for more.
+    /// Empty when every display was sent in full, as before.
+    static func screenContextNoteForSystemPrompt(
+        sentScreenCaptures: [CompanionScreenCapture],
+        sendsLessThanEveryFullDisplay: Bool
+    ) -> String {
+        guard sendsLessThanEveryFullDisplay else { return "" }
+
+        if sentScreenCaptures.isEmpty {
+            return """
+
+
+            screen for this question:
+            clicky decided this question doesn't need the user's screen, so no screenshot was sent. answer from what you know and don't pretend to see the screen. if you truly can't answer without seeing the user's screen, reply with exactly \(fullScreenRequestTag) and nothing else, and clicky will send it. otherwise end with [POINT:none].
+            """
+        }
+
+        return """
+
+
+        screen for this question:
+        to keep the user's other windows private, clicky sent only the part of their screen it thinks this question is about. the image labels say what each image shows. a cropped window works like a full screenshot for pointing: use its own pixel dimensions as the coordinate space and its screen number. if what you need isn't in these images, reply with exactly \(fullScreenRequestTag) and nothing else, and clicky will send the full screens.
+        """
+    }
+
+    /// One console line per question, for tuning the decider: what was
+    /// decided and why, what was sent and how big it was.
+    private static func logScreenContextDecision(
+        _ screenContextDecision: ScreenContextDecision,
+        sentScreenCaptures: [CompanionScreenCapture],
+        snapshot: ScreenContextSnapshot,
+        decisionMilliseconds: Int
+    ) {
+        let sentImageDescriptions = screenContextDecision.targets.map { target -> String in
+            switch target {
+            case .wholeDisplay(let displayIndex):
+                return "display \(displayIndex + 1)"
+            case .singleWindow(let visibleWindow):
+                return "\(visibleWindow.owningApplicationName) window on display \(visibleWindow.displayIndex + 1)"
+            }
+        }
+        let sentImageBytes = sentScreenCaptures.reduce(0) { totalBytes, capture in totalBytes + capture.imageData.count }
+        let captureMilliseconds = Int(snapshot.captureDurationInSeconds * 1000)
+        let sentDescription = sentImageDescriptions.isEmpty ? "no screenshot" : sentImageDescriptions.joined(separator: " + ")
+        print("🖼️ Screen decision (\(decisionMilliseconds) ms, capture \(captureMilliseconds) ms, \(snapshot.capturedDisplays.count) display(s), \(snapshot.visibleWindows.count) window(s)): \(screenContextDecision.reasonForLogs) → \(sentDescription), \(sentImageBytes / 1024) KB")
     }
 
     /// If the cursor is in transient mode (user toggled "Show Clicky" off),

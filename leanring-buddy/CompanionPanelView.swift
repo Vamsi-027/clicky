@@ -52,6 +52,14 @@ struct CompanionPanelView: View {
                     .padding(.horizontal, 16)
             }
 
+            if companionManager.hasCompletedOnboarding && companionManager.allPermissionsGranted {
+                Spacer()
+                    .frame(height: 12)
+
+                alwaysSendAllScreensToggleRow
+                    .padding(.horizontal, 16)
+            }
+
             // Show Clicky toggle — hidden for now
             // if companionManager.hasCompletedOnboarding && companionManager.allPermissionsGranted {
             //     Spacer()
@@ -547,6 +555,47 @@ struct CompanionPanelView: View {
     }
 
 
+
+    // MARK: - Always Send All Screens Toggle
+
+    /// Off by default: Clicky decides on the Mac which screen or window each
+    /// question needs and sends only that. On: every display is sent in
+    /// full on every question, the way Clicky worked before.
+    private var alwaysSendAllScreensToggleRow: some View {
+        HStack {
+            HStack(spacing: 8) {
+                Image(systemName: "rectangle.on.rectangle")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(DS.Colors.textTertiary)
+                    .frame(width: 16)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Always send all my screens")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(DS.Colors.textSecondary)
+
+                    Text(companionManager.isAlwaysSendingAllScreens
+                         ? "Every screen goes with every question"
+                         : "Only the screen or window a question needs")
+                        .font(.system(size: 11))
+                        .foregroundColor(DS.Colors.textTertiary)
+                }
+            }
+
+            Spacer()
+
+            Toggle("", isOn: Binding(
+                get: { companionManager.isAlwaysSendingAllScreens },
+                set: { companionManager.setAlwaysSendingAllScreens($0) }
+            ))
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .tint(DS.Colors.accent)
+            .scaleEffect(0.8)
+            .pointerCursor()
+        }
+        .padding(.vertical, 4)
+    }
 
     // MARK: - Show Clicky Cursor Toggle
 
