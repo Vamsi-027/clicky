@@ -63,6 +63,10 @@ struct SentScreenImagesPreviewItem: Identifiable {
     let id: Int
     let thumbnailImage: NSImage
     let descriptionForUser: String
+    /// Whether the editor can open for this image (it has a sharp source).
+    let canBeEdited: Bool
+    /// Whether the user already cropped it or hid parts of it.
+    let hasUserEdits: Bool
 }
 
 /// State the strip's SwiftUI view reads. The manager fills it in and the
@@ -71,6 +75,9 @@ struct SentScreenImagesPreviewItem: Identifiable {
 final class SentScreenImagesPreviewState: ObservableObject {
     @Published var previewItems: [SentScreenImagesPreviewItem] = []
     @Published var previewPhase: SentScreenImagesPreviewPhase = .sentWithQuestion
+    /// Set while the editor is open for one image; the strip shows the
+    /// editor in place of the thumbnails.
+    @Published var imageEditorState: SentScreenImageEditorState?
 
     /// The user removed one image (by its `SentScreenImagesPreviewItem.id`).
     var onRemoveImage: (Int) -> Void = { _ in }
@@ -82,6 +89,12 @@ final class SentScreenImagesPreviewState: ObservableObject {
     var onSendScreensAfterAll: () -> Void = {}
     /// The user closed the strip.
     var onCloseStrip: () -> Void = {}
+    /// The user clicked an image to edit it (by its `SentScreenImagesPreviewItem.id`).
+    var onEditImage: (Int) -> Void = { _ in }
+    /// The user finished editing an image: its id and the edits to apply.
+    var onFinishEditing: (Int, SentScreenImageEdits) -> Void = { _, _ in }
+    /// The user left the editor without applying anything.
+    var onCancelEditing: () -> Void = {}
 }
 
 @MainActor
@@ -110,13 +123,17 @@ final class SentScreenImagesPreviewPanelManager {
     ) {
         scheduledHideTask?.cancel()
         scheduledHideTask = nil
+        // New images in the strip end any editing of the old ones.
+        previewState.imageEditorState = nil
 
         previewState.previewItems = screenCaptures.enumerated().compactMap { captureIndex, screenCapture in
             guard let thumbnailImage = NSImage(data: screenCapture.imageData) else { return nil }
             return SentScreenImagesPreviewItem(
                 id: captureIndex,
                 thumbnailImage: thumbnailImage,
-                descriptionForUser: screenCapture.descriptionForUser
+                descriptionForUser: screenCapture.descriptionForUser,
+                canBeEdited: screenCapture.sourceImageForEditing != nil,
+                hasUserEdits: screenCapture.userEdits.hasAnyEdits
             )
         }
         // While waiting for Send, an empty list (the user removed every
@@ -128,10 +145,30 @@ final class SentScreenImagesPreviewPanelManager {
         }
 
         createPreviewPanelIfNeeded()
+        bringPreviewPanelForwardAtItsNewSize()
+    }
+
+    /// Opens the editor for one image in place of the thumbnails. The strip
+    /// stays up until the user is done: a pending hide waits for the editor
+    /// to close (see `hidePreview(afterSeconds:)`).
+    func showImageEditor(_ imageEditorState: SentScreenImageEditorState) {
+        previewState.imageEditorState = imageEditorState
+        createPreviewPanelIfNeeded()
+        bringPreviewPanelForwardAtItsNewSize()
+    }
+
+    /// Goes back from the editor to the thumbnails.
+    func closeImageEditor() {
+        previewState.imageEditorState = nil
+        guard isShowingPreview else { return }
+        bringPreviewPanelForwardAtItsNewSize()
+    }
+
+    private func bringPreviewPanelForwardAtItsNewSize() {
         resizeAndPositionPreviewPanel()
         previewPanel?.alphaValue = 1
         previewPanel?.orderFrontRegardless()
-        // SwiftUI applies the new images on the next pass of the run loop,
+        // SwiftUI applies the new content on the next pass of the run loop,
         // so measure again then (the first measurement can be one image off).
         DispatchQueue.main.async { [weak self] in
             self?.resizeAndPositionPreviewPanel()
@@ -145,9 +182,10 @@ final class SentScreenImagesPreviewPanelManager {
         scheduledHideTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delayInSeconds * 1_000_000_000))
             guard !Task.isCancelled, let self else { return }
-            // Don't pull the strip away from under the user's pointer.
+            // Don't pull the strip away from under the user's pointer, or
+            // while they're editing an image.
             while let previewPanel = self.previewPanel,
-                  previewPanel.frame.contains(NSEvent.mouseLocation) {
+                  previewPanel.frame.contains(NSEvent.mouseLocation) || self.previewState.imageEditorState != nil {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 guard !Task.isCancelled else { return }
             }
@@ -158,6 +196,7 @@ final class SentScreenImagesPreviewPanelManager {
     func hidePreviewNow() {
         scheduledHideTask?.cancel()
         scheduledHideTask = nil
+        previewState.imageEditorState = nil
         previewPanel?.orderOut(nil)
     }
 

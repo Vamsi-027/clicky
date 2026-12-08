@@ -1554,6 +1554,63 @@ final class CompanionManager: ObservableObject {
             self.askAgainWithScreenImagesChosenByUser(questionWithEveryDisplay)
         }
 
+        previewState.onEditImage = { [weak self] editedImageIndex in
+            guard let self,
+                  questionShownInStrip.screenCaptures.indices.contains(editedImageIndex) else { return }
+            let screenCaptureToEdit = questionShownInStrip.screenCaptures[editedImageIndex]
+            guard let sourceImageForEditing = screenCaptureToEdit.sourceImageForEditing else { return }
+            // Once the question went out, the answer keeps going while the
+            // user edits; only "Ask again with this image" replaces it, so
+            // Cancel never leaves them without an answer.
+            self.sentScreenImagesPreviewPanelManager.showImageEditor(SentScreenImageEditorState(
+                editedImageIndex: editedImageIndex,
+                sourceImage: sourceImageForEditing,
+                descriptionForUser: screenCaptureToEdit.descriptionForUser,
+                existingEdits: screenCaptureToEdit.userEdits,
+                isQuestionAlreadySent: !isWaitingForUserToSend
+            ))
+        }
+
+        previewState.onFinishEditing = { [weak self] editedImageIndex, finishedEdits in
+            guard let self else { return }
+            guard questionShownInStrip.screenCaptures.indices.contains(editedImageIndex) else {
+                self.sentScreenImagesPreviewPanelManager.closeImageEditor()
+                return
+            }
+            let screenCaptureBeforeEditing = questionShownInStrip.screenCaptures[editedImageIndex]
+            // Nothing changed: just go back to the thumbnails.
+            if finishedEdits == screenCaptureBeforeEditing.userEdits {
+                self.sentScreenImagesPreviewPanelManager.closeImageEditor()
+                return
+            }
+            guard let editedScreenCapture = SentScreenImageEditing.applying(finishedEdits, to: screenCaptureBeforeEditing) else {
+                print("⚠️ Strip of sent images: couldn't apply the edits to \(screenCaptureBeforeEditing.descriptionForUser)")
+                self.sentScreenImagesPreviewPanelManager.closeImageEditor()
+                return
+            }
+            print("🖼️ Strip of sent images: the user edited \(screenCaptureBeforeEditing.descriptionForUser) (cropped: \(finishedEdits.cropAreaInNormalizedImageCoordinates != nil), hidden areas: \(finishedEdits.hiddenAreasInNormalizedImageCoordinates.count))")
+
+            questionShownInStrip.screenCaptures[editedImageIndex] = editedScreenCapture
+            // The user decided what's shown, so no [NEED_SCREEN] top-up.
+            questionShownInStrip.wereScreenImagesChosenByUser = true
+            if finishedEdits.cropAreaInNormalizedImageCoordinates != nil {
+                questionShownInStrip.sendsLessThanEveryFullDisplay = true
+            }
+
+            if isWaitingForUserToSend {
+                self.sentScreenImagesPreviewPanelManager.showPreview(
+                    of: questionShownInStrip.screenCaptures,
+                    previewPhase: .waitingForUserToSend
+                )
+            } else {
+                self.askAgainWithScreenImagesChosenByUser(questionShownInStrip)
+            }
+        }
+
+        previewState.onCancelEditing = { [weak self] in
+            self?.sentScreenImagesPreviewPanelManager.closeImageEditor()
+        }
+
         previewState.onCloseStrip = { [weak self] in
             guard let self else { return }
             self.sentScreenImagesPreviewPanelManager.hidePreviewNow()

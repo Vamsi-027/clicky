@@ -14,20 +14,31 @@ struct SentScreenImagesPreviewView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            headerRow
+            if let imageEditorState = previewState.imageEditorState {
+                SentScreenImageEditorView(
+                    editorState: imageEditorState,
+                    onFinishEditing: { finishedEdits in
+                        previewState.onFinishEditing(imageEditorState.editedImageIndex, finishedEdits)
+                    },
+                    onCancelEditing: { previewState.onCancelEditing() }
+                )
+            } else {
+                headerRow
 
-            if previewState.previewPhase != .noScreenSent {
-                HStack(alignment: .top, spacing: 10) {
-                    ForEach(previewState.previewItems) { previewItem in
-                        SentScreenImageThumbnailView(
-                            previewItem: previewItem,
-                            onRemoveImage: { previewState.onRemoveImage(previewItem.id) }
-                        )
+                if previewState.previewPhase != .noScreenSent {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(previewState.previewItems) { previewItem in
+                            SentScreenImageThumbnailView(
+                                previewItem: previewItem,
+                                onRemoveImage: { previewState.onRemoveImage(previewItem.id) },
+                                onEditImage: { previewState.onEditImage(previewItem.id) }
+                            )
+                        }
                     }
                 }
-            }
 
-            actionButtonsRow
+                actionButtonsRow
+            }
         }
         .padding(14)
         .background(
@@ -93,7 +104,7 @@ struct SentScreenImagesPreviewView: View {
             }
         case .sentWithQuestion:
             HStack(spacing: 8) {
-                Text("Remove an image to ask again without it")
+                Text("Click an image to edit it, or remove it to ask again")
                     .font(.system(size: 11))
                     .foregroundColor(DS.Colors.textTertiary)
 
@@ -128,6 +139,7 @@ struct SentScreenImagesPreviewView: View {
 private struct SentScreenImageThumbnailView: View {
     let previewItem: SentScreenImagesPreviewItem
     let onRemoveImage: () -> Void
+    let onEditImage: () -> Void
 
     @State private var isHovered = false
 
@@ -148,21 +160,38 @@ private struct SentScreenImageThumbnailView: View {
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .stroke(isHovered ? DS.Colors.borderStrong : DS.Colors.borderSubtle, lineWidth: 1)
                     )
+                    // Clicking the picture opens the editor.
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if previewItem.canBeEdited { onEditImage() }
+                    }
+                    .pointerCursor(isEnabled: previewItem.canBeEdited)
 
                 // Only on hover, so the strip reads as a calm receipt until
                 // the user reaches for it.
                 if isHovered {
-                    Button(action: onRemoveImage) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
+                    HStack(spacing: 4) {
+                        if previewItem.canBeEdited {
+                            Button(action: onEditImage) {
+                                Image(systemName: "pencil")
+                                    .font(.system(size: 9, weight: .bold))
+                            }
+                            .dsIconButtonStyle(size: 20, tooltip: "Crop or hide parts")
+                            .pointerCursor()
+                        }
+
+                        Button(action: onRemoveImage) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .bold))
+                        }
+                        .dsIconButtonStyle(size: 20, isDestructiveOnHover: true, tooltip: "Don't send this image")
+                        .pointerCursor()
                     }
-                    .dsIconButtonStyle(size: 20, isDestructiveOnHover: true, tooltip: "Don't send this image")
-                    .pointerCursor()
                     .padding(4)
                 }
             }
 
-            Text(previewItem.descriptionForUser)
+            Text(previewItem.hasUserEdits ? "\(previewItem.descriptionForUser), edited" : previewItem.descriptionForUser)
                 .font(.system(size: 11))
                 .foregroundColor(DS.Colors.textTertiary)
                 .lineLimit(1)

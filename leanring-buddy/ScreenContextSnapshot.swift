@@ -354,7 +354,8 @@ enum ScreenContextImageBuilder {
                     screenshotHeightInPixels: encodedImage.heightInPixels,
                     descriptionForUser: snapshot.capturedDisplays.count > 1
                         ? "Screen \(displayIndex + 1)"
-                        : "Your screen"
+                        : "Your screen",
+                    sourceImageForEditing: displayImage
                 ))
 
             case .singleWindow(let visibleWindow):
@@ -451,6 +452,8 @@ enum ScreenContextImageBuilder {
             screenshotHeightInPixels: encodedImage.heightInPixels
         )
         croppedImageToSend.capturedRegionInDisplayPointsTopLeftOrigin = croppedRegionInDisplayPointsTopLeftOrigin
+        croppedImageToSend.sourceImageForEditing = croppedImage
+        croppedImageToSend.sourceImageRegionInDisplayPointsTopLeftOrigin = croppedRegionInDisplayPointsTopLeftOrigin
         return croppedImageToSend
     }
 
@@ -519,8 +522,9 @@ enum ScreenContextImageBuilder {
     }
 
     /// Scales the image down (never up) so its long edge fits, then encodes
-    /// it as JPEG at the same quality Clicky always used.
-    private static func makeResizedJPEG(
+    /// it as JPEG at the same quality Clicky always used. Also used by the
+    /// strip's editor to encode an edited image the same way.
+    static func makeResizedJPEG(
         from sourceImage: CGImage,
         maximumLongEdgeInPixels: Int
     ) -> (jpegData: Data, widthInPixels: Int, heightInPixels: Int)? {
