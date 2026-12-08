@@ -351,7 +351,11 @@ enum ScreenContextImageBuilder {
                     displayHeightInPoints: Int(capturedDisplay.displayFrameInAppKitCoordinates.height),
                     displayFrame: capturedDisplay.displayFrameInAppKitCoordinates,
                     screenshotWidthInPixels: encodedImage.widthInPixels,
-                    screenshotHeightInPixels: encodedImage.heightInPixels
+                    screenshotHeightInPixels: encodedImage.heightInPixels,
+                    descriptionForUser: snapshot.capturedDisplays.count > 1
+                        ? "Screen \(displayIndex + 1)"
+                        : "Your screen",
+                    sourceImageForEditing: displayImage
                 ))
 
             case .singleWindow(let visibleWindow):
@@ -366,11 +370,12 @@ enum ScreenContextImageBuilder {
                     : "a screen the cursor is not on"
                 let imageLabel = "screen \(imageNumber) of \(sentImageCount) — only \(windowDescription), cropped from \(displayDescription)"
 
-                if let croppedImageToSend = makeCroppedImage(
+                if var croppedImageToSend = makeCroppedImage(
                     of: visibleWindow.frameInDisplayPointsTopLeftOrigin,
                     from: capturedDisplay,
                     imageLabel: imageLabel
                 ) {
+                    croppedImageToSend.descriptionForUser = "\(visibleWindow.owningApplicationName) window"
                     imagesToSend.append(croppedImageToSend)
                 }
 
@@ -383,11 +388,12 @@ enum ScreenContextImageBuilder {
                     : "a screen the cursor is not on"
                 let imageLabel = "screen \(imageNumber) of \(sentImageCount) — close-up of the area the user highlighted on \(displayDescription), at full resolution and without the drawn highlight"
 
-                if let croppedImageToSend = makeCroppedImage(
+                if var croppedImageToSend = makeCroppedImage(
                     of: areaInDisplayPointsTopLeftOrigin,
                     from: capturedDisplay,
                     imageLabel: imageLabel
                 ) {
+                    croppedImageToSend.descriptionForUser = "Close-up of your highlight"
                     imagesToSend.append(croppedImageToSend)
                 }
             }
@@ -446,6 +452,8 @@ enum ScreenContextImageBuilder {
             screenshotHeightInPixels: encodedImage.heightInPixels
         )
         croppedImageToSend.capturedRegionInDisplayPointsTopLeftOrigin = croppedRegionInDisplayPointsTopLeftOrigin
+        croppedImageToSend.sourceImageForEditing = croppedImage
+        croppedImageToSend.sourceImageRegionInDisplayPointsTopLeftOrigin = croppedRegionInDisplayPointsTopLeftOrigin
         return croppedImageToSend
     }
 
@@ -514,8 +522,9 @@ enum ScreenContextImageBuilder {
     }
 
     /// Scales the image down (never up) so its long edge fits, then encodes
-    /// it as JPEG at the same quality Clicky always used.
-    private static func makeResizedJPEG(
+    /// it as JPEG at the same quality Clicky always used. Also used by the
+    /// strip's editor to encode an edited image the same way.
+    static func makeResizedJPEG(
         from sourceImage: CGImage,
         maximumLongEdgeInPixels: Int
     ) -> (jpegData: Data, widthInPixels: Int, heightInPixels: Int)? {
