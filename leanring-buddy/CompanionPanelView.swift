@@ -16,6 +16,8 @@ struct CompanionPanelView: View {
     /// Text in the API key field. Cleared once the key is saved so the key
     /// is never left sitting in the panel.
     @State private var pastedAPIKeyInput: String = ""
+    @State private var isNeverSendListExpanded: Bool = false
+    @State private var neverSendEntryInput: String = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -63,6 +65,18 @@ struct CompanionPanelView: View {
                     .frame(height: 8)
 
                 sentScreenImagesReviewModeRow
+                    .padding(.horizontal, 16)
+
+                Spacer()
+                    .frame(height: 8)
+
+                hideSensitiveInfoToggleRow
+                    .padding(.horizontal, 16)
+
+                Spacer()
+                    .frame(height: 8)
+
+                neverSendListSection
                     .padding(.horizontal, 16)
             }
 
@@ -603,6 +617,158 @@ struct CompanionPanelView: View {
         .padding(.vertical, 4)
     }
 
+    // MARK: - Hide Sensitive Info Toggle
+
+    /// On by default: card numbers, keys, codes, password manager windows
+    /// and notification banners are covered on the Mac before any image is
+    /// uploaded. See SensitiveScreenAreaDetector.swift.
+    private var hideSensitiveInfoToggleRow: some View {
+        HStack {
+            HStack(spacing: 8) {
+                Image(systemName: "lock.shield")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(DS.Colors.textTertiary)
+                    .frame(width: 16)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Hide secrets before sending")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(DS.Colors.textSecondary)
+
+                    Text(companionManager.isHidingSensitiveInfoBeforeSending
+                         ? "Cards, keys, codes and password apps are covered on your Mac"
+                         : "Images are sent as captured")
+                        .font(.system(size: 11))
+                        .foregroundColor(DS.Colors.textTertiary)
+                }
+            }
+
+            Spacer()
+
+            Toggle("", isOn: Binding(
+                get: { companionManager.isHidingSensitiveInfoBeforeSending },
+                set: { companionManager.setHidingSensitiveInfoBeforeSending($0) }
+            ))
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .tint(DS.Colors.accent)
+            .scaleEffect(0.8)
+            .pointerCursor()
+        }
+        .padding(.vertical, 4)
+    }
+
+    // MARK: - Never Send List
+
+    /// Apps and websites whose windows are left out of every screenshot
+    /// (not just covered). Collapsed to one row; "Edit" shows the list.
+    /// See ScreenCaptureExclusion.swift.
+    private var neverSendListSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                HStack(spacing: 8) {
+                    Image(systemName: "hand.raised")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(DS.Colors.textTertiary)
+                        .frame(width: 16)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Never send these apps or sites")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundColor(DS.Colors.textSecondary)
+
+                        Text("\(companionManager.neverSendListEntries.count) left out of screenshots, plus private windows")
+                            .font(.system(size: 11))
+                            .foregroundColor(DS.Colors.textTertiary)
+                    }
+                }
+
+                Spacer()
+
+                smallTextButton(title: isNeverSendListExpanded ? "Done" : "Edit") {
+                    isNeverSendListExpanded.toggle()
+                }
+            }
+            .padding(.vertical, 4)
+
+            if isNeverSendListExpanded {
+                neverSendListEditor
+            }
+        }
+    }
+
+    private var neverSendListEditor: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                TextField("App name or website, like chase.com", text: $neverSendEntryInput)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundColor(DS.Colors.textPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: DS.CornerRadius.medium, style: .continuous)
+                            .fill(Color.white.opacity(0.08))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DS.CornerRadius.medium, style: .continuous)
+                            .stroke(DS.Colors.borderSubtle, lineWidth: 0.5)
+                    )
+                    .onSubmit {
+                        addTypedNeverSendEntry()
+                    }
+
+                let isNeverSendEntryInputEmpty = neverSendEntryInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                Button(action: {
+                    addTypedNeverSendEntry()
+                }) {
+                    Text("Add")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(DS.Colors.textOnAccent)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(
+                            RoundedRectangle(cornerRadius: DS.CornerRadius.medium, style: .continuous)
+                                .fill(isNeverSendEntryInputEmpty ? DS.Colors.accent.opacity(0.4) : DS.Colors.accent)
+                        )
+                }
+                .buttonStyle(.plain)
+                .pointerCursor(isEnabled: !isNeverSendEntryInputEmpty)
+                .disabled(isNeverSendEntryInputEmpty)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(companionManager.neverSendListEntries, id: \.self) { neverSendEntry in
+                        NeverSendListEntryRow(
+                            neverSendEntry: neverSendEntry,
+                            onRemove: {
+                                companionManager.removeNeverSendListEntry(neverSendEntry)
+                            }
+                        )
+                    }
+                }
+            }
+            .frame(maxHeight: 150)
+
+            HStack {
+                Text("Browser tabs are matched by their address.")
+                    .font(.system(size: 11))
+                    .foregroundColor(DS.Colors.textTertiary)
+                Spacer()
+                smallTextButton(title: "Reset to defaults") {
+                    companionManager.resetNeverSendListToDefaults()
+                }
+            }
+        }
+        .padding(.leading, 24)
+    }
+
+    private func addTypedNeverSendEntry() {
+        companionManager.addNeverSendListEntry(neverSendEntryInput)
+        neverSendEntryInput = ""
+    }
+
     // MARK: - Show What Clicky Sends
 
     /// Off, "Show while sending" (default: a strip of the images sent with
@@ -1113,4 +1279,48 @@ struct CompanionPanelView: View {
         }
     }
 
+}
+
+/// One entry of the "Never send these apps or sites" list, with a remove
+/// button that brightens on hover.
+private struct NeverSendListEntryRow: View {
+    let neverSendEntry: String
+    let onRemove: () -> Void
+
+    @State private var isHoveringRemoveButton: Bool = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: NeverSendList.isWebsiteEntry(neverSendEntry) ? "globe" : "app")
+                .font(.system(size: 10))
+                .foregroundColor(DS.Colors.textTertiary)
+                .frame(width: 14)
+
+            Text(neverSendEntry)
+                .font(.system(size: 12))
+                .foregroundColor(DS.Colors.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Spacer()
+
+            Button(action: onRemove) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundColor(isHoveringRemoveButton ? DS.Colors.textPrimary : DS.Colors.textTertiary)
+                    .frame(width: 18, height: 18)
+                    .background(
+                        Circle()
+                            .fill(Color.white.opacity(isHoveringRemoveButton ? 0.12 : 0))
+                    )
+            }
+            .buttonStyle(.plain)
+            .onHover { isHovering in
+                isHoveringRemoveButton = isHovering
+            }
+            .pointerCursor()
+            .help("Remove from the list")
+        }
+        .padding(.vertical, 2)
+    }
 }

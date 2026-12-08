@@ -70,10 +70,21 @@ final class SentScreenImageEditorState: ObservableObject {
         currentEdits = previousEdits
     }
 
-    /// Removes every edit (and can itself be undone).
+    /// Removes every edit the user made (and can itself be undone).
+    /// Clicky's own boxes over secrets come back covered.
     func removeAllEdits() {
-        guard currentEdits.hasAnyEdits else { return }
-        replaceCurrentEdits(with: SentScreenImageEdits())
+        guard currentEdits.hasUserMadeEdits else { return }
+        var editsWithOnlyAutomaticAreas = SentScreenImageEdits()
+        editsWithOnlyAutomaticAreas.automaticallyHiddenAreasInNormalizedImageCoordinates =
+            currentEdits.automaticallyHiddenAreasInNormalizedImageCoordinates
+        replaceCurrentEdits(with: editsWithOnlyAutomaticAreas)
+    }
+
+    /// Uncovers (or covers again) the areas Clicky hid on its own.
+    func toggleShowingAutomaticallyHiddenAreas() {
+        var changedEdits = currentEdits
+        changedEdits.isShowingAutomaticallyHiddenAreas.toggle()
+        replaceCurrentEdits(with: changedEdits)
     }
 
     private func replaceCurrentEdits(with changedEdits: SentScreenImageEdits) {
@@ -108,6 +119,10 @@ struct SentScreenImageEditorView: View {
             Text(instructionForSelectedTool)
                 .font(.system(size: 11))
                 .foregroundColor(DS.Colors.textTertiary)
+
+            if automaticallyHiddenAreaCount > 0 {
+                automaticallyHiddenAreasRow
+            }
 
             finishButtonsRow
         }
@@ -148,6 +163,23 @@ struct SentScreenImageEditorView: View {
                 }
                 .frame(width: hiddenAreaInPicture.width, height: hiddenAreaInPicture.height)
                 .offset(x: hiddenAreaInPicture.minX, y: hiddenAreaInPicture.minY)
+            }
+
+            // Clicky's own boxes over secrets: same solid box, with an
+            // amber edge so they read as "found for you".
+            if !editorState.currentEdits.isShowingAutomaticallyHiddenAreas {
+                ForEach(Array(editorState.currentEdits.automaticallyHiddenAreasInNormalizedImageCoordinates.enumerated()), id: \.offset) { _, automaticallyHiddenAreaInNormalizedImageCoordinates in
+                    let automaticallyHiddenAreaInPicture = rectInPicture(
+                        forNormalizedArea: automaticallyHiddenAreaInNormalizedImageCoordinates,
+                        pictureSizeInPoints: pictureSizeInPoints
+                    )
+                    Rectangle()
+                        .fill(hiddenAreaBoxColor)
+                        .overlay(Rectangle().stroke(DS.Colors.warning.opacity(0.8), lineWidth: 1))
+                        .frame(width: automaticallyHiddenAreaInPicture.width, height: automaticallyHiddenAreaInPicture.height)
+                        .offset(x: automaticallyHiddenAreaInPicture.minX, y: automaticallyHiddenAreaInPicture.minY)
+                        .allowsHitTesting(false)
+                }
             }
 
             if let cropAreaInNormalizedImageCoordinates = editorState.currentEdits.cropAreaInNormalizedImageCoordinates {
@@ -223,6 +255,36 @@ struct SentScreenImageEditorView: View {
         )
     }
 
+    private var automaticallyHiddenAreaCount: Int {
+        editorState.currentEdits.automaticallyHiddenAreasInNormalizedImageCoordinates.count
+    }
+
+    /// Says what Clicky hid on its own and lets the user uncover it when
+    /// the question is about exactly that.
+    private var automaticallyHiddenAreasRow: some View {
+        let isShowingAutomaticallyHiddenAreas = editorState.currentEdits.isShowingAutomaticallyHiddenAreas
+        let areaWord = automaticallyHiddenAreaCount == 1 ? "1 thing" : "\(automaticallyHiddenAreaCount) things"
+        return HStack(spacing: 8) {
+            Image(systemName: isShowingAutomaticallyHiddenAreas ? "lock.open" : "lock.fill")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(DS.Colors.warningText)
+
+            Text(isShowingAutomaticallyHiddenAreas
+                 ? "\(areaWord) that looked private will be sent uncovered"
+                 : "Clicky hid \(areaWord) that looked private (amber edges)")
+                .font(.system(size: 11))
+                .foregroundColor(DS.Colors.textSecondary)
+
+            Spacer(minLength: 8)
+
+            Button(isShowingAutomaticallyHiddenAreas ? "Hide again" : "Send uncovered") {
+                editorState.toggleShowingAutomaticallyHiddenAreas()
+            }
+            .dsSecondaryButtonStyle(isFullWidth: false)
+            .pointerCursor()
+        }
+    }
+
     private var instructionForSelectedTool: String {
         switch editorState.selectedEditingTool {
         case .hideArea:
@@ -259,8 +321,8 @@ struct SentScreenImageEditorView: View {
                     .font(.system(size: 11, weight: .semibold))
             }
             .dsIconButtonStyle(size: 26, tooltip: "Start over")
-            .disabled(!editorState.currentEdits.hasAnyEdits)
-            .pointerCursor(isEnabled: editorState.currentEdits.hasAnyEdits)
+            .disabled(!editorState.currentEdits.hasUserMadeEdits)
+            .pointerCursor(isEnabled: editorState.currentEdits.hasUserMadeEdits)
         }
     }
 

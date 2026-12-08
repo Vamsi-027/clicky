@@ -17,11 +17,37 @@ import AppKit
 struct SentScreenImageEdits: Equatable {
     /// The part of the image to keep. Nil keeps the whole image.
     var cropAreaInNormalizedImageCoordinates: CGRect? = nil
-    /// Areas covered by a solid dark box before the image is sent.
+    /// Areas the user covered with a solid dark box.
     var hiddenAreasInNormalizedImageCoordinates: [CGRect] = []
+    /// Areas Clicky covered on its own because they looked like secrets
+    /// (see SensitiveScreenAreaDetector).
+    var automaticallyHiddenAreasInNormalizedImageCoordinates: [CGRect] = []
+    /// True when the user chose, in the editor, to send this image with
+    /// the automatically hidden areas uncovered.
+    var isShowingAutomaticallyHiddenAreas = false
 
+    /// Every area that gets a dark box in the sent image.
+    var areasCoveredByBoxesInNormalizedImageCoordinates: [CGRect] {
+        hiddenAreasInNormalizedImageCoordinates
+            + (isShowingAutomaticallyHiddenAreas ? [] : automaticallyHiddenAreasInNormalizedImageCoordinates)
+    }
+
+    /// Whether the user changed anything themselves (Clicky's own boxes
+    /// don't count).
+    var hasUserMadeEdits: Bool {
+        cropAreaInNormalizedImageCoordinates != nil
+            || !hiddenAreasInNormalizedImageCoordinates.isEmpty
+            || (isShowingAutomaticallyHiddenAreas && !automaticallyHiddenAreasInNormalizedImageCoordinates.isEmpty)
+    }
+
+    /// Whether the sent image differs from the plain capture at all.
     var hasAnyEdits: Bool {
-        cropAreaInNormalizedImageCoordinates != nil || !hiddenAreasInNormalizedImageCoordinates.isEmpty
+        cropAreaInNormalizedImageCoordinates != nil || !areasCoveredByBoxesInNormalizedImageCoordinates.isEmpty
+    }
+
+    /// How many automatic boxes are covering secrets in the sent image.
+    var automaticallyHiddenAreaCountStillCovered: Int {
+        isShowingAutomaticallyHiddenAreas ? 0 : automaticallyHiddenAreasInNormalizedImageCoordinates.count
     }
 }
 
@@ -31,10 +57,10 @@ enum SentScreenImageEditing {
     /// width or height) are treated as stray clicks and ignored.
     static let smallestEditAreaFraction: CGFloat = 0.02
 
-    /// Marks where the note about the user's edits starts in the label the
+    /// Marks where the note about the edits starts in the label the
     /// model reads, so editing again replaces the note instead of adding a
     /// second one.
-    static let userEditsLabelMarker = " — edited by the user:"
+    static let userEditsLabelMarker = " — edited before sending:"
 
     /// Draws the user's edits into the sharp source image and makes the
     /// image that's sent: dark boxes first, then the crop, then the usual
@@ -48,7 +74,7 @@ enum SentScreenImageEditing {
         guard let sourceImageForEditing = screenCapture.sourceImageForEditing else { return nil }
 
         guard let imageWithHiddenAreas = drawingHiddenAreas(
-            userEdits.hiddenAreasInNormalizedImageCoordinates,
+            userEdits.areasCoveredByBoxesInNormalizedImageCoordinates,
             onto: sourceImageForEditing
         ) else { return nil }
 
@@ -207,10 +233,10 @@ enum SentScreenImageEditing {
         if userEdits.cropAreaInNormalizedImageCoordinates != nil {
             editDescriptions.append("cropped to the part they want to share")
         }
-        let hiddenAreaCount = userEdits.hiddenAreasInNormalizedImageCoordinates.count
+        let hiddenAreaCount = userEdits.areasCoveredByBoxesInNormalizedImageCoordinates.count
         if hiddenAreaCount > 0 {
             let areaWord = hiddenAreaCount == 1 ? "1 area" : "\(hiddenAreaCount) areas"
-            editDescriptions.append("\(areaWord) deliberately hidden behind solid dark grey boxes (don't point at them or ask what's under them)")
+            editDescriptions.append("\(areaWord) with private information deliberately hidden behind solid dark grey boxes (don't point at them or ask what's under them)")
         }
         return labelWithoutEditsNote + userEditsLabelMarker + " " + editDescriptions.joined(separator: "; ")
     }

@@ -67,6 +67,8 @@ struct SentScreenImagesPreviewItem: Identifiable {
     let canBeEdited: Bool
     /// Whether the user already cropped it or hid parts of it.
     let hasUserEdits: Bool
+    /// How many areas Clicky covered on its own because they looked private.
+    let automaticallyHiddenAreaCount: Int
 }
 
 /// State the strip's SwiftUI view reads. The manager fills it in and the
@@ -133,7 +135,8 @@ final class SentScreenImagesPreviewPanelManager {
                 thumbnailImage: thumbnailImage,
                 descriptionForUser: screenCapture.descriptionForUser,
                 canBeEdited: screenCapture.sourceImageForEditing != nil,
-                hasUserEdits: screenCapture.userEdits.hasAnyEdits
+                hasUserEdits: screenCapture.userEdits.hasUserMadeEdits,
+                automaticallyHiddenAreaCount: screenCapture.userEdits.automaticallyHiddenAreaCountStillCovered
             )
         }
         // While waiting for Send, an empty list (the user removed every

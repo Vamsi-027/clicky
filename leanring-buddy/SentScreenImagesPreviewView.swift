@@ -160,6 +160,13 @@ private struct SentScreenImageThumbnailView: View {
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .stroke(isHovered ? DS.Colors.borderStrong : DS.Colors.borderSubtle, lineWidth: 1)
                     )
+                    // Always shown: what Clicky covered on its own is part
+                    // of the receipt, not a hover detail.
+                    .overlay(alignment: .bottomLeading) {
+                        if previewItem.automaticallyHiddenAreaCount > 0 {
+                            automaticallyHiddenAreasBadge
+                        }
+                    }
                     // Clicking the picture opens the editor.
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -201,5 +208,20 @@ private struct SentScreenImageThumbnailView: View {
         .onHover { isHovering in
             isHovered = isHovering
         }
+    }
+
+    private var automaticallyHiddenAreasBadge: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "lock.fill")
+                .font(.system(size: 8, weight: .bold))
+            Text("\(previewItem.automaticallyHiddenAreaCount) hidden")
+                .font(.system(size: 9, weight: .semibold))
+        }
+        .foregroundColor(Color.black.opacity(0.85))
+        .padding(.horizontal, 5)
+        .padding(.vertical, 2)
+        .background(Capsule().fill(DS.Colors.warning))
+        .padding(5)
+        .allowsHitTesting(false)
     }
 }
