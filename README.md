@@ -116,6 +116,10 @@ In Xcode:
 
 The app will appear in your menu bar (not the dock). Click the icon to open the panel, grant the permissions it asks for, and you're good. On first launch it downloads the Kokoro voice model (about 330 MB) in the background, so the first spoken reply may take a moment.
 
+### 5. Release it as a download (optional)
+
+To share Clicky as a DMG people download from the web (not the Mac App Store), archive it in Xcode with **Direct Distribution**, then run `./scripts/release.sh path/to/Clicky.app`. It needs a paid Apple Developer Program membership for the Developer ID and notarization. Steps are in [`scripts/README.md`](scripts/README.md).
+
 ### Permissions the app needs
 
 - **Microphone** — for push-to-talk voice capture

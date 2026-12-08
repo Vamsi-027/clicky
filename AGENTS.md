@@ -111,6 +111,10 @@ open leanring-buddy.xcodeproj
 
 **Do NOT run `xcodebuild` from the terminal** — it invalidates TCC (Transparency, Consent, and Control) permissions and the app will need to re-request screen recording, accessibility, etc.
 
+## Release (web download)
+
+Clicky ships as a DMG from the web, not the Mac App Store (the sandbox would block reading other apps through Accessibility). Bundle ID `com.vamsi027.companion`. Archive in Xcode, Distribute App > Direct Distribution (Developer ID + notarization), then `./scripts/release.sh path/to/Clicky.app [--publish] [--unsigned]` checks the signature, makes the DMG, signs, notarizes (`notarytool` Keychain profile `clicky-notary`) and staples it, and can publish a GitHub Release on `Vamsi-027/clicky`. The script never runs `xcodebuild`. Sparkle is linked but off, with no feed or key set; add your own `SUFeedURL` and `SUPublicEDKey` before turning it on. See `scripts/README.md`.
+
 ## Cloudflare Worker
 
 ```bash
