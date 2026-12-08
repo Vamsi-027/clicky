@@ -11,8 +11,11 @@
 //    check), US Social Security numbers, IBANs (with the mod-97 check),
 //    API keys and tokens, and one-time codes. Only the matching characters
 //    are covered, not the whole line.
-//  - Windows: password manager windows (the parts not covered by other
-//    windows) and notification banners are covered whole.
+//    A value shown beside or under a "Password" / "API key" label is
+//    covered too (password managers show a revealed password that way).
+//  - Windows: password manager windows, both apps and web vaults found by
+//    the browser tab's title (the parts not covered by other windows), and
+//    notification banners are covered whole.
 //
 //  Email addresses and phone numbers are left visible on purpose: people
 //  often ask about exactly those (an email they're reading, a contact).
@@ -34,6 +37,7 @@ nonisolated enum SensitiveScreenAreaKind: String, Sendable {
     case bankAccountNumber = "IBAN"
     case secretKeyOrToken = "key or token"
     case oneTimeCode = "one-time code"
+    case valueNextToSecretLabel = "value next to a password label"
     case passwordManagerWindow = "password manager window"
     case notificationBanner = "notification banner"
 }
@@ -99,32 +103,140 @@ nonisolated enum SensitiveScreenAreaDetector {
             return []
         }
 
+        let displaySize = recognitionInput.displaySizeInPoints
+        func frameInDisplayPoints(fromNormalizedBoxBottomLeftOrigin normalizedBoxBottomLeftOrigin: CGRect) -> CGRect {
+            CGRect(
+                x: normalizedBoxBottomLeftOrigin.minX * displaySize.width,
+                y: (1 - normalizedBoxBottomLeftOrigin.maxY) * displaySize.height,
+                width: normalizedBoxBottomLeftOrigin.width * displaySize.width,
+                height: normalizedBoxBottomLeftOrigin.height * displaySize.height
+            ).insetBy(dx: -paddingAroundHiddenTextInPoints, dy: -paddingAroundHiddenTextInPoints)
+        }
+
         var sensitiveTextAreas: [SensitiveScreenArea] = []
+        var recognizedTextLines: [RecognizedTextLine] = []
         for textObservation in textRecognitionRequest.results ?? [] {
             guard let recognizedText = textObservation.topCandidates(1).first else { continue }
             let recognizedLine = recognizedText.string
+            recognizedTextLines.append(RecognizedTextLine(
+                text: recognizedLine,
+                frameInDisplayPointsTopLeftOrigin: frameInDisplayPoints(fromNormalizedBoxBottomLeftOrigin: textObservation.boundingBox)
+            ))
 
             for sensitiveTextMatch in SensitiveTextFinder.findSensitiveText(in: recognizedLine) {
                 // Vision boxes are normalized with a bottom-left origin.
                 // Fall back to the whole line if the piece has no box.
                 let normalizedBoxBottomLeftOrigin = (try? recognizedText.boundingBox(for: sensitiveTextMatch.matchedRange))?.boundingBox
                     ?? textObservation.boundingBox
-                let displaySize = recognitionInput.displaySizeInPoints
-                let frameInDisplayPointsTopLeftOrigin = CGRect(
-                    x: normalizedBoxBottomLeftOrigin.minX * displaySize.width,
-                    y: (1 - normalizedBoxBottomLeftOrigin.maxY) * displaySize.height,
-                    width: normalizedBoxBottomLeftOrigin.width * displaySize.width,
-                    height: normalizedBoxBottomLeftOrigin.height * displaySize.height
-                ).insetBy(dx: -paddingAroundHiddenTextInPoints, dy: -paddingAroundHiddenTextInPoints)
 
                 sensitiveTextAreas.append(SensitiveScreenArea(
                     kind: sensitiveTextMatch.kind,
                     displayIndex: recognitionInput.displayIndex,
-                    frameInDisplayPointsTopLeftOrigin: frameInDisplayPointsTopLeftOrigin
+                    frameInDisplayPointsTopLeftOrigin: frameInDisplayPoints(fromNormalizedBoxBottomLeftOrigin: normalizedBoxBottomLeftOrigin)
                 ))
             }
         }
+
+        // Password managers and settings pages show a revealed password as
+        // its own piece of text beside or under a "Password" label, with no
+        // "password:" on the same line, so the line patterns miss it.
+        for valueLineIndex in SecretLabelLayoutFinder.indicesOfValuesNextToSecretLabels(in: recognizedTextLines) {
+            sensitiveTextAreas.append(SensitiveScreenArea(
+                kind: .valueNextToSecretLabel,
+                displayIndex: recognitionInput.displayIndex,
+                frameInDisplayPointsTopLeftOrigin: recognizedTextLines[valueLineIndex].frameInDisplayPointsTopLeftOrigin
+            ))
+        }
         return sensitiveTextAreas
+    }
+}
+
+/// One piece of text Vision read, with where it is on the display.
+nonisolated struct RecognizedTextLine {
+    let text: String
+    let frameInDisplayPointsTopLeftOrigin: CGRect
+}
+
+/// Finds secrets by layout instead of by shape: the value shown right of,
+/// or right under, a label like "Password" or "API key". Kept apart from
+/// Vision so it can be unit tested with made-up boxes.
+nonisolated enum SecretLabelLayoutFinder {
+
+    /// A whole piece of text that is only a secret's label ("Password",
+    /// "API Key:", "Recovery code *").
+    nonisolated(unsafe) private static let secretLabelPattern = try! NSRegularExpression(
+        pattern: #"(?i)^(?:new |current |old |master |account |wi-?fi |app )?(?:password|passcode|passphrase|pin|secret|secret key|api key|api token|access key|access token|secret access key|private key|token|recovery code|recovery key|backup codes?|security answer|seed phrase|license key)\s*[:*]?\s*\*?$"#
+    )
+
+    /// Button and link text that often sits next to a password label and
+    /// must not be mistaken for the password itself.
+    private static let interfaceWordsNextToPasswords: Set<String> = [
+        "show", "hide", "copy", "edit", "change", "reveal", "generate", "view",
+        "forgot password?", "forgot password", "change password", "reset password",
+        "show password", "hide password", "copy password", "required", "optional"
+    ]
+
+    /// How far right of the label the value may start, in label heights.
+    private static let largestGapRightOfLabelInLabelHeights: CGFloat = 25
+    /// How far under the label the value may start, in label heights.
+    private static let largestGapUnderLabelInLabelHeights: CGFloat = 2.5
+
+    static func isSecretLabel(_ text: String) -> Bool {
+        let trimmedText = text.trimmingCharacters(in: .whitespaces)
+        return secretLabelPattern.firstMatch(in: trimmedText, range: NSRange(trimmedText.startIndex..., in: trimmedText)) != nil
+    }
+
+    /// Text that could be the secret itself: one "word" (passwords and keys
+    /// rarely contain more than a couple of spaces), not a button, not
+    /// another label.
+    static func couldBeSecretValue(_ text: String) -> Bool {
+        let trimmedText = text.trimmingCharacters(in: .whitespaces)
+        guard (4...200).contains(trimmedText.count) else { return false }
+        guard trimmedText.filter({ $0 == " " }).count <= 2 else { return false }
+        guard !interfaceWordsNextToPasswords.contains(trimmedText.lowercased()) else { return false }
+        return !isSecretLabel(trimmedText)
+    }
+
+    static func indicesOfValuesNextToSecretLabels(in recognizedTextLines: [RecognizedTextLine]) -> [Int] {
+        var valueLineIndices: Set<Int> = []
+
+        for labelLine in recognizedTextLines where isSecretLabel(labelLine.text) {
+            let labelFrame = labelLine.frameInDisplayPointsTopLeftOrigin
+            let labelHeight = max(1, labelFrame.height)
+
+            var nearestValueIndex: Int?
+            var nearestValueDistance = CGFloat.greatestFiniteMagnitude
+
+            for (candidateIndex, candidateLine) in recognizedTextLines.enumerated() where couldBeSecretValue(candidateLine.text) {
+                let candidateFrame = candidateLine.frameInDisplayPointsTopLeftOrigin
+
+                // Same row, to the right: the vertical middles line up.
+                let isOnSameRow = abs(candidateFrame.midY - labelFrame.midY) <= labelHeight * 0.6
+                let gapRightOfLabel = candidateFrame.minX - labelFrame.maxX
+                if isOnSameRow && gapRightOfLabel >= -2 && gapRightOfLabel <= labelHeight * largestGapRightOfLabelInLabelHeights {
+                    if gapRightOfLabel < nearestValueDistance {
+                        nearestValueDistance = gapRightOfLabel
+                        nearestValueIndex = candidateIndex
+                    }
+                    continue
+                }
+
+                // Right under the label, starting near where the label starts.
+                let gapUnderLabel = candidateFrame.minY - labelFrame.maxY
+                let startsNearLabelStart = abs(candidateFrame.minX - labelFrame.minX) <= max(labelFrame.width, labelHeight * 4)
+                if gapUnderLabel >= -2 && gapUnderLabel <= labelHeight * largestGapUnderLabelInLabelHeights && startsNearLabelStart {
+                    if gapUnderLabel < nearestValueDistance {
+                        nearestValueDistance = gapUnderLabel
+                        nearestValueIndex = candidateIndex
+                    }
+                }
+            }
+
+            if let nearestValueIndex {
+                valueLineIndices.insert(nearestValueIndex)
+            }
+        }
+        return valueLineIndices.sorted()
     }
 }
 
@@ -288,6 +400,13 @@ enum SensitiveWindowFinder {
     ]
     private static let exactPasswordManagerApplicationNames = ["passwords"]
 
+    /// Browser tab titles (the window title shows the open tab) of web
+    /// password managers, such as Zoho Vault or Bitwarden's web vault.
+    private static let webPasswordManagerWindowTitleFragments = [
+        "zoho vault", "1password", "bitwarden", "lastpass", "dashlane", "keeper",
+        "nordpass", "proton pass", "roboform", "google password manager", "keepass", "enpass"
+    ]
+
     /// A notification-owned window bigger than this share of its display is
     /// the Notification Center backdrop, not a banner, and is left alone.
     private static let largestNotificationBannerShareOfDisplay: CGFloat = 0.4
@@ -297,6 +416,13 @@ enum SensitiveWindowFinder {
         if exactPasswordManagerApplicationNames.contains(lowercasedApplicationName) { return true }
         return passwordManagerApplicationNameFragments.contains { applicationNameFragment in
             lowercasedApplicationName.contains(applicationNameFragment)
+        }
+    }
+
+    static func isWebPasswordManagerWindowTitle(_ windowTitle: String) -> Bool {
+        let lowercasedWindowTitle = windowTitle.lowercased()
+        return webPasswordManagerWindowTitleFragments.contains { windowTitleFragment in
+            lowercasedWindowTitle.contains(windowTitleFragment)
         }
     }
 
@@ -324,6 +450,8 @@ enum SensitiveWindowFinder {
                   windowFrameInCoreGraphicsCoordinates.width > 0,
                   windowFrameInCoreGraphicsCoordinates.height > 0 else { continue }
             let owningApplicationName = windowInfo[kCGWindowOwnerName as String] as? String ?? ""
+            // Readable because Clicky has Screen Recording permission.
+            let windowTitle = windowInfo[kCGWindowName as String] as? String ?? ""
             let windowLayer = windowInfo[kCGWindowLayer as String] as? Int ?? 0
 
             if owningApplicationName.lowercased().contains("notification"),
@@ -336,7 +464,7 @@ enum SensitiveWindowFinder {
             // Layer 0 is where normal app windows live.
             guard windowLayer == 0 else { continue }
 
-            if isPasswordManagerApplicationName(owningApplicationName) {
+            if isPasswordManagerApplicationName(owningApplicationName) || isWebPasswordManagerWindowTitle(windowTitle) {
                 // Cover only what isn't behind other windows, so the
                 // window the user is asking about stays visible.
                 let visibleParts = visibleParts(

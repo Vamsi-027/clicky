@@ -75,7 +75,60 @@ struct SensitiveScreenAreaDetectorTests {
         #expect(coveredTexts(in: "someone@example.com, (312) 555-0199").isEmpty)
     }
 
+    // MARK: Values Next To Labels
+
+    private func textLine(_ text: String, x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat = 16) -> RecognizedTextLine {
+        RecognizedTextLine(text: text, frameInDisplayPointsTopLeftOrigin: CGRect(x: x, y: y, width: width, height: height))
+    }
+
+    @Test func revealedPasswordRightOfLabelIsCovered() {
+        let recognizedTextLines = [
+            textLine("Username", x: 100, y: 100, width: 70),
+            textLine("alex.sample", x: 300, y: 100, width: 90),
+            textLine("Password", x: 100, y: 140, width: 70),
+            textLine("Tr0ub4dor&3xample", x: 300, y: 140, width: 140),
+            textLine("Copy", x: 460, y: 140, width: 35)
+        ]
+
+        #expect(SecretLabelLayoutFinder.indicesOfValuesNextToSecretLabels(in: recognizedTextLines) == [3])
+    }
+
+    @Test func revealedPasswordUnderLabelIsCovered() {
+        let recognizedTextLines = [
+            textLine("Password", x: 100, y: 100, width: 70, height: 14),
+            textLine("Show", x: 400, y: 120, width: 35),
+            textLine("correct-horse-battery", x: 102, y: 122, width: 170),
+            textLine("Website", x: 100, y: 170, width: 60, height: 14)
+        ]
+
+        #expect(SecretLabelLayoutFinder.indicesOfValuesNextToSecretLabels(in: recognizedTextLines) == [2])
+    }
+
+    @Test func labelsAndButtonsAreNotTakenForSecrets() {
+        #expect(SecretLabelLayoutFinder.isSecretLabel("API Key:"))
+        #expect(SecretLabelLayoutFinder.isSecretLabel("Wi-Fi Password"))
+        #expect(!SecretLabelLayoutFinder.isSecretLabel("Password Strength"))
+        #expect(!SecretLabelLayoutFinder.couldBeSecretValue("Forgot password?"))
+        #expect(!SecretLabelLayoutFinder.couldBeSecretValue("Show"))
+        #expect(!SecretLabelLayoutFinder.couldBeSecretValue("This is a long sentence of normal text"))
+    }
+
+    @Test func farAwayTextIsLeftAlone() {
+        let recognizedTextLines = [
+            textLine("Password", x: 100, y: 100, width: 70),
+            textLine("SomethingElse123", x: 100, y: 400, width: 140)
+        ]
+
+        #expect(SecretLabelLayoutFinder.indicesOfValuesNextToSecretLabels(in: recognizedTextLines).isEmpty)
+    }
+
     // MARK: Windows
+
+    @Test func webPasswordManagerTabsAreRecognized() {
+        #expect(SensitiveWindowFinder.isWebPasswordManagerWindowTitle("Zoho Vault - Passwords"))
+        #expect(SensitiveWindowFinder.isWebPasswordManagerWindowTitle("Bitwarden Web vault"))
+        #expect(!SensitiveWindowFinder.isWebPasswordManagerWindowTitle("Inbox - Gmail"))
+    }
 
     @Test func passwordManagerNamesAreRecognized() {
         #expect(SensitiveWindowFinder.isPasswordManagerApplicationName("1Password 8"))
