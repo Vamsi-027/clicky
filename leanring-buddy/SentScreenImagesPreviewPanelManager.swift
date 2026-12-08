@@ -9,6 +9,7 @@
 //
 
 import AppKit
+import Combine
 import SwiftUI
 
 /// How the strip of sent images behaves. Chosen in the menu bar panel and
