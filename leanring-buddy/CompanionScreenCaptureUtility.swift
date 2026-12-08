@@ -12,7 +12,7 @@ import ScreenCaptureKit
 
 struct CompanionScreenCapture {
     let imageData: Data
-    let label: String
+    var label: String
     let isCursorScreen: Bool
     let displayWidthInPoints: Int
     let displayHeightInPoints: Int
@@ -24,6 +24,9 @@ struct CompanionScreenCapture {
     /// whole display. Nil means the whole display. Used to map a
     /// [POINT:x,y] in the image back to the right spot on the screen.
     var capturedRegionInDisplayPointsTopLeftOrigin: CGRect? = nil
+    /// A short name for this image shown to the user in the strip of sent
+    /// images (for example "Xcode window"). `label` is written for the model.
+    var descriptionForUser: String = "Your screen"
 }
 
 @MainActor

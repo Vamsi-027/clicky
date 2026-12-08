@@ -310,6 +310,40 @@ final class CompanionManager: ObservableObject {
         UserDefaults.standard.set(isEnabled, forKey: Self.alwaysSendAllScreensUserDefaultsKey)
     }
 
+    /// The strip at the bottom of the screen that shows the images sent
+    /// with each question. See SentScreenImagesPreviewPanelManager.swift.
+    let sentScreenImagesPreviewPanelManager = SentScreenImagesPreviewPanelManager()
+
+    private static let sentScreenImagesReviewModeUserDefaultsKey = "sentScreenImagesReviewMode"
+
+    /// Whether the strip of sent images is shown, and whether it waits for
+    /// the user's Send. "Show while sending" by default.
+    @Published private(set) var sentScreenImagesReviewMode: SentScreenImagesReviewMode = CompanionManager.loadSentScreenImagesReviewMode()
+
+    func setSentScreenImagesReviewMode(_ reviewMode: SentScreenImagesReviewMode) {
+        sentScreenImagesReviewMode = reviewMode
+        UserDefaults.standard.set(reviewMode.rawValue, forKey: Self.sentScreenImagesReviewModeUserDefaultsKey)
+        if reviewMode == .off {
+            sentScreenImagesPreviewPanelManager.hidePreviewNow()
+        }
+    }
+
+    private static func loadSentScreenImagesReviewMode() -> SentScreenImagesReviewMode {
+        guard let savedRawValue = UserDefaults.standard.string(forKey: sentScreenImagesReviewModeUserDefaultsKey),
+              let savedReviewMode = SentScreenImagesReviewMode(rawValue: savedRawValue) else {
+            return .showWhileSending
+        }
+        return savedReviewMode
+    }
+
+    /// "Ask before sending": the question waiting for the user's Send in
+    /// the strip, resumed with the images they approved.
+    private var pendingScreenImagesApprovalContinuation: CheckedContinuation<PreparedCompanionQuestion, Error>?
+
+    /// The question whose answer is the last entry in the conversation
+    /// history, so asking it again with other images replaces that answer.
+    private var lastAnsweredCompanionQuestionIdentifier: UUID?
+
     /// True when all three required permissions (accessibility, screen recording,
     /// microphone) are granted. Used by the panel to show a single "all good" state.
     var allPermissionsGranted: Bool {
@@ -893,6 +927,7 @@ final class CompanionManager: ObservableObject {
 
             // Cancel any in-progress response and TTS from a previous utterance
             currentResponseTask?.cancel()
+            sentScreenImagesPreviewPanelManager.hidePreviewNow()
             pendingScreenContextSnapshotTask?.cancel()
             pendingScreenContextSnapshotTask = nil
             pendingScreenHighlightGesture = nil
@@ -1048,7 +1083,7 @@ final class CompanionManager: ObservableObject {
             // Stay in processing (spinner) state — no streaming text displayed
             voiceState = .processing
 
-            do {
+            await runCompanionResponseStepsReportingErrors {
                 // Use the screens captured when the shortcut was released.
                 // If there isn't one (for example the transcript came from
                 // somewhere other than the keyboard shortcut), capture now.
@@ -1091,7 +1126,7 @@ final class CompanionManager: ObservableObject {
                 }
                 let decisionMilliseconds = Int(Date().timeIntervalSince(decisionStartDate) * 1000)
 
-                var screenCaptures = ScreenContextImageBuilder.makeImagesToSend(
+                let screenCaptures = ScreenContextImageBuilder.makeImagesToSend(
                     for: screenContextDecision.targets,
                     from: screenContextSnapshot,
                     screenHighlightGesture: screenHighlightGesture
@@ -1133,181 +1168,492 @@ final class CompanionManager: ObservableObject {
                     highlightNoteForSystemPrompt = Self.highlightNoteForSystemPrompt
                 }
 
-                var spokenReplyAttempt = try await streamSpokenReply(
-                    screenCaptures: screenCaptures,
-                    systemPrompt: Self.companionVoiceResponseSystemPrompt
-                        + highlightNoteForSystemPrompt
-                        + Self.screenContextNoteForSystemPrompt(
-                            sentScreenCaptures: screenCaptures,
-                            sendsLessThanEveryFullDisplay: screenContextDecision.sendsLessThanEveryFullDisplay
-                        ),
-                    historyForAPI: historyForAPI,
+                let preparedCompanionQuestion = PreparedCompanionQuestion(
+                    transcript: transcript,
                     questionForModel: questionForModel,
-                    allowWebSearch: isHighlightQuestion,
-                    chatProvider: chatProvider
+                    highlightNoteForSystemPrompt: highlightNoteForSystemPrompt,
+                    isHighlightQuestion: isHighlightQuestion,
+                    historyForAPI: historyForAPI,
+                    chatProvider: chatProvider,
+                    screenContextSnapshot: screenContextSnapshot,
+                    screenHighlightGesture: screenHighlightGesture,
+                    screenCaptures: screenCaptures,
+                    sendsLessThanEveryFullDisplay: screenContextDecision.sendsLessThanEveryFullDisplay,
+                    wereScreenImagesChosenByUser: false
                 )
 
+                // Show the user what is about to go to the model. In "Ask
+                // before sending" mode this waits for their Send.
+                let approvedCompanionQuestion = try await showScreenImagesToUser(for: preparedCompanionQuestion)
                 guard !Task.isCancelled else { return }
 
-                // The model said it can't answer without seeing more of the
-                // screen. Send every display in full, from the screenshots
-                // already captured, and ask again. Happens at most once.
-                if Self.replyAsksForTheFullScreen(spokenReplyAttempt.fullResponseText)
-                    && screenContextDecision.sendsLessThanEveryFullDisplay {
-                    print("🖼️ Screen decision: the reply asked for the full screen, resending with every display")
-                    speechSynthesisProvider.stopPlayback()
-
-                    let everyFullDisplayDecision = ScreenContextDecider.everyFullDisplayDecision(
-                        snapshot: screenContextSnapshot,
-                        reasonForLogs: "retry after [NEED_SCREEN]"
-                    )
-                    screenCaptures = ScreenContextImageBuilder.makeImagesToSend(
-                        for: everyFullDisplayDecision.targets,
-                        from: screenContextSnapshot,
-                        screenHighlightGesture: screenHighlightGesture
-                    )
-                    Self.saveSentImagesForDebugging(
-                        screenCaptures,
-                        question: transcript,
-                        reasonForLogs: everyFullDisplayDecision.reasonForLogs
-                    )
-                    spokenReplyAttempt = try await streamSpokenReply(
-                        screenCaptures: screenCaptures,
-                        systemPrompt: Self.companionVoiceResponseSystemPrompt + highlightNoteForSystemPrompt,
-                        historyForAPI: historyForAPI,
-                        questionForModel: questionForModel,
-                        allowWebSearch: isHighlightQuestion,
-                        chatProvider: chatProvider
-                    )
-
-                    guard !Task.isCancelled else { return }
-                }
-
-                let fullResponseText = Self.removingFullScreenRequests(from: spokenReplyAttempt.fullResponseText)
-                let speechStream = spokenReplyAttempt.speechStream
-                let streamedReplySpeechFeeder = spokenReplyAttempt.streamedReplySpeechFeeder
-
-                // Parse the [POINT:...] tag from Claude's response
-                let parseResult = Self.parsePointingCoordinates(from: fullResponseText)
-                let spokenText = parseResult.spokenText
-
-                // The reply is complete: speak any held-back text and the
-                // final partial sentence.
-                streamedReplySpeechFeeder.finishReply(finalSpokenText: spokenText)
-
-                // Handle element pointing if Claude returned coordinates.
-                // Switch to idle BEFORE setting the location so the triangle
-                // becomes visible and can fly to the target. Without this, the
-                // spinner hides the triangle and the flight animation is invisible.
-                let hasPointCoordinate = parseResult.coordinate != nil
-                if hasPointCoordinate {
-                    voiceState = .idle
-                }
-
-                // Pick the screen capture matching Claude's screen number,
-                // falling back to the cursor screen, then to the only image
-                // sent (which may be a window on another display).
-                let targetScreenCapture: CompanionScreenCapture? = {
-                    if let screenNumber = parseResult.screenNumber,
-                       screenNumber >= 1 && screenNumber <= screenCaptures.count {
-                        return screenCaptures[screenNumber - 1]
-                    }
-                    return screenCaptures.first(where: { $0.isCursorScreen }) ?? screenCaptures.first
-                }()
-
-                if let pointCoordinate = parseResult.coordinate,
-                   let targetScreenCapture {
-                    // Claude's coordinates are in the screenshot's pixel space
-                    // (top-left origin, e.g. 1280x831). Scale to the display's
-                    // point space (e.g. 1512x982), then convert to AppKit global coords.
-                    let screenshotWidth = CGFloat(targetScreenCapture.screenshotWidthInPixels)
-                    let screenshotHeight = CGFloat(targetScreenCapture.screenshotHeightInPixels)
-                    let displayWidth = CGFloat(targetScreenCapture.displayWidthInPoints)
-                    let displayHeight = CGFloat(targetScreenCapture.displayHeightInPoints)
-                    let displayFrame = targetScreenCapture.displayFrame
-
-                    // Clamp to screenshot coordinate space
-                    let clampedX = max(0, min(pointCoordinate.x, screenshotWidth))
-                    let clampedY = max(0, min(pointCoordinate.y, screenshotHeight))
-
-                    // The part of the display the image shows: the whole
-                    // display, or a cropped window's frame on it.
-                    let capturedRegion = targetScreenCapture.capturedRegionInDisplayPointsTopLeftOrigin
-                        ?? CGRect(x: 0, y: 0, width: displayWidth, height: displayHeight)
-
-                    // Scale from screenshot pixels to display points, offset
-                    // by where the captured region sits on the display
-                    let displayLocalX = capturedRegion.minX + clampedX * (capturedRegion.width / screenshotWidth)
-                    let displayLocalY = capturedRegion.minY + clampedY * (capturedRegion.height / screenshotHeight)
-
-                    // Convert from top-left origin (screenshot) to bottom-left origin (AppKit)
-                    let appKitY = displayHeight - displayLocalY
-
-                    // Convert display-local coords to global screen coords
-                    let globalLocation = CGPoint(
-                        x: displayLocalX + displayFrame.origin.x,
-                        y: appKitY + displayFrame.origin.y
-                    )
-
-                    detectedElementScreenLocation = globalLocation
-                    detectedElementDisplayFrame = displayFrame
-                    ClickyAnalytics.trackElementPointed(elementLabel: parseResult.elementLabel)
-                    print("🎯 Element pointing: (\(Int(pointCoordinate.x)), \(Int(pointCoordinate.y))) → \"\(parseResult.elementLabel ?? "element")\"")
-                } else {
-                    print("🎯 Element pointing: \(parseResult.elementLabel ?? "no element")")
-                }
-
-                // Save this exchange to conversation history (with the point tag
-                // stripped so it doesn't confuse future context)
-                conversationHistory.append((
-                    userTranscript: transcript,
-                    assistantResponse: spokenText
-                ))
-
-                // Keep only the last 10 exchanges to avoid unbounded context growth
-                if conversationHistory.count > 10 {
-                    conversationHistory.removeFirst(conversationHistory.count - 10)
-                }
-
-                print("🧠 Conversation history: \(conversationHistory.count) exchanges")
-
-                ClickyAnalytics.trackAIResponseReceived(response: spokenText)
-
-                // The reply is already being spoken sentence by sentence. Keep
-                // this task (and the processing state) alive until the first
-                // sentence actually starts playing.
-                do {
-                    try await speechStream.waitUntilFirstAudioStarts()
-                } catch is CancellationError {
-                    // User spoke again while the reply was being synthesized
-                } catch {
-                    // No fallback voice yet: the reply stays silent if
-                    // on-device synthesis fails.
-                    ClickyAnalytics.trackTTSError(error: error.localizedDescription)
-                    print("⚠️ Speech synthesis error: \(error)")
-                }
-            } catch is CancellationError {
-                // User spoke again — response was interrupted
-            } catch {
-                ClickyAnalytics.trackResponseError(error: error.localizedDescription)
-                print("⚠️ Companion response error: \(error)")
-                // Stop any sentences of the failed reply that were already
-                // being spoken, so they don't overlap the error message.
-                speechSynthesisProvider.stopPlayback()
-                if let setupError = error as? BuddyChatProviderSetupError {
-                    // Something the user can fix, like signing in or adding
-                    // a key, so tell them what to do.
-                    speakCreditsErrorFallback(utterance: setupError.spokenExplanation)
-                } else {
-                    speakCreditsErrorFallback()
-                }
-            }
-
-            if !Task.isCancelled {
-                voiceState = .idle
-                scheduleTransientHideIfNeeded()
+                try await answerPreparedCompanionQuestion(approvedCompanionQuestion)
             }
         }
+    }
+
+    /// Runs the steps of answering a question and handles what goes wrong
+    /// in one place: a new question cancels quietly, any other error is
+    /// spoken. Then returns to idle.
+    private func runCompanionResponseStepsReportingErrors(
+        _ companionResponseSteps: () async throws -> Void
+    ) async {
+        do {
+            try await companionResponseSteps()
+        } catch is CancellationError {
+            // User spoke again — response was interrupted
+        } catch {
+            ClickyAnalytics.trackResponseError(error: error.localizedDescription)
+            print("⚠️ Companion response error: \(error)")
+            // Stop any sentences of the failed reply that were already
+            // being spoken, so they don't overlap the error message.
+            speechSynthesisProvider.stopPlayback()
+            if let setupError = error as? BuddyChatProviderSetupError {
+                // Something the user can fix, like signing in or adding
+                // a key, so tell them what to do.
+                speakCreditsErrorFallback(utterance: setupError.spokenExplanation)
+            } else {
+                speakCreditsErrorFallback()
+            }
+        }
+
+        if !Task.isCancelled {
+            voiceState = .idle
+            scheduleTransientHideIfNeeded()
+            // Leave the strip up long enough to read it and change the
+            // images, then let it go. It stays while the pointer is on it.
+            if pendingScreenImagesApprovalContinuation == nil {
+                sentScreenImagesPreviewPanelManager.hidePreview(afterSeconds: 6)
+            }
+        }
+    }
+
+    /// Everything needed to send a question (and send it again with other
+    /// images when the user changes them in the strip of sent images).
+    private struct PreparedCompanionQuestion {
+        /// Tells the conversation history which answer belongs to this
+        /// question, so asking again replaces it instead of adding another.
+        let questionIdentifier = UUID()
+        let transcript: String
+        let questionForModel: String
+        let highlightNoteForSystemPrompt: String
+        let isHighlightQuestion: Bool
+        let historyForAPI: [(userPlaceholder: String, assistantResponse: String)]
+        let chatProvider: any BuddyChatProvider
+        let screenContextSnapshot: ScreenContextSnapshot
+        let screenHighlightGesture: ScreenHighlightGesture?
+        var screenCaptures: [CompanionScreenCapture]
+        var sendsLessThanEveryFullDisplay: Bool
+        /// True once the user removed images or chose to send none, so
+        /// Clicky never adds screens back on its own ([NEED_SCREEN]).
+        var wereScreenImagesChosenByUser: Bool
+    }
+
+    /// Streams the reply to a prepared question, asks again with every
+    /// display if the model replies [NEED_SCREEN], points, and saves the
+    /// exchange to the conversation history.
+    private func answerPreparedCompanionQuestion(_ preparedCompanionQuestion: PreparedCompanionQuestion) async throws {
+        var screenCaptures = preparedCompanionQuestion.screenCaptures
+        var spokenReplyAttempt = try await streamSpokenReply(
+            screenCaptures: screenCaptures,
+            systemPrompt: Self.companionVoiceResponseSystemPrompt
+                + preparedCompanionQuestion.highlightNoteForSystemPrompt
+                + Self.screenContextNoteForSystemPrompt(
+                    sentScreenCaptures: screenCaptures,
+                    sendsLessThanEveryFullDisplay: preparedCompanionQuestion.sendsLessThanEveryFullDisplay,
+                    wereScreenImagesChosenByUser: preparedCompanionQuestion.wereScreenImagesChosenByUser
+                ),
+            historyForAPI: preparedCompanionQuestion.historyForAPI,
+            questionForModel: preparedCompanionQuestion.questionForModel,
+            allowWebSearch: preparedCompanionQuestion.isHighlightQuestion,
+            chatProvider: preparedCompanionQuestion.chatProvider
+        )
+
+        guard !Task.isCancelled else { return }
+
+        // The model said it can't answer without seeing more of the
+        // screen. Send every display in full, from the screenshots
+        // already captured, and ask again. Happens at most once.
+        // Never when the user picked the images themselves: then
+        // they decided what the model may see.
+        if Self.replyAsksForTheFullScreen(spokenReplyAttempt.fullResponseText)
+            && preparedCompanionQuestion.sendsLessThanEveryFullDisplay
+            && !preparedCompanionQuestion.wereScreenImagesChosenByUser {
+            print("🖼️ Screen decision: the reply asked for the full screen, resending with every display")
+            speechSynthesisProvider.stopPlayback()
+
+            let everyFullDisplayDecision = ScreenContextDecider.everyFullDisplayDecision(
+                snapshot: preparedCompanionQuestion.screenContextSnapshot,
+                reasonForLogs: "retry after [NEED_SCREEN]"
+            )
+            var everyFullDisplayQuestion = preparedCompanionQuestion
+            everyFullDisplayQuestion.screenCaptures = ScreenContextImageBuilder.makeImagesToSend(
+                for: everyFullDisplayDecision.targets,
+                from: preparedCompanionQuestion.screenContextSnapshot,
+                screenHighlightGesture: preparedCompanionQuestion.screenHighlightGesture
+            )
+            everyFullDisplayQuestion.sendsLessThanEveryFullDisplay = false
+            Self.saveSentImagesForDebugging(
+                everyFullDisplayQuestion.screenCaptures,
+                question: preparedCompanionQuestion.transcript,
+                reasonForLogs: everyFullDisplayDecision.reasonForLogs
+            )
+
+            // The extra screens go through the strip too, so the
+            // user sees them (and approves them in "Ask" mode).
+            everyFullDisplayQuestion = try await showScreenImagesToUser(for: everyFullDisplayQuestion)
+            guard !Task.isCancelled else { return }
+
+            screenCaptures = everyFullDisplayQuestion.screenCaptures
+            spokenReplyAttempt = try await streamSpokenReply(
+                screenCaptures: screenCaptures,
+                systemPrompt: Self.companionVoiceResponseSystemPrompt
+                    + preparedCompanionQuestion.highlightNoteForSystemPrompt
+                    + Self.screenContextNoteForSystemPrompt(
+                        sentScreenCaptures: screenCaptures,
+                        sendsLessThanEveryFullDisplay: everyFullDisplayQuestion.sendsLessThanEveryFullDisplay,
+                        wereScreenImagesChosenByUser: everyFullDisplayQuestion.wereScreenImagesChosenByUser
+                    ),
+                historyForAPI: preparedCompanionQuestion.historyForAPI,
+                questionForModel: preparedCompanionQuestion.questionForModel,
+                allowWebSearch: preparedCompanionQuestion.isHighlightQuestion,
+                chatProvider: preparedCompanionQuestion.chatProvider
+            )
+
+            guard !Task.isCancelled else { return }
+        }
+
+        let fullResponseText = Self.removingFullScreenRequests(from: spokenReplyAttempt.fullResponseText)
+        let speechStream = spokenReplyAttempt.speechStream
+        let streamedReplySpeechFeeder = spokenReplyAttempt.streamedReplySpeechFeeder
+
+        // Parse the [POINT:...] tag from Claude's response
+        let parseResult = Self.parsePointingCoordinates(from: fullResponseText)
+        let spokenText = parseResult.spokenText
+
+        // The reply is complete: speak any held-back text and the
+        // final partial sentence.
+        streamedReplySpeechFeeder.finishReply(finalSpokenText: spokenText)
+
+        // Handle element pointing if Claude returned coordinates.
+        // Switch to idle BEFORE setting the location so the triangle
+        // becomes visible and can fly to the target. Without this, the
+        // spinner hides the triangle and the flight animation is invisible.
+        let hasPointCoordinate = parseResult.coordinate != nil
+        if hasPointCoordinate {
+            voiceState = .idle
+        }
+
+        // Pick the screen capture matching Claude's screen number,
+        // falling back to the cursor screen, then to the only image
+        // sent (which may be a window on another display).
+        let targetScreenCapture: CompanionScreenCapture? = {
+            if let screenNumber = parseResult.screenNumber,
+               screenNumber >= 1 && screenNumber <= screenCaptures.count {
+                return screenCaptures[screenNumber - 1]
+            }
+            return screenCaptures.first(where: { $0.isCursorScreen }) ?? screenCaptures.first
+        }()
+
+        if let pointCoordinate = parseResult.coordinate,
+           let targetScreenCapture {
+            // Claude's coordinates are in the screenshot's pixel space
+            // (top-left origin, e.g. 1280x831). Scale to the display's
+            // point space (e.g. 1512x982), then convert to AppKit global coords.
+            let screenshotWidth = CGFloat(targetScreenCapture.screenshotWidthInPixels)
+            let screenshotHeight = CGFloat(targetScreenCapture.screenshotHeightInPixels)
+            let displayWidth = CGFloat(targetScreenCapture.displayWidthInPoints)
+            let displayHeight = CGFloat(targetScreenCapture.displayHeightInPoints)
+            let displayFrame = targetScreenCapture.displayFrame
+
+            // Clamp to screenshot coordinate space
+            let clampedX = max(0, min(pointCoordinate.x, screenshotWidth))
+            let clampedY = max(0, min(pointCoordinate.y, screenshotHeight))
+
+            // The part of the display the image shows: the whole
+            // display, or a cropped window's frame on it.
+            let capturedRegion = targetScreenCapture.capturedRegionInDisplayPointsTopLeftOrigin
+                ?? CGRect(x: 0, y: 0, width: displayWidth, height: displayHeight)
+
+            // Scale from screenshot pixels to display points, offset
+            // by where the captured region sits on the display
+            let displayLocalX = capturedRegion.minX + clampedX * (capturedRegion.width / screenshotWidth)
+            let displayLocalY = capturedRegion.minY + clampedY * (capturedRegion.height / screenshotHeight)
+
+            // Convert from top-left origin (screenshot) to bottom-left origin (AppKit)
+            let appKitY = displayHeight - displayLocalY
+
+            // Convert display-local coords to global screen coords
+            let globalLocation = CGPoint(
+                x: displayLocalX + displayFrame.origin.x,
+                y: appKitY + displayFrame.origin.y
+            )
+
+            detectedElementScreenLocation = globalLocation
+            detectedElementDisplayFrame = displayFrame
+            ClickyAnalytics.trackElementPointed(elementLabel: parseResult.elementLabel)
+            print("🎯 Element pointing: (\(Int(pointCoordinate.x)), \(Int(pointCoordinate.y))) → \"\(parseResult.elementLabel ?? "element")\"")
+        } else {
+            print("🎯 Element pointing: \(parseResult.elementLabel ?? "no element")")
+        }
+
+        // Save this exchange to conversation history (with the point tag
+        // stripped so it doesn't confuse future context)
+        conversationHistory.append((
+            userTranscript: preparedCompanionQuestion.transcript,
+            assistantResponse: spokenText
+        ))
+        lastAnsweredCompanionQuestionIdentifier = preparedCompanionQuestion.questionIdentifier
+
+        // Keep only the last 10 exchanges to avoid unbounded context growth
+        if conversationHistory.count > 10 {
+            conversationHistory.removeFirst(conversationHistory.count - 10)
+        }
+
+        print("🧠 Conversation history: \(conversationHistory.count) exchanges")
+
+        ClickyAnalytics.trackAIResponseReceived(response: spokenText)
+
+        // The reply is already being spoken sentence by sentence. Keep
+        // this task (and the processing state) alive until the first
+        // sentence actually starts playing.
+        do {
+            try await speechStream.waitUntilFirstAudioStarts()
+        } catch is CancellationError {
+            // User spoke again while the reply was being synthesized
+        } catch {
+            // No fallback voice yet: the reply stays silent if
+            // on-device synthesis fails.
+            ClickyAnalytics.trackTTSError(error: error.localizedDescription)
+            print("⚠️ Speech synthesis error: \(error)")
+        }
+    }
+
+    // MARK: - Strip Of Sent Images
+
+    /// Shows the images this question sends in the strip at the bottom of
+    /// the screen. In "Ask before sending" mode it waits for the user's
+    /// Send and returns the question with the images they kept. Otherwise
+    /// it returns at once, and a later change in the strip asks the
+    /// question again (`askAgainWithScreenImagesChosenByUser`).
+    private func showScreenImagesToUser(
+        for preparedCompanionQuestion: PreparedCompanionQuestion
+    ) async throws -> PreparedCompanionQuestion {
+        switch sentScreenImagesReviewMode {
+        case .off:
+            return preparedCompanionQuestion
+        case .showWhileSending:
+            connectStripActions(to: preparedCompanionQuestion, isWaitingForUserToSend: false)
+            sentScreenImagesPreviewPanelManager.showPreview(
+                of: preparedCompanionQuestion.screenCaptures,
+                previewPhase: .sentWithQuestion
+            )
+            return preparedCompanionQuestion
+        case .askBeforeSending:
+            // Nothing to approve when no screenshot goes out: just say so.
+            if preparedCompanionQuestion.screenCaptures.isEmpty {
+                connectStripActions(to: preparedCompanionQuestion, isWaitingForUserToSend: false)
+                sentScreenImagesPreviewPanelManager.showPreview(of: [], previewPhase: .sentWithQuestion)
+                return preparedCompanionQuestion
+            }
+            return try await waitForUserToApproveScreenImages(of: preparedCompanionQuestion)
+        }
+    }
+
+    /// "Ask before sending": shows the images and suspends until the user
+    /// presses Send (or Send without screen) in the strip. A new question,
+    /// or closing the strip, cancels the waiting one.
+    private func waitForUserToApproveScreenImages(
+        of preparedCompanionQuestion: PreparedCompanionQuestion
+    ) async throws -> PreparedCompanionQuestion {
+        print("🖼️ Strip of sent images: waiting for the user to press Send")
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { approvalContinuation in
+                // Only one question can wait at a time.
+                finishWaitingForScreenImagesApproval(with: .failure(CancellationError()))
+                pendingScreenImagesApprovalContinuation = approvalContinuation
+                connectStripActions(to: preparedCompanionQuestion, isWaitingForUserToSend: true)
+                sentScreenImagesPreviewPanelManager.showPreview(
+                    of: preparedCompanionQuestion.screenCaptures,
+                    previewPhase: .waitingForUserToSend
+                )
+            }
+        } onCancel: {
+            // Runs off the main actor when the user asks something new.
+            Task { @MainActor [weak self] in
+                self?.finishWaitingForScreenImagesApproval(with: .failure(CancellationError()))
+            }
+        }
+    }
+
+    private func finishWaitingForScreenImagesApproval(
+        with approvalResult: Result<PreparedCompanionQuestion, Error>
+    ) {
+        guard let approvalContinuation = pendingScreenImagesApprovalContinuation else { return }
+        pendingScreenImagesApprovalContinuation = nil
+        approvalContinuation.resume(with: approvalResult)
+    }
+
+    /// Points the strip's buttons at this question. While waiting for Send,
+    /// changes edit the waiting question. Once sent, changes stop the
+    /// answer and ask the question again with the new images.
+    private func connectStripActions(
+        to preparedCompanionQuestion: PreparedCompanionQuestion,
+        isWaitingForUserToSend: Bool
+    ) {
+        let previewState = sentScreenImagesPreviewPanelManager.previewState
+        // The question as the strip shows it right now, shared by the
+        // buttons below so several removals add up.
+        var questionShownInStrip = preparedCompanionQuestion
+
+        previewState.onRemoveImage = { [weak self] removedImageIndex in
+            guard let self else { return }
+            questionShownInStrip = Self.removingScreenCapture(at: removedImageIndex, from: questionShownInStrip)
+            if isWaitingForUserToSend {
+                self.sentScreenImagesPreviewPanelManager.showPreview(
+                    of: questionShownInStrip.screenCaptures,
+                    previewPhase: .waitingForUserToSend
+                )
+            } else {
+                self.askAgainWithScreenImagesChosenByUser(questionShownInStrip)
+            }
+        }
+
+        previewState.onSendWithoutScreen = { [weak self] in
+            guard let self else { return }
+            var questionWithoutScreen = questionShownInStrip
+            questionWithoutScreen.screenCaptures = []
+            questionWithoutScreen.sendsLessThanEveryFullDisplay = true
+            questionWithoutScreen.wereScreenImagesChosenByUser = true
+            if isWaitingForUserToSend {
+                self.sendQuestionApprovedInStrip(questionWithoutScreen)
+            } else {
+                self.askAgainWithScreenImagesChosenByUser(questionWithoutScreen)
+            }
+        }
+
+        previewState.onSendApprovedImages = { [weak self] in
+            guard let self, isWaitingForUserToSend else { return }
+            self.sendQuestionApprovedInStrip(questionShownInStrip)
+        }
+
+        previewState.onSendScreensAfterAll = { [weak self] in
+            guard let self else { return }
+            let everyFullDisplayDecision = ScreenContextDecider.everyFullDisplayDecision(
+                snapshot: questionShownInStrip.screenContextSnapshot,
+                reasonForLogs: "the user asked to send their screens"
+            )
+            var questionWithEveryDisplay = questionShownInStrip
+            questionWithEveryDisplay.screenCaptures = ScreenContextImageBuilder.makeImagesToSend(
+                for: everyFullDisplayDecision.targets,
+                from: questionShownInStrip.screenContextSnapshot,
+                screenHighlightGesture: questionShownInStrip.screenHighlightGesture
+            )
+            questionWithEveryDisplay.sendsLessThanEveryFullDisplay = false
+            questionWithEveryDisplay.wereScreenImagesChosenByUser = true
+            self.askAgainWithScreenImagesChosenByUser(questionWithEveryDisplay)
+        }
+
+        previewState.onCloseStrip = { [weak self] in
+            guard let self else { return }
+            self.sentScreenImagesPreviewPanelManager.hidePreviewNow()
+            if isWaitingForUserToSend {
+                // Closing instead of sending drops the question.
+                print("🖼️ Strip of sent images: closed without sending, question dropped")
+                self.finishWaitingForScreenImagesApproval(with: .failure(CancellationError()))
+            }
+        }
+    }
+
+    /// "Ask before sending": the user pressed Send. The strip switches to
+    /// "sent", where further changes ask the question again.
+    private func sendQuestionApprovedInStrip(_ approvedCompanionQuestion: PreparedCompanionQuestion) {
+        if approvedCompanionQuestion.wereScreenImagesChosenByUser {
+            Self.saveSentImagesForDebugging(
+                approvedCompanionQuestion.screenCaptures,
+                question: approvedCompanionQuestion.transcript,
+                reasonForLogs: "changed by the user in the strip of sent images"
+            )
+        }
+        print("🖼️ Strip of sent images: the user sent \(approvedCompanionQuestion.screenCaptures.count) image(s)")
+        connectStripActions(to: approvedCompanionQuestion, isWaitingForUserToSend: false)
+        sentScreenImagesPreviewPanelManager.showPreview(
+            of: approvedCompanionQuestion.screenCaptures,
+            previewPhase: .sentWithQuestion
+        )
+        finishWaitingForScreenImagesApproval(with: .success(approvedCompanionQuestion))
+    }
+
+    /// The user changed the images after the question went out: stop the
+    /// answer, forget it, and ask again with the images they chose.
+    private func askAgainWithScreenImagesChosenByUser(_ changedCompanionQuestion: PreparedCompanionQuestion) {
+        currentResponseTask?.cancel()
+        speechSynthesisProvider.stopPlayback()
+        clearDetectedElementLocation()
+
+        // The first answer may already be in the history. Replace it
+        // rather than keep two answers to one question.
+        if lastAnsweredCompanionQuestionIdentifier == changedCompanionQuestion.questionIdentifier,
+           !conversationHistory.isEmpty {
+            conversationHistory.removeLast()
+            lastAnsweredCompanionQuestionIdentifier = nil
+        }
+
+        // Bring the blue cursor back if it already faded out after the
+        // first answer, so the spinner shows.
+        transientHideTask?.cancel()
+        transientHideTask = nil
+        if !isClickyCursorEnabled && !isOverlayVisible {
+            overlayWindowManager.hasShownOverlayBefore = true
+            overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
+            isOverlayVisible = true
+        }
+
+        print("🖼️ Strip of sent images: the user changed the images, asking again with \(changedCompanionQuestion.screenCaptures.count) image(s)")
+        Self.saveSentImagesForDebugging(
+            changedCompanionQuestion.screenCaptures,
+            question: changedCompanionQuestion.transcript,
+            reasonForLogs: "changed by the user in the strip of sent images"
+        )
+
+        currentResponseTask = Task {
+            voiceState = .processing
+
+            await runCompanionResponseStepsReportingErrors {
+                let shownCompanionQuestion = try await showScreenImagesToUser(for: changedCompanionQuestion)
+                guard !Task.isCancelled else { return }
+
+                try await answerPreparedCompanionQuestion(shownCompanionQuestion)
+            }
+        }
+    }
+
+    /// Removes one image and renumbers the rest ("screen 1 of 2"), because
+    /// the model's [POINT:...:screenN] is matched to images by position.
+    private static func removingScreenCapture(
+        at removedImageIndex: Int,
+        from preparedCompanionQuestion: PreparedCompanionQuestion
+    ) -> PreparedCompanionQuestion {
+        var changedCompanionQuestion = preparedCompanionQuestion
+        guard changedCompanionQuestion.screenCaptures.indices.contains(removedImageIndex) else {
+            return changedCompanionQuestion
+        }
+        changedCompanionQuestion.screenCaptures.remove(at: removedImageIndex)
+
+        let remainingImageCount = changedCompanionQuestion.screenCaptures.count
+        for remainingImageIndex in changedCompanionQuestion.screenCaptures.indices {
+            let currentLabel = changedCompanionQuestion.screenCaptures[remainingImageIndex].label
+            if let imageNumberRange = currentLabel.range(of: "^screen [0-9]+ of [0-9]+", options: .regularExpression) {
+                changedCompanionQuestion.screenCaptures[remainingImageIndex].label = currentLabel.replacingCharacters(
+                    in: imageNumberRange,
+                    with: "screen \(remainingImageIndex + 1) of \(remainingImageCount)"
+                )
+            }
+        }
+
+        changedCompanionQuestion.sendsLessThanEveryFullDisplay = true
+        changedCompanionQuestion.wereScreenImagesChosenByUser = true
+        return changedCompanionQuestion
     }
 
     /// One streamed reply: the full text, plus the speech stream that has
@@ -1490,8 +1836,29 @@ final class CompanionManager: ObservableObject {
     /// Empty when every display was sent in full, as before.
     static func screenContextNoteForSystemPrompt(
         sentScreenCaptures: [CompanionScreenCapture],
-        sendsLessThanEveryFullDisplay: Bool
+        sendsLessThanEveryFullDisplay: Bool,
+        wereScreenImagesChosenByUser: Bool
     ) -> String {
+        // The user removed images in the strip of sent images or chose to
+        // send none. Clicky won't add screens back, so don't offer
+        // [NEED_SCREEN].
+        if wereScreenImagesChosenByUser {
+            if sentScreenCaptures.isEmpty {
+                return """
+
+
+                screen for this question:
+                the user chose not to share their screen for this question, so no screenshot was sent. answer from what you know and don't pretend to see the screen. if you can't answer without seeing it, say so in one short sentence. end with [POINT:none].
+                """
+            }
+            return """
+
+
+            screen for this question:
+            the user chose which images to share for this question. the image labels say what each image shows. answer from these. if what you need isn't in them, say so in one short sentence instead of guessing.
+            """
+        }
+
         guard sendsLessThanEveryFullDisplay else { return "" }
 
         if sentScreenCaptures.isEmpty {

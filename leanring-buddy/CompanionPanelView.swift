@@ -58,6 +58,12 @@ struct CompanionPanelView: View {
 
                 alwaysSendAllScreensToggleRow
                     .padding(.horizontal, 16)
+
+                Spacer()
+                    .frame(height: 8)
+
+                sentScreenImagesReviewModeRow
+                    .padding(.horizontal, 16)
             }
 
             // Show Clicky toggle — hidden for now
@@ -592,6 +598,56 @@ struct CompanionPanelView: View {
             .labelsHidden()
             .tint(DS.Colors.accent)
             .scaleEffect(0.8)
+            .pointerCursor()
+        }
+        .padding(.vertical, 4)
+    }
+
+    // MARK: - Show What Clicky Sends
+
+    /// Off, "Show while sending" (default: a strip of the images sent with
+    /// each question, no added wait) or "Ask before sending" (nothing is
+    /// uploaded until the user presses Send in the strip).
+    private var sentScreenImagesReviewModeRow: some View {
+        HStack {
+            HStack(spacing: 8) {
+                Image(systemName: "eye")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(DS.Colors.textTertiary)
+                    .frame(width: 16)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Show what Clicky sends")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(DS.Colors.textSecondary)
+
+                    Text(companionManager.sentScreenImagesReviewMode.explanationForSettings)
+                        .font(.system(size: 11))
+                        .foregroundColor(DS.Colors.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Spacer()
+
+            Menu {
+                ForEach(SentScreenImagesReviewMode.allCases, id: \.self) { reviewMode in
+                    Button(action: {
+                        companionManager.setSentScreenImagesReviewMode(reviewMode)
+                    }) {
+                        if reviewMode == companionManager.sentScreenImagesReviewMode {
+                            Label(reviewMode.displayNameForSettings, systemImage: "checkmark")
+                        } else {
+                            Text(reviewMode.displayNameForSettings)
+                        }
+                    }
+                }
+            } label: {
+                menuLabel(text: companionManager.sentScreenImagesReviewMode.displayNameForSettings)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
             .pointerCursor()
         }
         .padding(.vertical, 4)
