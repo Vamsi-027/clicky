@@ -369,7 +369,9 @@ final class CompanionManager: ObservableObject {
         hasSubmittedEmail = true
         UserDefaults.standard.set(true, forKey: "hasSubmittedEmail")
 
-        // Identify user in PostHog
+        // Identify user in PostHog (skipped while analytics are off, so the
+        // email never leaves the Mac)
+        guard ClickyAnalytics.isAnalyticsEnabled else { return }
         PostHogSDK.shared.identify(trimmedEmail, userProperties: [
             "email": trimmedEmail
         ])

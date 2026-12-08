@@ -24,7 +24,7 @@ Nothing sensitive ships in the app. ChatGPT sign-in tokens and pasted API keys a
 - **Voice Input**: Push-to-talk via `AVAudioEngine` + pluggable transcription-provider layer. System-wide keyboard shortcut via listen-only CGEvent tap.
 - **Element Pointing**: Claude embeds `[POINT:x,y:label:screenN]` tags in responses. The overlay parses these, maps coordinates to the correct monitor, and animates the blue cursor along a bezier arc to the target.
 - **Concurrency**: `@MainActor` isolation, async/await throughout
-- **Analytics**: PostHog via `ClickyAnalytics.swift`
+- **Analytics**: PostHog via `ClickyAnalytics.swift`, currently OFF (`ClickyAnalytics.isAnalyticsEnabled = false`): the SDK is never set up, so no events or emails are sent. The hardcoded key is the original author's; replace it before turning analytics back on.
 
 ### API Proxy (Cloudflare Worker)
 
