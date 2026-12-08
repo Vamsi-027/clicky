@@ -730,31 +730,43 @@ private struct ScreenHighlightTrailView: View {
     let screenFrame: CGRect
 
     var body: some View {
-        Canvas { graphicsContext, _ in
-            for strokePointsInAppKitCoordinates in screenHighlightGestureRecorder.visibleTrailStrokesInAppKitCoordinates {
-                guard strokePointsInAppKitCoordinates.count >= 2 else { continue }
-                var trailPath = Path()
-                for (pointIndex, appKitPoint) in strokePointsInAppKitCoordinates.enumerated() {
-                    // AppKit (bottom-left origin, global) → this view (top-left origin)
-                    let pointInThisView = CGPoint(
-                        x: appKitPoint.x - screenFrame.minX,
-                        y: screenFrame.maxY - appKitPoint.y
-                    )
-                    if pointIndex == 0 {
-                        trailPath.move(to: pointInThisView)
-                    } else {
-                        trailPath.addLine(to: pointInThisView)
+        // Redraws every frame while there is paint on screen, so each piece
+        // of the trail fades by its own age (a comet tail that follows the
+        // mouse), even after the mouse stops or the shortcut is released.
+        TimelineView(.animation(paused: screenHighlightGestureRecorder.visibleTrailStrokes.isEmpty)) { timelineContext in
+            Canvas { graphicsContext, _ in
+                let fadeDurationInSeconds = ScreenHighlightGestureRecorder.trailPaintFadeDurationInSeconds
+                for strokeTrailPoints in screenHighlightGestureRecorder.visibleTrailStrokes {
+                    guard strokeTrailPoints.count >= 2 else { continue }
+                    for pointIndex in 1..<strokeTrailPoints.count {
+                        let segmentStartPoint = strokeTrailPoints[pointIndex - 1]
+                        let segmentEndPoint = strokeTrailPoints[pointIndex]
+                        let segmentAgeInSeconds = timelineContext.date.timeIntervalSince(segmentEndPoint.drawnAt)
+                        let remainingPaintFraction = 1 - segmentAgeInSeconds / fadeDurationInSeconds
+                        guard remainingPaintFraction > 0 else { continue }
+
+                        var segmentPath = Path()
+                        segmentPath.move(to: pointInThisView(segmentStartPoint.locationInAppKitCoordinates))
+                        segmentPath.addLine(to: pointInThisView(segmentEndPoint.locationInAppKitCoordinates))
+                        graphicsContext.stroke(
+                            segmentPath,
+                            with: .color(DS.Colors.overlayCursorBlue.opacity(0.75 * remainingPaintFraction)),
+                            // The tail also thins as it fades, like drying paint.
+                            style: StrokeStyle(lineWidth: 2 + 4 * remainingPaintFraction, lineCap: .round, lineJoin: .round)
+                        )
                     }
                 }
-                graphicsContext.stroke(
-                    trailPath,
-                    with: .color(DS.Colors.overlayCursorBlue.opacity(0.75)),
-                    style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round)
-                )
             }
         }
-        .opacity(screenHighlightGestureRecorder.trailOpacity)
         .allowsHitTesting(false)
+    }
+
+    /// AppKit (bottom-left origin, global) → this view (top-left origin).
+    private func pointInThisView(_ appKitPoint: CGPoint) -> CGPoint {
+        CGPoint(
+            x: appKitPoint.x - screenFrame.minX,
+            y: screenFrame.maxY - appKitPoint.y
+        )
     }
 }
 

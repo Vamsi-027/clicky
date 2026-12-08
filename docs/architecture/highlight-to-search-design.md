@@ -9,7 +9,7 @@ Hold Ctrl+Option, move the mouse around or under the thing you mean (no click), 
 3. **Text under the mark.** Right at release (before the user moves on), `ScreenHighlightTextReader` asks macOS Accessibility for the elements at about 12 points on the trail plus a 5×5 grid over the marked area: their value or the line of text under the point, titles, descriptions and link URLs. It stops after 0.3 s or 1500 characters. If that finds under 20 characters (images, video, canvases, some web pages), Apple's on-device text recognition reads the close-up instead.
 4. **Images.** Only the marked display is sent, with the trail drawn into the screenshot, plus a full-resolution close-up of the marked area (15% padding, at least 240 points) without the trail. With "Always send all my screens" on, every display is sent plus the close-up.
 5. **Question.** The sentence and the text are added to the question under `[highlight]`, a system note explains the mark, and the provider's own web search tool is turned on: OpenAI / ChatGPT plan `web_search`, Claude `web_search_20260318` (at most 3 searches), Gemini `google_search`. The search runs on the provider's servers. If a request with web search fails before any text arrives (for example a plan or workspace that doesn't allow it), Clicky asks once more without it.
-6. **After.** The trail stays on screen for 2 s after you let go, then fades out (it is already drawn into the screenshot). Pointing works on either image.
+6. **After.** On screen the trail is a fading paint tail: each piece fades out 0.7 s after it is drawn, so the mark never stays up, during or after the gesture. The full mark is still drawn into the screenshot the model sees. Pointing works on either image.
 
 ## Compared with HeyClicky
 

@@ -43,18 +43,27 @@ struct ScreenHighlightGesture {
     let gestureSentence: String
 }
 
+/// One point of the on-screen paint trail and when it was drawn, so the
+/// overlay can fade each piece of the trail by its age.
+struct ScreenHighlightTrailPoint {
+    let locationInAppKitCoordinates: CGPoint
+    let drawnAt: Date
+}
+
 final class ScreenHighlightGestureRecorder: ObservableObject {
-    /// The trail drawn in the overlay, in AppKit coordinates. Kept in its own
-    /// observable object so redrawing the trail 60 times a second doesn't
-    /// re-render everything that observes CompanionManager.
-    @Published private(set) var visibleTrailStrokesInAppKitCoordinates: [[CGPoint]] = []
+    /// The paint trail drawn in the overlay, in AppKit coordinates. Kept in
+    /// its own observable object so redrawing the trail 60 times a second
+    /// doesn't re-render everything that observes CompanionManager. Only the
+    /// recent part of the trail is kept here: older paint has already faded.
+    /// The full trail is kept separately in recordedStrokes for the gesture
+    /// sentence and the screenshot.
+    @Published private(set) var visibleTrailStrokes: [[ScreenHighlightTrailPoint]] = []
 
-    /// Goes from 1 to 0 when the trail fades out, so it disappears smoothly
-    /// instead of blinking off.
-    @Published private(set) var trailOpacity: Double = 1
-
-    /// How long the fade-out takes.
-    private static let trailFadeOutDurationInSeconds: TimeInterval = 0.4
+    /// Like HeyClicky's "little trail of paint": each piece of the trail
+    /// fades out this long after it was drawn, so the mark follows the mouse
+    /// like a comet tail and never stays on screen. The whole mark is still
+    /// drawn into the screenshot the model sees.
+    static let trailPaintFadeDurationInSeconds: TimeInterval = 0.7
 
     /// The mouse must travel at least this far for the gesture to count as a
     /// highlight. Below it, the hand just drifted during a normal question.
@@ -123,29 +132,22 @@ final class ScreenHighlightGestureRecorder: ObservableObject {
         )
     }
 
-    /// Leaves the trail up briefly after the shortcut is released so the
-    /// user sees what they marked, then fades it out. The mark is already
-    /// drawn into the screenshot, so the answer doesn't need it on screen.
-    func clearTrail(afterDelaySeconds delayInSeconds: TimeInterval) {
+    /// After the shortcut is released, the last bit of paint keeps fading on
+    /// its own (the overlay fades it by age); this just empties the list once
+    /// all of it is invisible, so the overlay stops redrawing.
+    func clearTrailAfterItFades() {
         pendingTrailClearTask?.cancel()
         pendingTrailClearTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delayInSeconds * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: UInt64((Self.trailPaintFadeDurationInSeconds + 0.1) * 1_000_000_000))
             guard !Task.isCancelled, let self else { return }
-            withAnimation(.easeOut(duration: Self.trailFadeOutDurationInSeconds)) {
-                self.trailOpacity = 0
-            }
-            try? await Task.sleep(nanoseconds: UInt64(Self.trailFadeOutDurationInSeconds * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            self.visibleTrailStrokesInAppKitCoordinates = []
-            self.trailOpacity = 1
+            self.visibleTrailStrokes = []
         }
     }
 
     func clearTrailNow() {
         pendingTrailClearTask?.cancel()
         pendingTrailClearTask = nil
-        visibleTrailStrokesInAppKitCoordinates = []
-        trailOpacity = 1
+        visibleTrailStrokes = []
     }
 
     private func sampleMouseLocation() {
@@ -185,7 +187,43 @@ final class ScreenHighlightGestureRecorder: ObservableObject {
 
         lastSampledMouseLocation = currentMouseLocation
         lastMovementDate = now
-        visibleTrailStrokesInAppKitCoordinates = recordedStrokes.map(\.pointsInAppKitCoordinates)
+        appendToVisibleTrail(
+            currentMouseLocation: currentMouseLocation,
+            previousMouseLocation: previousMouseLocation,
+            startsNewStroke: shouldStartNewStroke,
+            now: now
+        )
+    }
+
+    /// Adds the new piece of paint and drops paint that has fully faded, so
+    /// the overlay only ever draws the last ~0.7 s of the trail.
+    private func appendToVisibleTrail(
+        currentMouseLocation: CGPoint,
+        previousMouseLocation: CGPoint,
+        startsNewStroke: Bool,
+        now: Date
+    ) {
+        var updatedVisibleTrailStrokes = visibleTrailStrokes
+        if startsNewStroke || updatedVisibleTrailStrokes.isEmpty {
+            updatedVisibleTrailStrokes.append([
+                ScreenHighlightTrailPoint(locationInAppKitCoordinates: previousMouseLocation, drawnAt: now)
+            ])
+        }
+        updatedVisibleTrailStrokes[updatedVisibleTrailStrokes.count - 1].append(
+            ScreenHighlightTrailPoint(locationInAppKitCoordinates: currentMouseLocation, drawnAt: now)
+        )
+
+        let oldestPaintStillVisibleDate = now.addingTimeInterval(-Self.trailPaintFadeDurationInSeconds)
+        updatedVisibleTrailStrokes = updatedVisibleTrailStrokes.compactMap { strokeTrailPoints in
+            // Keep one faded point before the first visible one so the
+            // visible part still starts with a line segment.
+            guard let firstVisiblePointIndex = strokeTrailPoints.firstIndex(where: { $0.drawnAt >= oldestPaintStillVisibleDate }) else {
+                return nil
+            }
+            let firstKeptPointIndex = max(0, firstVisiblePointIndex - 1)
+            return Array(strokeTrailPoints[firstKeptPointIndex...])
+        }
+        visibleTrailStrokes = updatedVisibleTrailStrokes
     }
 
     static func pathLength(of points: [CGPoint]) -> CGFloat {

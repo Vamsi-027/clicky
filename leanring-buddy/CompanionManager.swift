@@ -964,11 +964,10 @@ final class CompanionManager: ObservableObject {
                 pendingScreenHighlightGesture = screenHighlightGesture
                 if let screenHighlightGesture {
                     print("🖍️ Highlight: \(screenHighlightGesture.gestureSentence)")
-                    // The mark goes into the screenshot, so it only needs to
-                    // stay on screen briefly, like HeyClicky (about 2 s).
-                    screenHighlightGestureRecorder.clearTrail(
-                        afterDelaySeconds: Self.highlightTrailVisibleAfterReleaseInSeconds
-                    )
+                    // The mark goes into the screenshot, so on screen it is
+                    // only a fading paint trail, like HeyClicky: let the last
+                    // bit fade out instead of holding it.
+                    screenHighlightGestureRecorder.clearTrailAfterItFades()
                     let trailPointsInCoreGraphicsCoordinates = screenHighlightGesture.samplePointsInCoreGraphicsCoordinates
                     pendingHighlightAccessibilityTextTask = Task.detached(priority: .userInitiated) {
                         let accessibilitySamplePoints = ScreenHighlightTextReader.makeAccessibilitySamplePoints(
@@ -1461,10 +1460,6 @@ final class CompanionManager: ObservableObject {
     you can search the web. search when the answer needs current or specific facts, like news, prices, reviews, release dates, or identifying a person, product, place or error message. after searching, still answer in one or two spoken sentences. never read out links, urls or source names unless asked.
     you can point at the marked thing or something near it, using the screen image's coordinates.
     """
-
-    /// How long the highlight trail stays on screen after the shortcut is
-    /// released, before it fades out.
-    private static let highlightTrailVisibleAfterReleaseInSeconds: TimeInterval = 2
 
     // MARK: - Screen Context
 
