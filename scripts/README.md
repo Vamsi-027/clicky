@@ -1,62 +1,41 @@
 # Release Scripts
 
-## `release.sh` — Ship a new version of makesomething
+## `release.sh`: ship Clicky as a downloadable DMG
 
-Automates the full release pipeline: build → sign → DMG → notarize → Sparkle appcast → GitHub Release.
+Turns an app you exported from Xcode into a signed, notarized DMG that people can download from the web and open without warnings, and can publish it as a GitHub Release.
 
-### Quick start
+It does not build the app. Running `xcodebuild` from the terminal resets the app's permissions on your Mac, so the build happens in Xcode.
 
-```bash
-# Auto-bumps version and build number from the latest GitHub Release
-./scripts/release.sh
-```
+### One-time setup
 
-The script checks GitHub for the latest release (e.g. `v1.5`, build 6) and automatically bumps to `v1.6`, build 7. You'll see a confirmation prompt before anything runs.
+1. Join the Apple Developer Program (paid, yearly). That gives you a Developer ID and notarization.
+2. In Xcode, open Settings, then Accounts, sign in with that Apple ID, and under Manage Certificates add a **Developer ID Application** certificate.
+3. In the project, select the `leanring-buddy` target, then Signing & Capabilities, and choose your team.
+4. Store notarization credentials in your Keychain (make an app-specific password at account.apple.com first):
 
-### Override version or build
-
-```bash
-# Set a specific marketing version (auto-bumps build)
-./scripts/release.sh 2.0
-
-# Set both marketing version and build number
-./scripts/release.sh 2.0 10
-```
-
-### Safety
-
-- **Duplicate detection**: If the tag already exists on GitHub, the script exits with an error and suggests what to do.
-- **Confirmation prompt**: Shows the version, build, and previous release before proceeding. Press `y` to continue.
-
-### What it does
-
-1. Fetches the latest release from GitHub to determine version + build
-2. Archives the app via `xcodebuild`
-3. Exports a signed `.app` with Developer ID
-4. Creates a DMG with the drag-to-Applications background
-5. Notarizes the DMG with Apple (Gatekeeper compliance)
-6. Signs the DMG with the Sparkle EdDSA key
-7. Generates `appcast.xml` for Sparkle auto-updates
-8. Creates a GitHub Release with the DMG attached
-9. Pushes the updated `appcast.xml` to the releases repo
-
-### One-time setup (prerequisites)
-
-1. **Xcode** with your Developer ID signing certificate
-2. **Homebrew tools**:
    ```bash
-   brew install create-dmg gh
+   xcrun notarytool store-credentials "clicky-notary" --apple-id "you@example.com" --team-id "YOURTEAMID"
    ```
-3. **GitHub CLI auth**:
+
+5. Optional: `brew install create-dmg gh`, then `gh auth login`.
+
+### Each release
+
+1. In Xcode, raise the Version (and Build) on the target's General tab.
+2. Choose Product, then Archive. When the Organizer opens, choose Distribute App, then **Direct Distribution**. Xcode signs the app with your Developer ID and notarizes it. Wait for it to say the app is ready, then export it to a folder.
+3. Run:
+
    ```bash
-   gh auth login
+   ./scripts/release.sh ~/Desktop/Clicky-export/Clicky.app            # make the notarized DMG
+   ./scripts/release.sh ~/Desktop/Clicky-export/Clicky.app --publish  # also publish a GitHub Release
    ```
-4. **Apple notarization credentials** (stored in Keychain):
-   ```bash
-   xcrun notarytool store-credentials "AC_PASSWORD" \
-       --apple-id YOUR_APPLE_ID \
-       --team-id YOUR_TEAM_ID
-   ```
-   You'll be prompted for an app-specific password (generate one at [appleid.apple.com](https://appleid.apple.com)).
-5. **Sparkle EdDSA key** — already generated and stored in Keychain (done during initial Sparkle setup)
-6. **Build the project in Xcode at least once** so SPM downloads Sparkle and the Sparkle CLI tools are available
+
+The DMG lands in `build/release/`. With `--publish` it goes to the Releases page of `Vamsi-027/clicky` (set `GITHUB_RELEASE_REPOSITORY` to change it).
+
+### Free test build (no Apple Developer Program)
+
+Export with Distribute App, then Custom, then Copy App, and run `./scripts/release.sh path/to/Clicky.app --unsigned`. The DMG is not notarized, so on first launch macOS blocks it. People then open System Settings, then Privacy & Security, and click Open Anyway. macOS may also ask for permissions again after every update. Fine for sending a demo, not for a public release.
+
+### Updates
+
+Sparkle is in the project but turned off, and no update feed is set. Before turning it on, generate your own Sparkle key (`generate_keys` from Sparkle's tools), put the public key in `SUPublicEDKey` and your feed address in `SUFeedURL` in `Info.plist`, and publish an `appcast.xml` with each release.
