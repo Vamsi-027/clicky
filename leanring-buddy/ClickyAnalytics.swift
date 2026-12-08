@@ -13,7 +13,18 @@ enum ClickyAnalytics {
 
     // MARK: - Setup
 
+    /// Analytics are off for now. The key below belongs to the original
+    /// author's PostHog project, and events include full transcripts and
+    /// AI replies, so nothing should be sent there. While PostHog is never
+    /// set up, every capture and identify call below does nothing. Turn
+    /// this back on only after replacing the key with this project's own.
+    static let isAnalyticsEnabled = false
+
     static func configure() {
+        guard isAnalyticsEnabled else {
+            print("📊 Analytics are off; PostHog is not set up and no events are sent")
+            return
+        }
         let config = PostHogConfig(
             apiKey: "phc_xcQPygmhTMzzYh8wNW92CCwoXmnzqyChAixh8zgpqC3C",
             host: "https://us.i.posthog.com"

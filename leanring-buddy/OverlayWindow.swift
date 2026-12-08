@@ -186,6 +186,13 @@ struct BlueCursorView: View {
             // Nearly transparent background (helps with compositing)
             Color.black.opacity(0.001)
 
+            // Highlight to search: the paint trail left by moving the mouse
+            // while Ctrl+Option is held.
+            ScreenHighlightTrailView(
+                screenHighlightGestureRecorder: companionManager.screenHighlightGestureRecorder,
+                screenFrame: screenFrame
+            )
+
             // Welcome speech bubble (first launch only)
             if isCursorOnThisScreen && showWelcome && !welcomeText.isEmpty {
                 Text(welcomeText)
@@ -398,6 +405,13 @@ struct BlueCursorView: View {
             // If another screen's BlueCursorView is navigating to an element,
             // hide the cursor on this screen to prevent a duplicate buddy
             if companionManager.detectedElementScreenLocation != nil {
+                return false
+            }
+            // macOS most likely hid the mouse pointer (typing, or a still
+            // mouse over a full-screen video), so the buddy that follows it
+            // hides too. Pointing at a target (below)
+            // still shows, because that's an answer the user is waiting on.
+            if companionManager.isSystemPointerLikelyHidden {
                 return false
             }
             return isCursorOnThisScreen
@@ -706,6 +720,56 @@ struct BlueCursorView: View {
 
 /// A small blue waveform that replaces the triangle cursor while
 /// the user is holding the push-to-talk shortcut and speaking.
+/// Draws the highlight paint trail on this screen. Observes only the
+/// recorder, so redrawing the trail 60 times a second doesn't re-render the
+/// rest of the cursor overlay. Click-through like the rest of the overlay.
+/// The overlay is never in screenshots (Clicky excludes its own windows), so
+/// CompanionManager draws the trail into the screenshot separately.
+private struct ScreenHighlightTrailView: View {
+    @ObservedObject var screenHighlightGestureRecorder: ScreenHighlightGestureRecorder
+    let screenFrame: CGRect
+
+    var body: some View {
+        // Redraws every frame while there is paint on screen, so each piece
+        // of the trail fades by its own age (a comet tail that follows the
+        // mouse), even after the mouse stops or the shortcut is released.
+        TimelineView(.animation(paused: screenHighlightGestureRecorder.visibleTrailStrokes.isEmpty)) { timelineContext in
+            Canvas { graphicsContext, _ in
+                let fadeDurationInSeconds = ScreenHighlightGestureRecorder.trailPaintFadeDurationInSeconds
+                for strokeTrailPoints in screenHighlightGestureRecorder.visibleTrailStrokes {
+                    guard strokeTrailPoints.count >= 2 else { continue }
+                    for pointIndex in 1..<strokeTrailPoints.count {
+                        let segmentStartPoint = strokeTrailPoints[pointIndex - 1]
+                        let segmentEndPoint = strokeTrailPoints[pointIndex]
+                        let segmentAgeInSeconds = timelineContext.date.timeIntervalSince(segmentEndPoint.drawnAt)
+                        let remainingPaintFraction = 1 - segmentAgeInSeconds / fadeDurationInSeconds
+                        guard remainingPaintFraction > 0 else { continue }
+
+                        var segmentPath = Path()
+                        segmentPath.move(to: pointInThisView(segmentStartPoint.locationInAppKitCoordinates))
+                        segmentPath.addLine(to: pointInThisView(segmentEndPoint.locationInAppKitCoordinates))
+                        graphicsContext.stroke(
+                            segmentPath,
+                            with: .color(DS.Colors.overlayCursorBlue.opacity(0.75 * remainingPaintFraction)),
+                            // The tail also thins as it fades, like drying paint.
+                            style: StrokeStyle(lineWidth: 2 + 4 * remainingPaintFraction, lineCap: .round, lineJoin: .round)
+                        )
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    /// AppKit (bottom-left origin, global) → this view (top-left origin).
+    private func pointInThisView(_ appKitPoint: CGPoint) -> CGPoint {
+        CGPoint(
+            x: appKitPoint.x - screenFrame.minX,
+            y: screenFrame.maxY - appKitPoint.y
+        )
+    }
+}
+
 private struct BlueCursorWaveformView: View {
     let audioPowerLevel: CGFloat
 

@@ -53,6 +53,7 @@ final class OpenAIResponsesAPI: BuddyChatProvider {
         systemPrompt: String,
         conversationHistory: [(userPlaceholder: String, assistantResponse: String)],
         userPrompt: String,
+        allowWebSearch: Bool,
         onTextChunk: @MainActor @Sendable (String) -> Void
     ) async throws -> (text: String, duration: TimeInterval) {
         let startTime = Date()
@@ -91,13 +92,18 @@ final class OpenAIResponsesAPI: BuddyChatProvider {
         ])
         inputMessages.append(["role": "user", "content": currentTurnContentParts])
 
-        let requestBody: [String: Any] = [
+        var requestBody: [String: Any] = [
             "model": model,
             "instructions": systemPrompt,
             "input": inputMessages,
             "store": false,
             "stream": true
         ]
+        if allowWebSearch {
+            // OpenAI's hosted web search tool. The model decides whether to
+            // search; results come back as ordinary output text.
+            requestBody["tools"] = [["type": "web_search"]]
+        }
 
         var request = URLRequest(url: Self.responsesEndpointURL)
         request.httpMethod = "POST"
@@ -109,7 +115,7 @@ final class OpenAIResponsesAPI: BuddyChatProvider {
         let requestBodyData = try JSONSerialization.data(withJSONObject: requestBody)
         request.httpBody = requestBodyData
         let payloadMB = Double(requestBodyData.count) / 1_048_576.0
-        print("🌐 OpenAI Responses streaming request (\(isUsingChatGPTPlan ? "ChatGPT plan" : "API key"), \(model)): \(String(format: "%.1f", payloadMB))MB, \(images.count) image(s)")
+        print("🌐 OpenAI Responses streaming request (\(isUsingChatGPTPlan ? "ChatGPT plan" : "API key"), \(model)): \(String(format: "%.1f", payloadMB))MB, \(images.count) image(s)\(allowWebSearch ? ", web search on" : "")")
 
         let (byteStream, response) = try await session.bytes(for: request)
 

@@ -20,13 +20,38 @@ protocol BuddyChatProvider: AnyObject {
     /// Sends the screenshots and transcript to the model and streams the reply.
     /// Calls `onTextChunk` with the accumulated text so far each time new text
     /// arrives. Returns the full reply and how long the request took.
+    /// `allowWebSearch` turns on the provider's own server-side web search
+    /// tool (used for highlight-to-search), so the model can look up what
+    /// the user highlighted. The search runs on the provider's servers and
+    /// only the answer text streams back.
+    func analyzeImageStreaming(
+        images: [(data: Data, label: String)],
+        systemPrompt: String,
+        conversationHistory: [(userPlaceholder: String, assistantResponse: String)],
+        userPrompt: String,
+        allowWebSearch: Bool,
+        onTextChunk: @MainActor @Sendable (String) -> Void
+    ) async throws -> (text: String, duration: TimeInterval)
+}
+
+extension BuddyChatProvider {
+    /// The usual request, without web search.
     func analyzeImageStreaming(
         images: [(data: Data, label: String)],
         systemPrompt: String,
         conversationHistory: [(userPlaceholder: String, assistantResponse: String)],
         userPrompt: String,
         onTextChunk: @MainActor @Sendable (String) -> Void
-    ) async throws -> (text: String, duration: TimeInterval)
+    ) async throws -> (text: String, duration: TimeInterval) {
+        return try await analyzeImageStreaming(
+            images: images,
+            systemPrompt: systemPrompt,
+            conversationHistory: conversationHistory,
+            userPrompt: userPrompt,
+            allowWebSearch: false,
+            onTextChunk: onTextChunk
+        )
+    }
 }
 
 /// Which service answers the user's questions. Persisted to UserDefaults by

@@ -155,6 +155,7 @@ class ClaudeAPI: BuddyChatProvider {
         systemPrompt: String,
         conversationHistory: [(userPlaceholder: String, assistantResponse: String)],
         userPrompt: String,
+        allowWebSearch: Bool,
         onTextChunk: @MainActor @Sendable (String) -> Void
     ) async throws -> (text: String, duration: TimeInterval) {
         let startTime = Date()
@@ -199,11 +200,20 @@ class ClaudeAPI: BuddyChatProvider {
             "messages": messages
         ]
         body.merge(directAPIRequestFields()) { _, directAPIValue in directAPIValue }
+        if allowWebSearch {
+            // Anthropic's server-side web search tool (Claude 4.6 and later).
+            // Capped at three searches so a highlight answer stays quick.
+            body["tools"] = [[
+                "type": "web_search_20260318",
+                "name": "web_search",
+                "max_uses": 3
+            ]]
+        }
 
         let bodyData = try JSONSerialization.data(withJSONObject: body)
         request.httpBody = bodyData
         let payloadMB = Double(bodyData.count) / 1_048_576.0
-        print("🌐 Claude streaming request: \(String(format: "%.1f", payloadMB))MB, \(images.count) image(s)")
+        print("🌐 Claude streaming request: \(String(format: "%.1f", payloadMB))MB, \(images.count) image(s)\(allowWebSearch ? ", web search on" : "")")
 
         // Use bytes streaming for SSE (Server-Sent Events)
         let (byteStream, response) = try await session.bytes(for: request)

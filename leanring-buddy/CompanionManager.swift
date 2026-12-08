@@ -7,6 +7,7 @@
 //  exposes observable voice state for the panel UI.
 //
 
+import ApplicationServices
 import AVFoundation
 import Combine
 import Foundation
@@ -275,6 +276,40 @@ final class CompanionManager: ObservableObject {
     /// speaks again before the delay elapses.
     private var transientHideTask: Task<Void, Never>?
 
+    /// Decides on the Mac which screens or windows a question needs, so
+    /// only those are uploaded. See ScreenContextDecider.swift.
+    private let screenContextDecider = ScreenContextDecider()
+
+    /// Screens and window list captured the moment the user lets go of the
+    /// shortcut, while speech-to-text is still finishing, so the capture
+    /// isn't added to the wait for an answer. Nothing in it is uploaded
+    /// until the decider picks what the question needs.
+    private var pendingScreenContextSnapshotTask: Task<ScreenContextSnapshot, Error>?
+
+    /// Follows the mouse while the shortcut is held, so the user can circle
+    /// or underline what they're asking about (highlight to search). The
+    /// overlay draws its trail. See ScreenHighlightGesture.swift.
+    let screenHighlightGestureRecorder = ScreenHighlightGestureRecorder()
+
+    /// The highlight drawn during the last push-to-talk, waiting for its
+    /// transcript. Nil when the mouse barely moved (a normal question).
+    private var pendingScreenHighlightGesture: ScreenHighlightGesture?
+
+    /// Accessibility text read under the highlight right at key release,
+    /// before the user moves on, off the main thread.
+    private var pendingHighlightAccessibilityTextTask: Task<[String], Never>?
+
+    private static let alwaysSendAllScreensUserDefaultsKey = "alwaysSendAllScreens"
+
+    /// When on, every display is sent in full on every question, the way
+    /// Clicky worked before the screen decision step. Off by default.
+    @Published private(set) var isAlwaysSendingAllScreens: Bool = UserDefaults.standard.bool(forKey: CompanionManager.alwaysSendAllScreensUserDefaultsKey)
+
+    func setAlwaysSendingAllScreens(_ isEnabled: Bool) {
+        isAlwaysSendingAllScreens = isEnabled
+        UserDefaults.standard.set(isEnabled, forKey: Self.alwaysSendAllScreensUserDefaultsKey)
+    }
+
     /// True when all three required permissions (accessibility, screen recording,
     /// microphone) are granted. Used by the panel to show a single "all good" state.
     var allPermissionsGranted: Bool {
@@ -292,6 +327,185 @@ final class CompanionManager: ObservableObject {
     func setSelectedModel(_ model: String) {
         selectedModel = model
         UserDefaults.standard.set(model, forKey: selectedChatProviderKind.selectedModelUserDefaultsKey)
+    }
+
+    /// True while macOS has hidden the mouse pointer because the user is
+    /// typing. The blue cursor hides too, so it doesn't sit over the text
+    /// on its own. macOS has no public way to ask whether the pointer is
+    /// hidden (CGCursorIsVisible is deprecated and no longer works), so
+    /// Clicky follows the same rule macOS uses: a typed key hides the
+    /// pointer, and the next mouse movement shows it again.
+    @Published private(set) var isSystemPointerHiddenWhileTyping = false
+
+    /// Global key and mouse monitors behind isSystemPointerHiddenWhileTyping.
+    /// Reading other apps' key presses needs the Accessibility permission,
+    /// which Clicky already requires. Only the fact that a key was pressed
+    /// is used; which key it was is never read or stored.
+    private var systemPointerHidingMonitors: [Any] = []
+
+    /// True while a full-screen app (a full-screen YouTube or QuickTime
+    /// video, for example) has most likely hidden the pointer because the
+    /// mouse sat still. Video players hide it after about 2 to 3 seconds,
+    /// and again there's no API to ask, so Clicky applies the same rule but
+    /// only when the window under the mouse fills its whole display. In
+    /// normal windows the blue cursor stays, so it doesn't vanish while the
+    /// user is just reading.
+    @Published private(set) var isSystemPointerHiddenWhileIdleInFullScreen = false
+
+    /// The blue cursor hides whenever macOS has most likely hidden the
+    /// pointer, for either reason.
+    var isSystemPointerLikelyHidden: Bool {
+        isSystemPointerHiddenWhileTyping || isSystemPointerHiddenWhileIdleInFullScreen
+    }
+
+    private static let mouseStillDurationBeforeFullScreenHideInSeconds: TimeInterval = 3
+    private var lastMouseMovementDate = Date()
+    private var fullScreenIdleCheckTimer: Timer?
+
+    private func startFollowingSystemPointerHiding() {
+        guard systemPointerHidingMonitors.isEmpty else { return }
+
+        if let keyDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] keyDownEvent in
+            // Shortcuts like Command+Tab or Control+arrow don't hide the
+            // pointer in macOS, so they don't hide the blue cursor either.
+            let shortcutModifiers: NSEvent.ModifierFlags = [.command, .control]
+            guard keyDownEvent.modifierFlags.intersection(shortcutModifiers).isEmpty else { return }
+            guard let self, !self.isSystemPointerHiddenWhileTyping else { return }
+            self.isSystemPointerHiddenWhileTyping = true
+        }) {
+            systemPointerHidingMonitors.append(keyDownMonitor)
+        }
+
+        let mouseMovementEvents: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        if let mouseMovedMonitor = NSEvent.addGlobalMonitorForEvents(matching: mouseMovementEvents, handler: { [weak self] _ in
+            guard let self else { return }
+            self.lastMouseMovementDate = Date()
+            if self.isSystemPointerHiddenWhileTyping {
+                self.isSystemPointerHiddenWhileTyping = false
+            }
+            if self.isSystemPointerHiddenWhileIdleInFullScreen {
+                self.isSystemPointerHiddenWhileIdleInFullScreen = false
+            }
+        }) {
+            systemPointerHidingMonitors.append(mouseMovedMonitor)
+        }
+
+        // Twice a second, check whether the mouse has been still long enough
+        // over a full-screen window for a video player to hide the pointer.
+        lastMouseMovementDate = Date()
+        let newFullScreenIdleCheckTimer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.checkWhetherFullScreenAppHidThePointer()
+            }
+        }
+        RunLoop.main.add(newFullScreenIdleCheckTimer, forMode: .common)
+        fullScreenIdleCheckTimer = newFullScreenIdleCheckTimer
+    }
+
+    private func checkWhetherFullScreenAppHidThePointer() {
+        guard !isSystemPointerHiddenWhileIdleInFullScreen else { return }
+        // Only while Clicky is idle, so it never vanishes mid-answer.
+        guard voiceState == .idle else { return }
+        let mouseStillDuration = Date().timeIntervalSince(lastMouseMovementDate)
+        guard mouseStillDuration >= Self.mouseStillDurationBeforeFullScreenHideInSeconds else { return }
+
+        // Check (and log) once per still period, not twice a second.
+        guard lastFullScreenCheckMouseMovementDate != lastMouseMovementDate else { return }
+        lastFullScreenCheckMouseMovementDate = lastMouseMovementDate
+
+        let fullScreenCheck = Self.checkForFullScreenWindowUnderMouse()
+        print("🙈 Pointer hide check after \(Int(mouseStillDuration)) s still: \(fullScreenCheck.descriptionForLogs)")
+        guard fullScreenCheck.isFullScreen else { return }
+        isSystemPointerHiddenWhileIdleInFullScreen = true
+    }
+
+    /// The mouse-movement time the full-screen check last ran for.
+    private var lastFullScreenCheckMouseMovementDate: Date?
+
+    private struct FullScreenWindowCheck {
+        let isFullScreen: Bool
+        let descriptionForLogs: String
+    }
+
+    /// Whether the topmost normal app window under the mouse is full screen.
+    /// First asks the app through Accessibility ("AXFullScreen", true for
+    /// macOS full-screen mode, which is what YouTube full screen in a
+    /// browser uses). Falls back to comparing the window's size with its
+    /// display, allowing for the camera notch: on notched MacBooks a
+    /// full-screen window starts below the notch, not at the very top.
+    private static func checkForFullScreenWindowUnderMouse() -> FullScreenWindowCheck {
+        // Core Graphics global coordinates (top-left origin), the same
+        // space the window list uses.
+        guard let mouseLocationInCoreGraphicsCoordinates = CGEvent(source: nil)?.location else {
+            return FullScreenWindowCheck(isFullScreen: false, descriptionForLogs: "no mouse location")
+        }
+
+        var displayUnderMouse: CGDirectDisplayID = 0
+        var matchingDisplayCount: UInt32 = 0
+        guard CGGetDisplaysWithPoint(mouseLocationInCoreGraphicsCoordinates, 1, &displayUnderMouse, &matchingDisplayCount) == .success,
+              matchingDisplayCount > 0 else {
+            return FullScreenWindowCheck(isFullScreen: false, descriptionForLogs: "no display under the mouse")
+        }
+        let displayBounds = CGDisplayBounds(displayUnderMouse)
+
+        guard let windowInfoList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return FullScreenWindowCheck(isFullScreen: false, descriptionForLogs: "no window list")
+        }
+        let clickyProcessIdentifier = ProcessInfo.processInfo.processIdentifier
+
+        // The list is ordered front to back, so the first normal window
+        // under the mouse is the one the user sees there.
+        for windowInfo in windowInfoList {
+            guard let windowLayer = windowInfo[kCGWindowLayer as String] as? Int, windowLayer == 0 else { continue }
+            guard let owningProcessIdentifier = windowInfo[kCGWindowOwnerPID as String] as? Int32,
+                  owningProcessIdentifier != clickyProcessIdentifier else { continue }
+            guard let windowBoundsDictionary = windowInfo[kCGWindowBounds as String] as? NSDictionary,
+                  let windowBounds = CGRect(dictionaryRepresentation: windowBoundsDictionary as CFDictionary),
+                  windowBounds.contains(mouseLocationInCoreGraphicsCoordinates) else { continue }
+
+            let owningApplicationName = windowInfo[kCGWindowOwnerName as String] as? String ?? "unknown app"
+            let isInMacOSFullScreenMode = isFocusedWindowInFullScreenMode(ofApplicationWithProcessIdentifier: owningProcessIdentifier)
+
+            // Height the camera notch takes at the top of this display (0
+            // on displays without one).
+            let notchHeightInPoints = NSScreen.screens.first(where: { screen in
+                (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayUnderMouse
+            })?.safeAreaInsets.top ?? 0
+            let toleranceInPoints: CGFloat = 2
+            let coversWholeDisplay = windowBounds.minX <= displayBounds.minX + toleranceInPoints
+                && windowBounds.minY <= displayBounds.minY + notchHeightInPoints + toleranceInPoints
+                && windowBounds.maxX >= displayBounds.maxX - toleranceInPoints
+                && windowBounds.maxY >= displayBounds.maxY - toleranceInPoints
+
+            let descriptionForLogs = "\(owningApplicationName), AXFullScreen=\(isInMacOSFullScreenMode.map { String($0) } ?? "unknown"), window \(Int(windowBounds.width))x\(Int(windowBounds.height)) at y=\(Int(windowBounds.minY)), display \(Int(displayBounds.width))x\(Int(displayBounds.height)), notch \(Int(notchHeightInPoints))"
+            // A notch-sized gap only counts in full-screen mode, because a
+            // maximized normal window also starts below the menu bar there.
+            let isFullScreen = (isInMacOSFullScreenMode ?? false)
+                || (coversWholeDisplay && (notchHeightInPoints == 0 || isInMacOSFullScreenMode == nil))
+            return FullScreenWindowCheck(isFullScreen: isFullScreen, descriptionForLogs: descriptionForLogs)
+        }
+        return FullScreenWindowCheck(isFullScreen: false, descriptionForLogs: "no app window under the mouse")
+    }
+
+    /// Reads "AXFullScreen" from the app's focused window. Nil when the app
+    /// doesn't answer (no Accessibility permission, or it doesn't support it).
+    private static func isFocusedWindowInFullScreenMode(ofApplicationWithProcessIdentifier processIdentifier: Int32) -> Bool? {
+        let applicationElement = AXUIElementCreateApplication(processIdentifier)
+        AXUIElementSetMessagingTimeout(applicationElement, 0.1)
+
+        var focusedWindowValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(applicationElement, kAXFocusedWindowAttribute as CFString, &focusedWindowValue) == .success,
+              let focusedWindowValue,
+              CFGetTypeID(focusedWindowValue) == AXUIElementGetTypeID() else {
+            return nil
+        }
+        let focusedWindowElement = focusedWindowValue as! AXUIElement
+
+        var fullScreenValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(focusedWindowElement, "AXFullScreen" as CFString, &fullScreenValue) == .success else {
+            return nil
+        }
+        return (fullScreenValue as? Bool) ?? (fullScreenValue as? NSNumber)?.boolValue
     }
 
     /// User preference for whether the Clicky cursor should be shown.
@@ -335,7 +549,9 @@ final class CompanionManager: ObservableObject {
         hasSubmittedEmail = true
         UserDefaults.standard.set(true, forKey: "hasSubmittedEmail")
 
-        // Identify user in PostHog
+        // Identify user in PostHog (skipped while analytics are off, so the
+        // email never leaves the Mac)
+        guard ClickyAnalytics.isAnalyticsEnabled else { return }
         PostHogSDK.shared.identify(trimmedEmail, userProperties: [
             "email": trimmedEmail
         ])
@@ -349,6 +565,7 @@ final class CompanionManager: ObservableObject {
         bindAudioPowerLevel()
         bindShortcutTransitions()
         bindChatGPTSignInStateObservation()
+        startFollowingSystemPointerHiding()
         // Eagerly touch the Worker client so its TLS warmup handshake
         // completes well before the onboarding demo fires at ~40s into the
         // video. Only needed when the Worker is the selected provider.
@@ -359,6 +576,12 @@ final class CompanionManager: ObservableObject {
         // Start loading the on-device voice model now (downloading it on
         // first launch) so the first spoken reply doesn't wait on it.
         speechSynthesisProvider.prepareInBackground()
+
+        // Embed the screen decision example phrases now, right after launch,
+        // instead of during the first question.
+        Task {
+            screenContextDecider.intentClassifier.prepareIfNeeded()
+        }
 
         // If the user already completed onboarding AND all permissions are
         // still granted, show the cursor overlay immediately. If permissions
@@ -670,8 +893,23 @@ final class CompanionManager: ObservableObject {
 
             // Cancel any in-progress response and TTS from a previous utterance
             currentResponseTask?.cancel()
+            pendingScreenContextSnapshotTask?.cancel()
+            pendingScreenContextSnapshotTask = nil
+            pendingScreenHighlightGesture = nil
+            pendingHighlightAccessibilityTextTask?.cancel()
+            pendingHighlightAccessibilityTextTask = nil
             speechSynthesisProvider.stopPlayback()
             clearDetectedElementLocation()
+
+            // Talking to Clicky means the blue cursor (and its waveform)
+            // must show, even if the user was typing just before.
+            isSystemPointerHiddenWhileTyping = false
+            isSystemPointerHiddenWhileIdleInFullScreen = false
+
+            // Follow the mouse while the shortcut is held, so moving it
+            // around something marks it (no click needed). Also clears the
+            // previous question's trail.
+            screenHighlightGestureRecorder.startRecording()
 
             // Dismiss the onboarding prompt if it's showing
             if showOnboardingPrompt {
@@ -710,6 +948,41 @@ final class CompanionManager: ObservableObject {
             ClickyAnalytics.trackPushToTalkReleased()
             pendingKeyboardShortcutStartTask?.cancel()
             pendingKeyboardShortcutStartTask = nil
+
+            // Capture the screens and window list now, while speech-to-text
+            // finishes, so the answer doesn't wait on the capture. Only when
+            // a recording is actually running (a quick tap produces no
+            // transcript, so nothing would use the capture).
+            let screenHighlightGesture = screenHighlightGestureRecorder.stopRecording()
+            if buddyDictationManager.isDictationInProgress {
+                pendingScreenContextSnapshotTask = Task {
+                    try await ScreenContextSnapshotCapture.captureSnapshot()
+                }
+
+                // If the user marked something, read the text under the
+                // mark now, while that window is still in front.
+                pendingScreenHighlightGesture = screenHighlightGesture
+                if let screenHighlightGesture {
+                    print("🖍️ Highlight: \(screenHighlightGesture.gestureSentence)")
+                    // The mark goes into the screenshot, so on screen it is
+                    // only a fading paint trail, like HeyClicky: let the last
+                    // bit fade out instead of holding it.
+                    screenHighlightGestureRecorder.clearTrailAfterItFades()
+                    let trailPointsInCoreGraphicsCoordinates = screenHighlightGesture.samplePointsInCoreGraphicsCoordinates
+                    pendingHighlightAccessibilityTextTask = Task.detached(priority: .userInitiated) {
+                        let accessibilitySamplePoints = ScreenHighlightTextReader.makeAccessibilitySamplePoints(
+                            trailPointsInCoreGraphicsCoordinates: trailPointsInCoreGraphicsCoordinates
+                        )
+                        return ScreenHighlightTextReader.readAccessibilityText(
+                            atSamplePointsInCoreGraphicsCoordinates: accessibilitySamplePoints
+                        )
+                    }
+                }
+            } else if screenHighlightGesture != nil {
+                // A quick tap produces no question, so drop the trail.
+                screenHighlightGestureRecorder.clearTrailNow()
+            }
+
             buddyDictationManager.stopPushToTalkFromKeyboardShortcut()
         case .none:
             break
@@ -764,23 +1037,76 @@ final class CompanionManager: ObservableObject {
         currentResponseTask?.cancel()
         speechSynthesisProvider.stopPlayback()
 
+        // Take the highlight drawn with this question, if any, so a later
+        // question can't reuse it.
+        let screenHighlightGesture = pendingScreenHighlightGesture
+        pendingScreenHighlightGesture = nil
+        let highlightAccessibilityTextTask = pendingHighlightAccessibilityTextTask
+        pendingHighlightAccessibilityTextTask = nil
+
         currentResponseTask = Task {
             // Stay in processing (spinner) state — no streaming text displayed
             voiceState = .processing
 
             do {
-                // Capture all connected screens so the AI has full context
-                let screenCaptures = try await CompanionScreenCaptureUtility.captureAllScreensAsJPEG()
+                // Use the screens captured when the shortcut was released.
+                // If there isn't one (for example the transcript came from
+                // somewhere other than the keyboard shortcut), capture now.
+                let screenContextSnapshotTask = pendingScreenContextSnapshotTask
+                pendingScreenContextSnapshotTask = nil
+                let screenContextSnapshot: ScreenContextSnapshot
+                if let screenContextSnapshotTask {
+                    screenContextSnapshot = try await screenContextSnapshotTask.value
+                } else {
+                    screenContextSnapshot = try await ScreenContextSnapshotCapture.captureSnapshot()
+                }
 
                 guard !Task.isCancelled else { return }
 
-                // Build image labels with the actual screenshot pixel dimensions
-                // so Claude's coordinate space matches the image it sees. We
-                // scale from screenshot pixels to display points ourselves.
-                let labeledImages = screenCaptures.map { capture in
-                    let dimensionInfo = " (image dimensions: \(capture.screenshotWidthInPixels)x\(capture.screenshotHeightInPixels) pixels)"
-                    return (data: capture.imageData, label: capture.label + dimensionInfo)
+                // Decide what part of the screen this question needs.
+                let decisionStartDate = Date()
+                let screenContextDecision: ScreenContextDecision
+                // A highlight decides by itself: the marked display with the
+                // mark drawn on it, plus a sharp close-up of the marked area.
+                let highlightDecision: ScreenContextDecision? = screenHighlightGesture.flatMap { screenHighlightGesture in
+                    ScreenContextDecider.highlightDecision(
+                        snapshot: screenContextSnapshot,
+                        screenHighlightGesture: screenHighlightGesture,
+                        alsoSendEveryDisplay: isAlwaysSendingAllScreens
+                    )
                 }
+                let isHighlightQuestion = highlightDecision != nil
+                if let highlightDecision {
+                    screenContextDecision = highlightDecision
+                } else if isAlwaysSendingAllScreens {
+                    screenContextDecision = ScreenContextDecider.everyFullDisplayDecision(
+                        snapshot: screenContextSnapshot,
+                        reasonForLogs: "\"Always send all my screens\" is on"
+                    )
+                } else {
+                    screenContextDecision = screenContextDecider.decide(
+                        transcript: transcript,
+                        snapshot: screenContextSnapshot
+                    )
+                }
+                let decisionMilliseconds = Int(Date().timeIntervalSince(decisionStartDate) * 1000)
+
+                var screenCaptures = ScreenContextImageBuilder.makeImagesToSend(
+                    for: screenContextDecision.targets,
+                    from: screenContextSnapshot,
+                    screenHighlightGesture: screenHighlightGesture
+                )
+                Self.logScreenContextDecision(
+                    screenContextDecision,
+                    sentScreenCaptures: screenCaptures,
+                    snapshot: screenContextSnapshot,
+                    decisionMilliseconds: decisionMilliseconds
+                )
+                Self.saveSentImagesForDebugging(
+                    screenCaptures,
+                    question: transcript,
+                    reasonForLogs: screenContextDecision.reasonForLogs
+                )
 
                 // Pass conversation history so Claude remembers prior exchanges
                 let historyForAPI = conversationHistory.map { entry in
@@ -789,28 +1115,77 @@ final class CompanionManager: ObservableObject {
 
                 let chatProvider = try makeChatProviderForCurrentSelection()
 
-                // Speak the reply while it streams in: each finished sentence
-                // goes to the voice as soon as it arrives instead of waiting
-                // for the whole reply. The spinner stays until the first
-                // sentence actually starts playing.
-                let speechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: { [weak self] in
-                    guard let self, self.voiceState == .processing else { return }
-                    self.voiceState = .responding
-                })
-                let streamedReplySpeechFeeder = StreamedReplySpeechFeeder(speechStream: speechStream)
+                // For a highlight, add what was marked and the text read
+                // there to the question, and let the model search the web.
+                var questionForModel = transcript
+                var highlightNoteForSystemPrompt = ""
+                if isHighlightQuestion, let screenHighlightGesture {
+                    let highlightedTextLines = await collectHighlightedText(
+                        accessibilityTextTask: highlightAccessibilityTextTask,
+                        screenContextDecision: screenContextDecision,
+                        snapshot: screenContextSnapshot
+                    )
+                    guard !Task.isCancelled else { return }
+                    questionForModel = transcript + Self.highlightDetailsForUserPrompt(
+                        screenHighlightGesture: screenHighlightGesture,
+                        highlightedTextLines: highlightedTextLines
+                    )
+                    highlightNoteForSystemPrompt = Self.highlightNoteForSystemPrompt
+                }
 
-                let (fullResponseText, _) = try await chatProvider.analyzeImageStreaming(
-                    images: labeledImages,
-                    systemPrompt: Self.companionVoiceResponseSystemPrompt,
-                    conversationHistory: historyForAPI,
-                    userPrompt: transcript,
-                    onTextChunk: { accumulatedReplyText in
-                        // No streaming text display, but the voice follows the stream
-                        streamedReplySpeechFeeder.handleAccumulatedReplyText(accumulatedReplyText)
-                    }
+                var spokenReplyAttempt = try await streamSpokenReply(
+                    screenCaptures: screenCaptures,
+                    systemPrompt: Self.companionVoiceResponseSystemPrompt
+                        + highlightNoteForSystemPrompt
+                        + Self.screenContextNoteForSystemPrompt(
+                            sentScreenCaptures: screenCaptures,
+                            sendsLessThanEveryFullDisplay: screenContextDecision.sendsLessThanEveryFullDisplay
+                        ),
+                    historyForAPI: historyForAPI,
+                    questionForModel: questionForModel,
+                    allowWebSearch: isHighlightQuestion,
+                    chatProvider: chatProvider
                 )
 
                 guard !Task.isCancelled else { return }
+
+                // The model said it can't answer without seeing more of the
+                // screen. Send every display in full, from the screenshots
+                // already captured, and ask again. Happens at most once.
+                if Self.replyAsksForTheFullScreen(spokenReplyAttempt.fullResponseText)
+                    && screenContextDecision.sendsLessThanEveryFullDisplay {
+                    print("🖼️ Screen decision: the reply asked for the full screen, resending with every display")
+                    speechSynthesisProvider.stopPlayback()
+
+                    let everyFullDisplayDecision = ScreenContextDecider.everyFullDisplayDecision(
+                        snapshot: screenContextSnapshot,
+                        reasonForLogs: "retry after [NEED_SCREEN]"
+                    )
+                    screenCaptures = ScreenContextImageBuilder.makeImagesToSend(
+                        for: everyFullDisplayDecision.targets,
+                        from: screenContextSnapshot,
+                        screenHighlightGesture: screenHighlightGesture
+                    )
+                    Self.saveSentImagesForDebugging(
+                        screenCaptures,
+                        question: transcript,
+                        reasonForLogs: everyFullDisplayDecision.reasonForLogs
+                    )
+                    spokenReplyAttempt = try await streamSpokenReply(
+                        screenCaptures: screenCaptures,
+                        systemPrompt: Self.companionVoiceResponseSystemPrompt + highlightNoteForSystemPrompt,
+                        historyForAPI: historyForAPI,
+                        questionForModel: questionForModel,
+                        allowWebSearch: isHighlightQuestion,
+                        chatProvider: chatProvider
+                    )
+
+                    guard !Task.isCancelled else { return }
+                }
+
+                let fullResponseText = Self.removingFullScreenRequests(from: spokenReplyAttempt.fullResponseText)
+                let speechStream = spokenReplyAttempt.speechStream
+                let streamedReplySpeechFeeder = spokenReplyAttempt.streamedReplySpeechFeeder
 
                 // Parse the [POINT:...] tag from Claude's response
                 let parseResult = Self.parsePointingCoordinates(from: fullResponseText)
@@ -830,13 +1205,14 @@ final class CompanionManager: ObservableObject {
                 }
 
                 // Pick the screen capture matching Claude's screen number,
-                // falling back to the cursor screen if not specified.
+                // falling back to the cursor screen, then to the only image
+                // sent (which may be a window on another display).
                 let targetScreenCapture: CompanionScreenCapture? = {
                     if let screenNumber = parseResult.screenNumber,
                        screenNumber >= 1 && screenNumber <= screenCaptures.count {
                         return screenCaptures[screenNumber - 1]
                     }
-                    return screenCaptures.first(where: { $0.isCursorScreen })
+                    return screenCaptures.first(where: { $0.isCursorScreen }) ?? screenCaptures.first
                 }()
 
                 if let pointCoordinate = parseResult.coordinate,
@@ -854,9 +1230,15 @@ final class CompanionManager: ObservableObject {
                     let clampedX = max(0, min(pointCoordinate.x, screenshotWidth))
                     let clampedY = max(0, min(pointCoordinate.y, screenshotHeight))
 
-                    // Scale from screenshot pixels to display points
-                    let displayLocalX = clampedX * (displayWidth / screenshotWidth)
-                    let displayLocalY = clampedY * (displayHeight / screenshotHeight)
+                    // The part of the display the image shows: the whole
+                    // display, or a cropped window's frame on it.
+                    let capturedRegion = targetScreenCapture.capturedRegionInDisplayPointsTopLeftOrigin
+                        ?? CGRect(x: 0, y: 0, width: displayWidth, height: displayHeight)
+
+                    // Scale from screenshot pixels to display points, offset
+                    // by where the captured region sits on the display
+                    let displayLocalX = capturedRegion.minX + clampedX * (capturedRegion.width / screenshotWidth)
+                    let displayLocalY = capturedRegion.minY + clampedY * (capturedRegion.height / screenshotHeight)
 
                     // Convert from top-left origin (screenshot) to bottom-left origin (AppKit)
                     let appKitY = displayHeight - displayLocalY
@@ -926,6 +1308,287 @@ final class CompanionManager: ObservableObject {
                 scheduleTransientHideIfNeeded()
             }
         }
+    }
+
+    /// One streamed reply: the full text, plus the speech stream that has
+    /// been speaking it sentence by sentence.
+    private struct SpokenReplyAttempt {
+        let fullResponseText: String
+        let speechStream: any BuddySpeechStream
+        let streamedReplySpeechFeeder: StreamedReplySpeechFeeder
+    }
+
+    /// Sends the question with the chosen screenshots and speaks the reply
+    /// while it streams in: each finished sentence goes to the voice as soon
+    /// as it arrives instead of waiting for the whole reply. The spinner
+    /// stays until the first sentence actually starts playing.
+    private func streamSpokenReply(
+        screenCaptures: [CompanionScreenCapture],
+        systemPrompt: String,
+        historyForAPI: [(userPlaceholder: String, assistantResponse: String)],
+        questionForModel: String,
+        allowWebSearch: Bool,
+        chatProvider: any BuddyChatProvider
+    ) async throws -> SpokenReplyAttempt {
+        // Build image labels with the actual screenshot pixel dimensions
+        // so Claude's coordinate space matches the image it sees. We
+        // scale from screenshot pixels to display points ourselves.
+        let labeledImages = screenCaptures.map { capture in
+            let dimensionInfo = " (image dimensions: \(capture.screenshotWidthInPixels)x\(capture.screenshotHeightInPixels) pixels)"
+            return (data: capture.imageData, label: capture.label + dimensionInfo)
+        }
+
+        let speechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: { [weak self] in
+            guard let self, self.voiceState == .processing else { return }
+            self.voiceState = .responding
+        })
+        // The feeder holds back everything from the first "[", so a
+        // [NEED_SCREEN] reply is never spoken.
+        let streamedReplySpeechFeeder = StreamedReplySpeechFeeder(speechStream: speechStream)
+
+        let replyTextArrivalTracker = ReplyTextArrivalTracker()
+        let handleAccumulatedReplyText: @MainActor @Sendable (String) -> Void = { accumulatedReplyText in
+            replyTextArrivalTracker.hasReceivedAnyText = true
+            // No streaming text display, but the voice follows the stream
+            streamedReplySpeechFeeder.handleAccumulatedReplyText(accumulatedReplyText)
+        }
+
+        let fullResponseText: String
+        do {
+            let streamedReply = try await chatProvider.analyzeImageStreaming(
+                images: labeledImages,
+                systemPrompt: systemPrompt,
+                conversationHistory: historyForAPI,
+                userPrompt: questionForModel,
+                allowWebSearch: allowWebSearch,
+                onTextChunk: handleAccumulatedReplyText
+            )
+            fullResponseText = streamedReply.text
+        } catch {
+            // Web search depends on the model, the plan or the account
+            // (for example a ChatGPT workspace may not allow it). If the
+            // request with web search failed before saying anything, ask
+            // once more without it instead of failing the question.
+            let canRetryWithoutWebSearch = allowWebSearch
+                && !replyTextArrivalTracker.hasReceivedAnyText
+                && !Task.isCancelled
+                && !(error is CancellationError)
+                && !(error is BuddyChatProviderSetupError)
+            guard canRetryWithoutWebSearch else { throw error }
+
+            print("🔎 Request with web search failed (\(error.localizedDescription)); asking again without web search")
+            let streamedReplyWithoutWebSearch = try await chatProvider.analyzeImageStreaming(
+                images: labeledImages,
+                systemPrompt: systemPrompt,
+                conversationHistory: historyForAPI,
+                userPrompt: questionForModel,
+                allowWebSearch: false,
+                onTextChunk: handleAccumulatedReplyText
+            )
+            fullResponseText = streamedReplyWithoutWebSearch.text
+        }
+
+        return SpokenReplyAttempt(
+            fullResponseText: fullResponseText,
+            speechStream: speechStream,
+            streamedReplySpeechFeeder: streamedReplySpeechFeeder
+        )
+    }
+
+    /// Remembers whether any reply text arrived, so a failed web search
+    /// request is retried only when nothing has been spoken yet.
+    private final class ReplyTextArrivalTracker {
+        var hasReceivedAnyText = false
+    }
+
+    // MARK: - Highlight To Search
+
+    /// Text read from the highlighted spot: accessibility text first (exact
+    /// and instant), and on-device text recognition on the sharp close-up
+    /// when the app there exposes too little (images, video, canvases, some
+    /// web content). Recognition runs off the main thread.
+    private func collectHighlightedText(
+        accessibilityTextTask: Task<[String], Never>?,
+        screenContextDecision: ScreenContextDecision,
+        snapshot: ScreenContextSnapshot
+    ) async -> [String] {
+        let accessibilityTextLines = await accessibilityTextTask?.value ?? []
+        let accessibilityCharacterCount = accessibilityTextLines.reduce(0) { countSoFar, textLine in countSoFar + textLine.count }
+        if accessibilityCharacterCount >= ScreenHighlightTextReader.minimumAccessibilityCharacterCountToSkipTextRecognition {
+            print("🖍️ Highlight text: \(accessibilityTextLines.count) accessibility item(s), \(accessibilityCharacterCount) characters")
+            return accessibilityTextLines
+        }
+
+        // Find the close-up the decision picked and recognize text in it.
+        var closeUpImageForTextRecognition: CGImage?
+        for target in screenContextDecision.targets {
+            if case .highlightedArea(let displayIndex, let areaInDisplayPointsTopLeftOrigin) = target,
+               snapshot.capturedDisplays.indices.contains(displayIndex) {
+                closeUpImageForTextRecognition = ScreenContextImageBuilder.makeCloseUpImageForTextRecognition(
+                    of: areaInDisplayPointsTopLeftOrigin,
+                    from: snapshot.capturedDisplays[displayIndex]
+                )
+                break
+            }
+        }
+        guard let closeUpImageForTextRecognition else { return accessibilityTextLines }
+
+        let recognizedTextLines = await Task.detached(priority: .userInitiated) {
+            ScreenHighlightTextReader.recognizeText(in: closeUpImageForTextRecognition)
+        }.value
+        print("🖍️ Highlight text: \(accessibilityTextLines.count) accessibility item(s), \(recognizedTextLines.count) line(s) recognized in the close-up")
+        return accessibilityTextLines + recognizedTextLines
+    }
+
+    /// Added to the user's question: what they drew and the text read
+    /// there, so the model knows exactly what "this" means.
+    static func highlightDetailsForUserPrompt(
+        screenHighlightGesture: ScreenHighlightGesture,
+        highlightedTextLines: [String]
+    ) -> String {
+        var highlightDetails = "\n\n[highlight] " + screenHighlightGesture.gestureSentence
+        if highlightedTextLines.isEmpty {
+            highlightDetails += "\nclicky couldn't read any text at the highlighted spot, so go by the images."
+        } else {
+            highlightDetails += "\ntext clicky read at the highlighted spot (may include text right next to it):"
+            var collectedCharacterCount = 0
+            for highlightedTextLine in highlightedTextLines {
+                guard collectedCharacterCount + highlightedTextLine.count <= ScreenHighlightTextReader.maximumCollectedCharacterCount else { break }
+                collectedCharacterCount += highlightedTextLine.count
+                highlightDetails += "\n- " + highlightedTextLine
+            }
+        }
+        return highlightDetails
+    }
+
+    /// Explains a highlight question to the model.
+    private static let highlightNoteForSystemPrompt = """
+
+
+    the user highlighted something:
+    while holding the shortcut, the user moved the mouse to mark what they're asking about. the screen image has that mark drawn on it as a blue line (the line is clicky's, not part of the app). the close-up image shows the marked area at full resolution without the line. the user's message ends with a [highlight] note describing the mark and the text clicky read there. "this", "that", "it" or "these" mean the marked thing. answer about the marked thing first.
+    you can search the web. search when the answer needs current or specific facts, like news, prices, reviews, release dates, or identifying a person, product, place or error message. after searching, still answer in one or two spoken sentences. never read out links, urls or source names unless asked.
+    you can point at the marked thing or something near it, using the screen image's coordinates.
+    """
+
+    // MARK: - Screen Context
+
+    /// The tag the model replies with when what it was sent isn't enough.
+    private static let fullScreenRequestTag = "[NEED_SCREEN]"
+
+    static func replyAsksForTheFullScreen(_ responseText: String) -> Bool {
+        return responseText.contains(fullScreenRequestTag)
+    }
+
+    /// Removes a [NEED_SCREEN] tag so it is never spoken (for example if the
+    /// model asks again after already getting every screen).
+    static func removingFullScreenRequests(from responseText: String) -> String {
+        return responseText.replacingOccurrences(of: fullScreenRequestTag, with: "")
+    }
+
+    /// Tells the model what it was sent this time and how to ask for more.
+    /// Empty when every display was sent in full, as before.
+    static func screenContextNoteForSystemPrompt(
+        sentScreenCaptures: [CompanionScreenCapture],
+        sendsLessThanEveryFullDisplay: Bool
+    ) -> String {
+        guard sendsLessThanEveryFullDisplay else { return "" }
+
+        if sentScreenCaptures.isEmpty {
+            return """
+
+
+            screen for this question:
+            clicky decided this question doesn't need the user's screen, so no screenshot was sent. answer from what you know and don't pretend to see the screen. if you truly can't answer without seeing the user's screen, reply with exactly \(fullScreenRequestTag) and nothing else, and clicky will send it. otherwise end with [POINT:none].
+            """
+        }
+
+        return """
+
+
+        screen for this question:
+        to keep the user's other windows private, clicky sent only the part of their screen it thinks this question is about. the image labels say what each image shows. a cropped window works like a full screenshot for pointing: use its own pixel dimensions as the coordinate space and its screen number. if what you need isn't in these images, reply with exactly \(fullScreenRequestTag) and nothing else, and clicky will send the full screens.
+        """
+    }
+
+    /// One console line per question, for tuning the decider: what was
+    /// decided and why, what was sent and how big it was.
+    private static func logScreenContextDecision(
+        _ screenContextDecision: ScreenContextDecision,
+        sentScreenCaptures: [CompanionScreenCapture],
+        snapshot: ScreenContextSnapshot,
+        decisionMilliseconds: Int
+    ) {
+        let sentImageDescriptions = screenContextDecision.targets.map { target -> String in
+            switch target {
+            case .wholeDisplay(let displayIndex):
+                return "display \(displayIndex + 1)"
+            case .singleWindow(let visibleWindow):
+                return "\(visibleWindow.owningApplicationName) window on display \(visibleWindow.displayIndex + 1)"
+            case .highlightedArea(let displayIndex, _):
+                return "highlight close-up on display \(displayIndex + 1)"
+            }
+        }
+        let sentImageBytes = sentScreenCaptures.reduce(0) { totalBytes, capture in totalBytes + capture.imageData.count }
+        let captureMilliseconds = Int(snapshot.captureDurationInSeconds * 1000)
+        let sentDescription = sentImageDescriptions.isEmpty ? "no screenshot" : sentImageDescriptions.joined(separator: " + ")
+        print("🖼️ Screen decision (\(decisionMilliseconds) ms, capture \(captureMilliseconds) ms, \(snapshot.capturedDisplays.count) display(s), \(snapshot.visibleWindows.count) window(s)): \(screenContextDecision.reasonForLogs) → \(sentDescription), \(sentImageBytes / 1024) KB")
+    }
+
+    /// Debug builds only (running from Xcode): saves the exact JPEGs sent
+    /// with each question, plus a note of the question and labels, so you
+    /// can see what the model saw without a network proxy. Each question
+    /// gets its own folder; the console prints a command that opens it.
+    /// Release builds never write the user's screen to disk.
+    static func saveSentImagesForDebugging(
+        _ sentScreenCaptures: [CompanionScreenCapture],
+        question: String,
+        reasonForLogs: String
+    ) {
+        #if DEBUG
+        let fileManager = FileManager.default
+        guard let cachesFolderURL = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+        let sentImagesRootFolderURL = cachesFolderURL.appendingPathComponent("Clicky sent images", isDirectory: true)
+
+        let folderNameDateFormatter = DateFormatter()
+        folderNameDateFormatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        let thisQuestionFolderURL = sentImagesRootFolderURL.appendingPathComponent(
+            folderNameDateFormatter.string(from: Date()),
+            isDirectory: true
+        )
+
+        do {
+            try fileManager.createDirectory(at: thisQuestionFolderURL, withIntermediateDirectories: true)
+
+            var noteLines = [
+                "question: \(question)",
+                "decision: \(reasonForLogs)",
+                "images sent: \(sentScreenCaptures.count)"
+            ]
+            for (captureIndex, sentScreenCapture) in sentScreenCaptures.enumerated() {
+                let imageFileName = "\(captureIndex + 1).jpg"
+                try sentScreenCapture.imageData.write(to: thisQuestionFolderURL.appendingPathComponent(imageFileName))
+                noteLines.append("\(imageFileName): \(sentScreenCapture.label) (\(sentScreenCapture.screenshotWidthInPixels)x\(sentScreenCapture.screenshotHeightInPixels), \(sentScreenCapture.imageData.count / 1024) KB)")
+            }
+            try noteLines.joined(separator: "\n").write(
+                to: thisQuestionFolderURL.appendingPathComponent("what was sent.txt"),
+                atomically: true,
+                encoding: .utf8
+            )
+            print("🖼️ Sent images saved. To see them, run in Terminal: open \"\(thisQuestionFolderURL.path)\"")
+
+            // Keep only the 20 most recent questions so screenshots don't pile up.
+            let savedQuestionFolderURLs = try fileManager.contentsOfDirectory(
+                at: sentImagesRootFolderURL,
+                includingPropertiesForKeys: nil
+            ).sorted { $0.lastPathComponent < $1.lastPathComponent }
+            for oldQuestionFolderURL in savedQuestionFolderURLs.dropLast(20) {
+                try? fileManager.removeItem(at: oldQuestionFolderURL)
+            }
+        } catch {
+            print("⚠️ Couldn't save the sent images for debugging: \(error.localizedDescription)")
+        }
+        #endif
     }
 
     /// If the cursor is in transient mode (user toggled "Show Clicky" off),
