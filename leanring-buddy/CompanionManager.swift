@@ -328,6 +328,43 @@ final class CompanionManager: ObservableObject {
         UserDefaults.standard.set(model, forKey: selectedChatProviderKind.selectedModelUserDefaultsKey)
     }
 
+    /// True while macOS has hidden the mouse pointer because the user is
+    /// typing. The blue cursor hides too, so it doesn't sit over the text
+    /// on its own. macOS has no public way to ask whether the pointer is
+    /// hidden (CGCursorIsVisible is deprecated and no longer works), so
+    /// Clicky follows the same rule macOS uses: a typed key hides the
+    /// pointer, and the next mouse movement shows it again.
+    @Published private(set) var isSystemPointerHiddenWhileTyping = false
+
+    /// Global key and mouse monitors behind isSystemPointerHiddenWhileTyping.
+    /// Reading other apps' key presses needs the Accessibility permission,
+    /// which Clicky already requires. Only the fact that a key was pressed
+    /// is used; which key it was is never read or stored.
+    private var systemPointerHidingMonitors: [Any] = []
+
+    private func startFollowingSystemPointerHiding() {
+        guard systemPointerHidingMonitors.isEmpty else { return }
+
+        if let keyDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] keyDownEvent in
+            // Shortcuts like Command+Tab or Control+arrow don't hide the
+            // pointer in macOS, so they don't hide the blue cursor either.
+            let shortcutModifiers: NSEvent.ModifierFlags = [.command, .control]
+            guard keyDownEvent.modifierFlags.intersection(shortcutModifiers).isEmpty else { return }
+            guard let self, !self.isSystemPointerHiddenWhileTyping else { return }
+            self.isSystemPointerHiddenWhileTyping = true
+        }) {
+            systemPointerHidingMonitors.append(keyDownMonitor)
+        }
+
+        let mouseMovementEvents: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        if let mouseMovedMonitor = NSEvent.addGlobalMonitorForEvents(matching: mouseMovementEvents, handler: { [weak self] _ in
+            guard let self, self.isSystemPointerHiddenWhileTyping else { return }
+            self.isSystemPointerHiddenWhileTyping = false
+        }) {
+            systemPointerHidingMonitors.append(mouseMovedMonitor)
+        }
+    }
+
     /// User preference for whether the Clicky cursor should be shown.
     /// When toggled off, the overlay is hidden and push-to-talk is disabled.
     /// Persisted to UserDefaults so the choice survives app restarts.
@@ -385,6 +422,7 @@ final class CompanionManager: ObservableObject {
         bindAudioPowerLevel()
         bindShortcutTransitions()
         bindChatGPTSignInStateObservation()
+        startFollowingSystemPointerHiding()
         // Eagerly touch the Worker client so its TLS warmup handshake
         // completes well before the onboarding demo fires at ~40s into the
         // video. Only needed when the Worker is the selected provider.
@@ -719,6 +757,10 @@ final class CompanionManager: ObservableObject {
             pendingHighlightAccessibilityTextTask = nil
             speechSynthesisProvider.stopPlayback()
             clearDetectedElementLocation()
+
+            // Talking to Clicky means the blue cursor (and its waveform)
+            // must show, even if the user was typing just before.
+            isSystemPointerHiddenWhileTyping = false
 
             // Follow the mouse while the shortcut is held, so moving it
             // around something marks it (no click needed). Also clears the

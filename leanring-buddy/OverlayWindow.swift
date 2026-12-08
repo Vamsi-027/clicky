@@ -407,6 +407,12 @@ struct BlueCursorView: View {
             if companionManager.detectedElementScreenLocation != nil {
                 return false
             }
+            // macOS hid the mouse pointer because the user is typing, so the
+            // buddy that follows it hides too. Pointing at a target (below)
+            // still shows, because that's an answer the user is waiting on.
+            if companionManager.isSystemPointerHiddenWhileTyping {
+                return false
+            }
             return isCursorOnThisScreen
         case .navigatingToTarget, .pointingAtTarget:
             return true
