@@ -30,6 +30,7 @@ struct ScreenContextCapturedDisplay {
 /// A normal app window that was visible when the user let go of the shortcut.
 struct ScreenContextVisibleWindow {
     let windowNumber: CGWindowID
+    let owningProcessIdentifier: pid_t
     let owningApplicationName: String
     let windowTitle: String
     /// 0 is the frontmost window on screen, 1 the one behind it, and so on.
@@ -40,6 +41,12 @@ struct ScreenContextVisibleWindow {
     /// The window's frame on that display, in points, with a top-left origin,
     /// clipped to the display's edges.
     let frameInDisplayPointsTopLeftOrigin: CGRect
+    /// The whole window frame in Core Graphics global coordinates (top-left
+    /// origin of the main display), not clipped to a display.
+    let fullFrameInCoreGraphicsCoordinates: CGRect
+    /// True if ScreenCaptureExclusion left this window out of the capture
+    /// (never send list, private window). A crop of it would show only a box.
+    let isLeftOutOfCapture: Bool
     /// True for the top window of the app the user is working in, which is
     /// the window keyboard input goes to.
     let isFrontmostApplicationTopWindow: Bool
@@ -59,15 +66,24 @@ final class ScreenContextSnapshot {
     let capturedDisplays: [ScreenContextCapturedDisplay]
     /// Front to back.
     let visibleWindows: [ScreenContextVisibleWindow]
+    /// Windows whose pixels were never captured (see ScreenCaptureExclusion).
+    let windowsLeftOutOfCapture: [WindowLeftOutOfCapture]
+    /// Boxes over the visible parts of those windows, put into every sent
+    /// image whether or not "Hide secrets before sending" is on.
+    let leftOutWindowAreas: [SensitiveScreenArea]
     let captureDurationInSeconds: TimeInterval
 
     init(
         capturedDisplays: [ScreenContextCapturedDisplay],
         visibleWindows: [ScreenContextVisibleWindow],
+        windowsLeftOutOfCapture: [WindowLeftOutOfCapture],
+        leftOutWindowAreas: [SensitiveScreenArea],
         captureDurationInSeconds: TimeInterval
     ) {
         self.capturedDisplays = capturedDisplays
         self.visibleWindows = visibleWindows
+        self.windowsLeftOutOfCapture = windowsLeftOutOfCapture
+        self.leftOutWindowAreas = leftOutWindowAreas
         self.captureDurationInSeconds = captureDurationInSeconds
     }
 
@@ -81,7 +97,10 @@ enum ScreenContextSnapshotCapture {
     /// ScreenContextImageBuilder) so a cropped window stays sharp.
     static let maximumCapturedLongEdgeInPixels = 2048
 
-    static func captureSnapshot() async throws -> ScreenContextSnapshot {
+    /// `neverSendEntries` is the user's "Never send these apps or sites"
+    /// list; matching windows (and private browsing windows) are left out
+    /// of the capture itself.
+    static func captureSnapshot(neverSendEntries: [String]) async throws -> ScreenContextSnapshot {
         let captureStartDate = Date()
         let shareableContent = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
 
@@ -96,6 +115,39 @@ enum ScreenContextSnapshotCapture {
         let ownBundleIdentifier = Bundle.main.bundleIdentifier
         let ownAppWindows = shareableContent.windows.filter { window in
             window.owningApplication?.bundleIdentifier == ownBundleIdentifier
+        }
+
+        // Auto-hide layer 1: windows that must never be captured.
+        let exclusionStartDate = Date()
+        let exclusionWindowCandidates: [CaptureExclusionWindowCandidate] = shareableContent.windows.compactMap { window in
+            guard window.isOnScreen, window.windowLayer == 0,
+                  let owningApplication = window.owningApplication,
+                  owningApplication.bundleIdentifier != ownBundleIdentifier,
+                  window.frame.width > 0, window.frame.height > 0 else { return nil }
+            return CaptureExclusionWindowCandidate(
+                windowNumber: window.windowID,
+                owningProcessIdentifier: owningApplication.processID,
+                owningApplicationName: owningApplication.applicationName,
+                owningApplicationBundleIdentifier: owningApplication.bundleIdentifier,
+                windowTitle: window.title ?? "",
+                frameInCoreGraphicsCoordinates: window.frame
+            )
+        }
+        // Accessibility calls go to other apps, so off the main thread.
+        let windowsLeftOutOfCapture = await Task.detached(priority: .userInitiated) {
+            ScreenCaptureExclusion.findWindowsToLeaveOut(
+                among: exclusionWindowCandidates,
+                neverSendEntries: neverSendEntries
+            )
+        }.value
+        let leftOutWindowNumbers = Set(windowsLeftOutOfCapture.map(\.windowNumber))
+        let leftOutWindows = shareableContent.windows.filter { window in
+            leftOutWindowNumbers.contains(window.windowID)
+        }
+        if !windowsLeftOutOfCapture.isEmpty {
+            let exclusionMilliseconds = Int(Date().timeIntervalSince(exclusionStartDate) * 1000)
+            let leftOutReasons = windowsLeftOutOfCapture.map(\.reasonForLogs).joined(separator: ", ")
+            print("🔒 Auto-hide: left \(windowsLeftOutOfCapture.count) window(s) out of the capture (\(leftOutReasons)) in \(exclusionMilliseconds) ms")
         }
 
         // SCDisplay.frame is in Core Graphics coordinates (top-left origin),
@@ -136,7 +188,7 @@ enum ScreenContextSnapshotCapture {
                 streamConfiguration.width = Int(CGFloat(maximumCapturedLongEdgeInPixels) * aspectRatio)
             }
 
-            let contentFilter = SCContentFilter(display: display, excludingWindows: ownAppWindows)
+            let contentFilter = SCContentFilter(display: display, excludingWindows: ownAppWindows + leftOutWindows)
             let screenshotImage = try await SCScreenshotManager.captureImage(
                 contentFilter: contentFilter,
                 configuration: streamConfiguration
@@ -152,12 +204,21 @@ enum ScreenContextSnapshotCapture {
 
         let visibleWindows = listVisibleWindows(
             on: capturedDisplays,
-            mouseLocationInAppKitCoordinates: mouseLocationInAppKitCoordinates
+            mouseLocationInAppKitCoordinates: mouseLocationInAppKitCoordinates,
+            leftOutWindowNumbers: leftOutWindowNumbers
+        )
+
+        let leftOutWindowAreas = leftOutWindowNumbers.isEmpty ? [] : SensitiveWindowFinder.findSensitiveWindowAreas(
+            on: capturedDisplays,
+            leftOutWindowNumbers: leftOutWindowNumbers,
+            isLookingForPasswordManagersAndBanners: false
         )
 
         return ScreenContextSnapshot(
             capturedDisplays: capturedDisplays,
             visibleWindows: visibleWindows,
+            windowsLeftOutOfCapture: windowsLeftOutOfCapture,
+            leftOutWindowAreas: leftOutWindowAreas,
             captureDurationInSeconds: Date().timeIntervalSince(captureStartDate)
         )
     }
@@ -168,7 +229,8 @@ enum ScreenContextSnapshotCapture {
     /// the user is working in and which windows are covered.
     private static func listVisibleWindows(
         on capturedDisplays: [ScreenContextCapturedDisplay],
-        mouseLocationInAppKitCoordinates: CGPoint
+        mouseLocationInAppKitCoordinates: CGPoint,
+        leftOutWindowNumbers: Set<CGWindowID>
     ) -> [ScreenContextVisibleWindow] {
         guard let windowInfoList = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
@@ -268,11 +330,14 @@ enum ScreenContextSnapshotCapture {
 
             visibleWindows.append(ScreenContextVisibleWindow(
                 windowNumber: candidate.windowNumber,
+                owningProcessIdentifier: candidate.owningProcessIdentifier,
                 owningApplicationName: candidate.owningApplicationName,
                 windowTitle: candidate.windowTitle,
                 frontToBackOrderIndex: frontToBackOrderIndex,
                 displayIndex: displayIndex,
                 frameInDisplayPointsTopLeftOrigin: frameInDisplayPointsTopLeftOrigin,
+                fullFrameInCoreGraphicsCoordinates: candidate.frameInCoreGraphicsCoordinates,
+                isLeftOutOfCapture: leftOutWindowNumbers.contains(candidate.windowNumber),
                 isFrontmostApplicationTopWindow: candidate.windowNumber == frontmostApplicationTopWindowNumber,
                 isUnderMouseCursor: candidate.windowNumber == topWindowUnderMouseNumber,
                 fractionCoveredByWindowsInFront: fractionCoveredByWindowsInFront

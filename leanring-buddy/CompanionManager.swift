@@ -303,6 +303,30 @@ final class CompanionManager: ObservableObject {
         UserDefaults.standard.set(isEnabled, forKey: Self.hideSensitiveInfoBeforeSendingUserDefaultsKey)
     }
 
+    /// "Never send these apps or sites": windows of these apps, and browser
+    /// tabs on these sites, are left out of every capture (see
+    /// ScreenCaptureExclusion.swift). Starts with password managers, web
+    /// vaults and banks; applies whether or not auto-hide is on.
+    @Published private(set) var neverSendListEntries: [String] =
+        UserDefaults.standard.stringArray(forKey: NeverSendList.userDefaultsKey) ?? NeverSendList.defaultEntries
+
+    func addNeverSendListEntry(_ typedEntry: String) {
+        guard let normalizedEntry = NeverSendList.normalizedEntry(typedEntry),
+              !neverSendListEntries.contains(where: { $0.lowercased() == normalizedEntry.lowercased() }) else { return }
+        neverSendListEntries.insert(normalizedEntry, at: 0)
+        UserDefaults.standard.set(neverSendListEntries, forKey: NeverSendList.userDefaultsKey)
+    }
+
+    func removeNeverSendListEntry(_ entryToRemove: String) {
+        neverSendListEntries.removeAll { $0 == entryToRemove }
+        UserDefaults.standard.set(neverSendListEntries, forKey: NeverSendList.userDefaultsKey)
+    }
+
+    func resetNeverSendListToDefaults() {
+        neverSendListEntries = NeverSendList.defaultEntries
+        UserDefaults.standard.removeObject(forKey: NeverSendList.userDefaultsKey)
+    }
+
     /// Follows the mouse while the shortcut is held, so the user can circle
     /// or underline what they're asking about (highlight to search). The
     /// overlay draws its trail. See ScreenHighlightGesture.swift.
@@ -1009,8 +1033,9 @@ final class CompanionManager: ObservableObject {
             // transcript, so nothing would use the capture).
             let screenHighlightGesture = screenHighlightGestureRecorder.stopRecording()
             if buddyDictationManager.isDictationInProgress {
+                let neverSendEntries = neverSendListEntries
                 let screenContextSnapshotTask = Task {
-                    try await ScreenContextSnapshotCapture.captureSnapshot()
+                    try await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendEntries)
                 }
                 pendingScreenContextSnapshotTask = screenContextSnapshotTask
 
@@ -1032,13 +1057,23 @@ final class CompanionManager: ObservableObject {
                     // bit fade out instead of holding it.
                     screenHighlightGestureRecorder.clearTrailAfterItFades()
                     let trailPointsInCoreGraphicsCoordinates = screenHighlightGesture.samplePointsInCoreGraphicsCoordinates
-                    pendingHighlightAccessibilityTextTask = Task.detached(priority: .userInitiated) {
-                        let accessibilitySamplePoints = ScreenHighlightTextReader.makeAccessibilitySamplePoints(
-                            trailPointsInCoreGraphicsCoordinates: trailPointsInCoreGraphicsCoordinates
-                        )
-                        return ScreenHighlightTextReader.readAccessibilityText(
-                            atSamplePointsInCoreGraphicsCoordinates: accessibilitySamplePoints
-                        )
+                    pendingHighlightAccessibilityTextTask = Task {
+                        // Never read text out of a window that was left out
+                        // of the capture (never send list, private window),
+                        // so wait for the capture to know which those are.
+                        let leftOutWindowFrames = (try? await screenContextSnapshotTask.value)?
+                            .windowsLeftOutOfCapture
+                            .map(\.frameInCoreGraphicsCoordinates) ?? []
+                        return await Task.detached(priority: .userInitiated) {
+                            let accessibilitySamplePoints = ScreenHighlightTextReader.makeAccessibilitySamplePoints(
+                                trailPointsInCoreGraphicsCoordinates: trailPointsInCoreGraphicsCoordinates
+                            ).filter { samplePoint in
+                                !leftOutWindowFrames.contains { leftOutWindowFrame in leftOutWindowFrame.contains(samplePoint) }
+                            }
+                            return ScreenHighlightTextReader.readAccessibilityText(
+                                atSamplePointsInCoreGraphicsCoordinates: accessibilitySamplePoints
+                            )
+                        }.value
                     }
                 }
             } else if screenHighlightGesture != nil {
@@ -1121,7 +1156,7 @@ final class CompanionManager: ObservableObject {
                 if let screenContextSnapshotTask {
                     screenContextSnapshot = try await screenContextSnapshotTask.value
                 } else {
-                    screenContextSnapshot = try await ScreenContextSnapshotCapture.captureSnapshot()
+                    screenContextSnapshot = try await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendListEntries)
                 }
 
                 guard !Task.isCancelled else { return }
@@ -1158,13 +1193,15 @@ final class CompanionManager: ObservableObject {
                 // since the search started at key release).
                 let sensitiveScreenAreasTask = pendingSensitiveScreenAreasTask
                 pendingSensitiveScreenAreasTask = nil
-                var sensitiveScreenAreas: [SensitiveScreenArea] = []
+                // Windows left out of the capture are boxed whether or not
+                // auto-hide is on (the never send list is the user's choice).
+                var sensitiveScreenAreas: [SensitiveScreenArea] = screenContextSnapshot.leftOutWindowAreas
                 if isHidingSensitiveInfoBeforeSending && !screenContextDecision.targets.isEmpty {
                     let sensitiveAreaWaitStartDate = Date()
                     if let sensitiveScreenAreasTask {
-                        sensitiveScreenAreas = await sensitiveScreenAreasTask.value
+                        sensitiveScreenAreas += await sensitiveScreenAreasTask.value
                     } else {
-                        sensitiveScreenAreas = await Self.findSensitiveScreenAreas(in: screenContextSnapshot)
+                        sensitiveScreenAreas += await Self.findSensitiveScreenAreas(in: screenContextSnapshot)
                     }
                     let sensitiveAreaWaitMilliseconds = Int(Date().timeIntervalSince(sensitiveAreaWaitStartDate) * 1000)
                     print("🔒 Auto-hide: waited \(sensitiveAreaWaitMilliseconds) ms for the secrets check")
@@ -1204,11 +1241,18 @@ final class CompanionManager: ObservableObject {
                 var questionForModel = transcript
                 var highlightNoteForSystemPrompt = ""
                 if isHighlightQuestion, let screenHighlightGesture {
-                    let highlightedTextLines = await collectHighlightedText(
+                    var highlightedTextLines = await collectHighlightedText(
                         accessibilityTextTask: highlightAccessibilityTextTask,
                         screenContextDecision: screenContextDecision,
                         snapshot: screenContextSnapshot
                     )
+                    // The text goes to the model as words, next to the
+                    // images, so drop lines that look like secrets too.
+                    if isHidingSensitiveInfoBeforeSending {
+                        highlightedTextLines.removeAll { highlightedTextLine in
+                            !SensitiveTextFinder.findSensitiveText(in: highlightedTextLine).isEmpty
+                        }
+                    }
                     guard !Task.isCancelled else { return }
                     questionForModel = transcript + Self.highlightDetailsForUserPrompt(
                         screenHighlightGesture: screenHighlightGesture,
@@ -1489,11 +1533,26 @@ final class CompanionManager: ObservableObject {
     // MARK: - Hiding Secrets Before Sending
 
     /// Finds everything to cover on the captured screens: private windows
-    /// from the window list (instant) and secrets in the text on screen
-    /// (on-device text recognition, in the background, one task per display).
+    /// from the window list (instant), password and secret fields the apps
+    /// report through Accessibility, and secrets in the text on screen
+    /// (on-device text recognition, one task per display). The last two
+    /// run in the background at the same time. Windows left out of the
+    /// capture are not included (see ScreenContextSnapshot.leftOutWindowAreas).
     private static func findSensitiveScreenAreas(in screenContextSnapshot: ScreenContextSnapshot) async -> [SensitiveScreenArea] {
         let searchStartDate = Date()
-        let sensitiveWindowAreas = SensitiveWindowFinder.findSensitiveWindowAreas(on: screenContextSnapshot.capturedDisplays)
+        let sensitiveWindowAreas = SensitiveWindowFinder.findSensitiveWindowAreas(
+            on: screenContextSnapshot.capturedDisplays,
+            windowNumbersAlreadyCovered: Set(screenContextSnapshot.windowsLeftOutOfCapture.map(\.windowNumber))
+        )
+
+        let accessibilityScanWindows = makeAccessibilityScanWindows(for: screenContextSnapshot)
+        let sensitiveFieldAreasTask = Task.detached(priority: .userInitiated) {
+            let accessibilityScanStartDate = Date()
+            let sensitiveFieldAreas = SensitiveAccessibilityFieldFinder.findSensitiveFieldAreas(in: accessibilityScanWindows)
+            let accessibilityScanMilliseconds = Int(Date().timeIntervalSince(accessibilityScanStartDate) * 1000)
+            print("🔒 Auto-hide: Accessibility found \(sensitiveFieldAreas.count) field(s) in \(accessibilityScanWindows.count) window(s) in \(accessibilityScanMilliseconds) ms")
+            return sensitiveFieldAreas
+        }
 
         let recognitionInputs = screenContextSnapshot.capturedDisplays.enumerated().map { displayIndex, capturedDisplay in
             SensitiveTextRecognitionInput(
@@ -1503,8 +1562,9 @@ final class CompanionManager: ObservableObject {
             )
         }
         let sensitiveTextAreas = await SensitiveScreenAreaDetector.findSensitiveTextAreas(in: recognitionInputs)
+        let sensitiveFieldAreas = await sensitiveFieldAreasTask.value
 
-        let allSensitiveScreenAreas = sensitiveWindowAreas + sensitiveTextAreas
+        let allSensitiveScreenAreas = sensitiveWindowAreas + sensitiveFieldAreas + sensitiveTextAreas
         let searchMilliseconds = Int(Date().timeIntervalSince(searchStartDate) * 1000)
         let foundKindsDescription = Dictionary(grouping: allSensitiveScreenAreas, by: \.kind.rawValue)
             .map { kindDescription, areasOfThatKind in "\(areasOfThatKind.count) \(kindDescription)" }
@@ -1512,6 +1572,41 @@ final class CompanionManager: ObservableObject {
             .joined(separator: ", ")
         print("🔒 Auto-hide: \(allSensitiveScreenAreas.count) area(s) to cover on \(recognitionInputs.count) display(s) in \(searchMilliseconds) ms\(foundKindsDescription.isEmpty ? "" : " (\(foundKindsDescription))")")
         return allSensitiveScreenAreas
+    }
+
+    /// The windows Accessibility should read for secret fields: front to
+    /// back, skipping windows left out of the capture (nothing of them is
+    /// sent) and windows almost entirely behind others.
+    private static func makeAccessibilityScanWindows(for screenContextSnapshot: ScreenContextSnapshot) -> [AccessibilityScanWindow] {
+        var accessibilityScanWindows: [AccessibilityScanWindow] = []
+        var framesOfWindowsInFront: [CGRect] = []
+
+        for visibleWindow in screenContextSnapshot.visibleWindows {
+            defer { framesOfWindowsInFront.append(visibleWindow.fullFrameInCoreGraphicsCoordinates) }
+            guard !visibleWindow.isLeftOutOfCapture,
+                  visibleWindow.fractionCoveredByWindowsInFront < 0.95,
+                  screenContextSnapshot.capturedDisplays.indices.contains(visibleWindow.displayIndex) else { continue }
+
+            let displayOrigin = screenContextSnapshot.capturedDisplays[visibleWindow.displayIndex]
+                .displayFrameInCoreGraphicsCoordinates.origin
+            let owningApplicationBundleIdentifier = NSRunningApplication(
+                processIdentifier: visibleWindow.owningProcessIdentifier
+            )?.bundleIdentifier ?? ""
+
+            accessibilityScanWindows.append(AccessibilityScanWindow(
+                owningProcessIdentifier: visibleWindow.owningProcessIdentifier,
+                isChromiumBrowser: ScreenCaptureExclusion.chromiumBrowserBundleIdentifiers.contains(owningApplicationBundleIdentifier),
+                displayIndex: visibleWindow.displayIndex,
+                fullFrameInCoreGraphicsCoordinates: visibleWindow.fullFrameInCoreGraphicsCoordinates,
+                frameOnDisplayInCoreGraphicsCoordinates: visibleWindow.frameInDisplayPointsTopLeftOrigin.offsetBy(
+                    dx: displayOrigin.x,
+                    dy: displayOrigin.y
+                ),
+                displayOriginInCoreGraphicsCoordinates: displayOrigin,
+                framesOfWindowsInFrontInCoreGraphicsCoordinates: framesOfWindowsInFront
+            ))
+        }
+        return accessibilityScanWindows
     }
 
     // MARK: - Strip Of Sent Images

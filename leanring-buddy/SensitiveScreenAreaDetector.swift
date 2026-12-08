@@ -19,7 +19,10 @@
 //
 //  Email addresses and phone numbers are left visible on purpose: people
 //  often ask about exactly those (an email they're reading, a contact).
-//  Password fields are skipped too, since macOS already shows them as dots.
+//
+//  This is the text layer of auto-hide. ScreenCaptureExclusion leaves
+//  whole windows out of the capture; SensitiveAccessibilityFieldFinder
+//  asks apps where their password and secret fields are.
 //
 //  Recognition starts at key release, right after the screens are captured,
 //  so it runs while speech-to-text finishes instead of adding a wait.
@@ -40,6 +43,9 @@ nonisolated enum SensitiveScreenAreaKind: String, Sendable {
     case valueNextToSecretLabel = "value next to a password label"
     case passwordManagerWindow = "password manager window"
     case notificationBanner = "notification banner"
+    case passwordField = "password field"
+    case labeledSecretField = "field labeled as a secret"
+    case windowLeftOutOfCapture = "window left out of the capture"
 }
 
 /// One area to cover, on one captured display.
@@ -387,7 +393,9 @@ nonisolated enum SensitiveTextFinder {
 // MARK: - Windows
 
 /// Finds windows whose whole content is private: password managers and
-/// notification banners. Read from the window list at key release, at the
+/// notification banners. The few helpers marked nonisolated are also used
+/// by the background Accessibility work (ScreenCaptureExclusion,
+/// SensitiveAccessibilityFieldFinder). Read from the window list at key release, at the
 /// same moment the screens are captured.
 enum SensitiveWindowFinder {
 
@@ -402,7 +410,7 @@ enum SensitiveWindowFinder {
 
     /// Browser tab titles (the window title shows the open tab) of web
     /// password managers, such as Zoho Vault or Bitwarden's web vault.
-    private static let webPasswordManagerWindowTitleFragments = [
+    nonisolated private static let webPasswordManagerWindowTitleFragments = [
         "zoho vault", "1password", "bitwarden", "lastpass", "dashlane", "keeper",
         "nordpass", "proton pass", "roboform", "google password manager", "keepass", "enpass"
     ]
@@ -419,14 +427,25 @@ enum SensitiveWindowFinder {
         }
     }
 
-    static func isWebPasswordManagerWindowTitle(_ windowTitle: String) -> Bool {
+    nonisolated static func isWebPasswordManagerWindowTitle(_ windowTitle: String) -> Bool {
         let lowercasedWindowTitle = windowTitle.lowercased()
         return webPasswordManagerWindowTitleFragments.contains { windowTitleFragment in
             lowercasedWindowTitle.contains(windowTitleFragment)
         }
     }
 
-    static func findSensitiveWindowAreas(on capturedDisplays: [ScreenContextCapturedDisplay]) -> [SensitiveScreenArea] {
+    /// `leftOutWindowNumbers` are windows ScreenCaptureExclusion left out of
+    /// the capture; their visible parts are boxed so the model knows
+    /// something is hidden there. With `isLookingForPasswordManagersAndBanners`
+    /// off (auto-hide switched off), only those are returned.
+    /// `windowNumbersAlreadyCovered` are skipped (windows left out of the
+    /// capture, already boxed by the snapshot), so they aren't counted twice.
+    static func findSensitiveWindowAreas(
+        on capturedDisplays: [ScreenContextCapturedDisplay],
+        leftOutWindowNumbers: Set<CGWindowID> = [],
+        windowNumbersAlreadyCovered: Set<CGWindowID> = [],
+        isLookingForPasswordManagersAndBanners: Bool = true
+    ) -> [SensitiveScreenArea] {
         guard let windowInfoList = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
@@ -453,6 +472,37 @@ enum SensitiveWindowFinder {
             // Readable because Clicky has Screen Recording permission.
             let windowTitle = windowInfo[kCGWindowName as String] as? String ?? ""
             let windowLayer = windowInfo[kCGWindowLayer as String] as? Int ?? 0
+            let windowNumber = windowInfo[kCGWindowNumber as String] as? CGWindowID ?? 0
+
+            if windowNumbersAlreadyCovered.contains(windowNumber) {
+                if windowLayer == 0 {
+                    normalWindowFramesInFront.append(windowFrameInCoreGraphicsCoordinates)
+                }
+                continue
+            }
+
+            if leftOutWindowNumbers.contains(windowNumber) {
+                // Its pixels were never captured (the capture shows what's
+                // behind it); box what would have been visible of it.
+                let visibleParts = visibleParts(
+                    of: windowFrameInCoreGraphicsCoordinates,
+                    belowWindowFrames: normalWindowFramesInFront
+                )
+                for visiblePart in visibleParts {
+                    sensitiveFramesInCoreGraphicsCoordinates.append((.windowLeftOutOfCapture, visiblePart))
+                }
+                if windowLayer == 0 {
+                    normalWindowFramesInFront.append(windowFrameInCoreGraphicsCoordinates)
+                }
+                continue
+            }
+
+            guard isLookingForPasswordManagersAndBanners else {
+                if windowLayer == 0 {
+                    normalWindowFramesInFront.append(windowFrameInCoreGraphicsCoordinates)
+                }
+                continue
+            }
 
             if owningApplicationName.lowercased().contains("notification"),
                isSmallEnoughToBeNotificationBanner(windowFrameInCoreGraphicsCoordinates, on: capturedDisplays) {
@@ -512,7 +562,7 @@ enum SensitiveWindowFinder {
 
     /// The parts of a window frame that no window in front of it covers,
     /// as a list of rectangles.
-    static func visibleParts(of windowFrame: CGRect, belowWindowFrames frontWindowFrames: [CGRect]) -> [CGRect] {
+    nonisolated static func visibleParts(of windowFrame: CGRect, belowWindowFrames frontWindowFrames: [CGRect]) -> [CGRect] {
         var visibleParts = [windowFrame]
         for frontWindowFrame in frontWindowFrames {
             visibleParts = visibleParts.flatMap { visiblePart in
@@ -525,7 +575,7 @@ enum SensitiveWindowFinder {
 
     /// What's left of a rectangle after cutting another out of it: up to
     /// four pieces (above, below, left and right of the cut).
-    static func subtracting(_ cutRect: CGRect, from rect: CGRect) -> [CGRect] {
+    nonisolated static func subtracting(_ cutRect: CGRect, from rect: CGRect) -> [CGRect] {
         let overlap = rect.intersection(cutRect)
         guard !overlap.isNull, overlap.width > 0, overlap.height > 0 else { return [rect] }
 

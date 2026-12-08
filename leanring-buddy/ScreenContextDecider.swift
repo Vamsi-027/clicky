@@ -452,8 +452,11 @@ final class ScreenContextDecider {
 
     /// Crops to the window unless it's mostly covered by other windows, in
     /// which case its whole display is sent.
+    /// A window left out of the capture (never send list, private window)
+    /// would crop to nothing but a box, so its display is sent instead.
     private func target(for visibleWindow: ScreenContextVisibleWindow) -> ScreenContextTarget {
-        if visibleWindow.fractionCoveredByWindowsInFront > Self.maximumCoveredFractionForWindowCrop {
+        if visibleWindow.isLeftOutOfCapture
+            || visibleWindow.fractionCoveredByWindowsInFront > Self.maximumCoveredFractionForWindowCrop {
             return .wholeDisplay(displayIndex: visibleWindow.displayIndex)
         }
         return .singleWindow(visibleWindow)

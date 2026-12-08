@@ -102,6 +102,12 @@ nonisolated enum ScreenHighlightTextReader {
             guard lookupResult == .success, let elementAtPoint else { continue }
             AXUIElementSetMessagingTimeout(elementAtPoint, accessibilityMessagingTimeoutInSeconds)
 
+            // Never read a password field, even if the app would hand over
+            // its contents.
+            if stringAttribute(kAXSubroleAttribute, of: elementAtPoint) == (kAXSecureTextFieldSubrole as String) {
+                continue
+            }
+
             // In big text views the whole document is one value, so read
             // just the line under the point. Otherwise read the value.
             if let lineUnderPoint = readLineOfText(in: elementAtPoint, at: samplePoint) {
