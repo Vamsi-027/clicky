@@ -342,6 +342,25 @@ final class CompanionManager: ObservableObject {
     /// is used; which key it was is never read or stored.
     private var systemPointerHidingMonitors: [Any] = []
 
+    /// True while a full-screen app (a full-screen YouTube or QuickTime
+    /// video, for example) has most likely hidden the pointer because the
+    /// mouse sat still. Video players hide it after about 2 to 3 seconds,
+    /// and again there's no API to ask, so Clicky applies the same rule but
+    /// only when the window under the mouse fills its whole display. In
+    /// normal windows the blue cursor stays, so it doesn't vanish while the
+    /// user is just reading.
+    @Published private(set) var isSystemPointerHiddenWhileIdleInFullScreen = false
+
+    /// The blue cursor hides whenever macOS has most likely hidden the
+    /// pointer, for either reason.
+    var isSystemPointerLikelyHidden: Bool {
+        isSystemPointerHiddenWhileTyping || isSystemPointerHiddenWhileIdleInFullScreen
+    }
+
+    private static let mouseStillDurationBeforeFullScreenHideInSeconds: TimeInterval = 3
+    private var lastMouseMovementDate = Date()
+    private var fullScreenIdleCheckTimer: Timer?
+
     private func startFollowingSystemPointerHiding() {
         guard systemPointerHidingMonitors.isEmpty else { return }
 
@@ -358,11 +377,76 @@ final class CompanionManager: ObservableObject {
 
         let mouseMovementEvents: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
         if let mouseMovedMonitor = NSEvent.addGlobalMonitorForEvents(matching: mouseMovementEvents, handler: { [weak self] _ in
-            guard let self, self.isSystemPointerHiddenWhileTyping else { return }
-            self.isSystemPointerHiddenWhileTyping = false
+            guard let self else { return }
+            self.lastMouseMovementDate = Date()
+            if self.isSystemPointerHiddenWhileTyping {
+                self.isSystemPointerHiddenWhileTyping = false
+            }
+            if self.isSystemPointerHiddenWhileIdleInFullScreen {
+                self.isSystemPointerHiddenWhileIdleInFullScreen = false
+            }
         }) {
             systemPointerHidingMonitors.append(mouseMovedMonitor)
         }
+
+        // Twice a second, check whether the mouse has been still long enough
+        // over a full-screen window for a video player to hide the pointer.
+        lastMouseMovementDate = Date()
+        let newFullScreenIdleCheckTimer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.checkWhetherFullScreenAppHidThePointer()
+            }
+        }
+        RunLoop.main.add(newFullScreenIdleCheckTimer, forMode: .common)
+        fullScreenIdleCheckTimer = newFullScreenIdleCheckTimer
+    }
+
+    private func checkWhetherFullScreenAppHidThePointer() {
+        guard !isSystemPointerHiddenWhileIdleInFullScreen else { return }
+        // Only while Clicky is idle, so it never vanishes mid-answer.
+        guard voiceState == .idle else { return }
+        let mouseStillDuration = Date().timeIntervalSince(lastMouseMovementDate)
+        guard mouseStillDuration >= Self.mouseStillDurationBeforeFullScreenHideInSeconds else { return }
+        guard Self.isFullScreenWindowUnderMouse() else { return }
+        isSystemPointerHiddenWhileIdleInFullScreen = true
+    }
+
+    /// True when the topmost normal app window under the mouse covers the
+    /// whole display it's on (a full-screen video or app). Uses the public
+    /// window list; reading window bounds needs no extra permission.
+    private static func isFullScreenWindowUnderMouse() -> Bool {
+        // Core Graphics global coordinates (top-left origin), the same
+        // space the window list uses.
+        guard let mouseLocationInCoreGraphicsCoordinates = CGEvent(source: nil)?.location else { return false }
+
+        var displayUnderMouse: CGDirectDisplayID = 0
+        var matchingDisplayCount: UInt32 = 0
+        guard CGGetDisplaysWithPoint(mouseLocationInCoreGraphicsCoordinates, 1, &displayUnderMouse, &matchingDisplayCount) == .success,
+              matchingDisplayCount > 0 else { return false }
+        let displayBounds = CGDisplayBounds(displayUnderMouse)
+
+        guard let windowInfoList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        let clickyProcessIdentifier = ProcessInfo.processInfo.processIdentifier
+
+        // The list is ordered front to back, so the first normal window
+        // under the mouse is the one the user sees there.
+        for windowInfo in windowInfoList {
+            guard let windowLayer = windowInfo[kCGWindowLayer as String] as? Int, windowLayer == 0 else { continue }
+            if let owningProcessIdentifier = windowInfo[kCGWindowOwnerPID as String] as? Int32,
+               owningProcessIdentifier == clickyProcessIdentifier { continue }
+            guard let windowBoundsDictionary = windowInfo[kCGWindowBounds as String] as? NSDictionary,
+                  let windowBounds = CGRect(dictionaryRepresentation: windowBoundsDictionary as CFDictionary),
+                  windowBounds.contains(mouseLocationInCoreGraphicsCoordinates) else { continue }
+
+            let toleranceInPoints: CGFloat = 2
+            return windowBounds.minX <= displayBounds.minX + toleranceInPoints
+                && windowBounds.minY <= displayBounds.minY + toleranceInPoints
+                && windowBounds.maxX >= displayBounds.maxX - toleranceInPoints
+                && windowBounds.maxY >= displayBounds.maxY - toleranceInPoints
+        }
+        return false
     }
 
     /// User preference for whether the Clicky cursor should be shown.
@@ -761,6 +845,7 @@ final class CompanionManager: ObservableObject {
             // Talking to Clicky means the blue cursor (and its waveform)
             // must show, even if the user was typing just before.
             isSystemPointerHiddenWhileTyping = false
+            isSystemPointerHiddenWhileIdleInFullScreen = false
 
             // Follow the mouse while the shortcut is held, so moving it
             // around something marks it (no click needed). Also clears the
