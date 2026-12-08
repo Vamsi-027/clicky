@@ -1102,6 +1102,11 @@ final class CompanionManager: ObservableObject {
                     snapshot: screenContextSnapshot,
                     decisionMilliseconds: decisionMilliseconds
                 )
+                Self.saveSentImagesForDebugging(
+                    screenCaptures,
+                    question: transcript,
+                    reasonForLogs: screenContextDecision.reasonForLogs
+                )
 
                 // Pass conversation history so Claude remembers prior exchanges
                 let historyForAPI = conversationHistory.map { entry in
@@ -1160,6 +1165,11 @@ final class CompanionManager: ObservableObject {
                         for: everyFullDisplayDecision.targets,
                         from: screenContextSnapshot,
                         screenHighlightGesture: screenHighlightGesture
+                    )
+                    Self.saveSentImagesForDebugging(
+                        screenCaptures,
+                        question: transcript,
+                        reasonForLogs: everyFullDisplayDecision.reasonForLogs
                     )
                     spokenReplyAttempt = try await streamSpokenReply(
                         screenCaptures: screenCaptures,
@@ -1523,6 +1533,62 @@ final class CompanionManager: ObservableObject {
         let captureMilliseconds = Int(snapshot.captureDurationInSeconds * 1000)
         let sentDescription = sentImageDescriptions.isEmpty ? "no screenshot" : sentImageDescriptions.joined(separator: " + ")
         print("🖼️ Screen decision (\(decisionMilliseconds) ms, capture \(captureMilliseconds) ms, \(snapshot.capturedDisplays.count) display(s), \(snapshot.visibleWindows.count) window(s)): \(screenContextDecision.reasonForLogs) → \(sentDescription), \(sentImageBytes / 1024) KB")
+    }
+
+    /// Debug builds only (running from Xcode): saves the exact JPEGs sent
+    /// with each question, plus a note of the question and labels, so you
+    /// can see what the model saw without a network proxy. Each question
+    /// gets its own folder; the console prints a command that opens it.
+    /// Release builds never write the user's screen to disk.
+    static func saveSentImagesForDebugging(
+        _ sentScreenCaptures: [CompanionScreenCapture],
+        question: String,
+        reasonForLogs: String
+    ) {
+        #if DEBUG
+        let fileManager = FileManager.default
+        guard let cachesFolderURL = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+        let sentImagesRootFolderURL = cachesFolderURL.appendingPathComponent("Clicky sent images", isDirectory: true)
+
+        let folderNameDateFormatter = DateFormatter()
+        folderNameDateFormatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        let thisQuestionFolderURL = sentImagesRootFolderURL.appendingPathComponent(
+            folderNameDateFormatter.string(from: Date()),
+            isDirectory: true
+        )
+
+        do {
+            try fileManager.createDirectory(at: thisQuestionFolderURL, withIntermediateDirectories: true)
+
+            var noteLines = [
+                "question: \(question)",
+                "decision: \(reasonForLogs)",
+                "images sent: \(sentScreenCaptures.count)"
+            ]
+            for (captureIndex, sentScreenCapture) in sentScreenCaptures.enumerated() {
+                let imageFileName = "\(captureIndex + 1).jpg"
+                try sentScreenCapture.imageData.write(to: thisQuestionFolderURL.appendingPathComponent(imageFileName))
+                noteLines.append("\(imageFileName): \(sentScreenCapture.label) (\(sentScreenCapture.screenshotWidthInPixels)x\(sentScreenCapture.screenshotHeightInPixels), \(sentScreenCapture.imageData.count / 1024) KB)")
+            }
+            try noteLines.joined(separator: "\n").write(
+                to: thisQuestionFolderURL.appendingPathComponent("what was sent.txt"),
+                atomically: true,
+                encoding: .utf8
+            )
+            print("🖼️ Sent images saved. To see them, run in Terminal: open \"\(thisQuestionFolderURL.path)\"")
+
+            // Keep only the 20 most recent questions so screenshots don't pile up.
+            let savedQuestionFolderURLs = try fileManager.contentsOfDirectory(
+                at: sentImagesRootFolderURL,
+                includingPropertiesForKeys: nil
+            ).sorted { $0.lastPathComponent < $1.lastPathComponent }
+            for oldQuestionFolderURL in savedQuestionFolderURLs.dropLast(20) {
+                try? fileManager.removeItem(at: oldQuestionFolderURL)
+            }
+        } catch {
+            print("⚠️ Couldn't save the sent images for debugging: \(error.localizedDescription)")
+        }
+        #endif
     }
 
     /// If the cursor is in transient mode (user toggled "Show Clicky" off),
