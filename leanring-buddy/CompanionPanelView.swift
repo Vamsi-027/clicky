@@ -64,6 +64,12 @@ struct CompanionPanelView: View {
 
                 sentScreenImagesReviewModeRow
                     .padding(.horizontal, 16)
+
+                Spacer()
+                    .frame(height: 8)
+
+                hideSensitiveInfoToggleRow
+                    .padding(.horizontal, 16)
             }
 
             // Show Clicky toggle — hidden for now
@@ -593,6 +599,47 @@ struct CompanionPanelView: View {
             Toggle("", isOn: Binding(
                 get: { companionManager.isAlwaysSendingAllScreens },
                 set: { companionManager.setAlwaysSendingAllScreens($0) }
+            ))
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .tint(DS.Colors.accent)
+            .scaleEffect(0.8)
+            .pointerCursor()
+        }
+        .padding(.vertical, 4)
+    }
+
+    // MARK: - Hide Sensitive Info Toggle
+
+    /// On by default: card numbers, keys, codes, password manager windows
+    /// and notification banners are covered on the Mac before any image is
+    /// uploaded. See SensitiveScreenAreaDetector.swift.
+    private var hideSensitiveInfoToggleRow: some View {
+        HStack {
+            HStack(spacing: 8) {
+                Image(systemName: "lock.shield")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(DS.Colors.textTertiary)
+                    .frame(width: 16)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Hide secrets before sending")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(DS.Colors.textSecondary)
+
+                    Text(companionManager.isHidingSensitiveInfoBeforeSending
+                         ? "Cards, keys, codes and password apps are covered on your Mac"
+                         : "Images are sent as captured")
+                        .font(.system(size: 11))
+                        .foregroundColor(DS.Colors.textTertiary)
+                }
+            }
+
+            Spacer()
+
+            Toggle("", isOn: Binding(
+                get: { companionManager.isHidingSensitiveInfoBeforeSending },
+                set: { companionManager.setHidingSensitiveInfoBeforeSending($0) }
             ))
             .toggleStyle(.switch)
             .labelsHidden()

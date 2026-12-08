@@ -1,0 +1,478 @@
+//
+//  SensitiveScreenAreaDetector.swift
+//  leanring-buddy
+//
+//  Auto-hide: finds secrets on the captured screens before anything is
+//  uploaded, so they can be covered with solid boxes in every image Clicky
+//  sends. Runs entirely on the Mac:
+//
+//  - Text: Apple's on-device text recognition (Vision) reads each captured
+//    display, and pattern checks find payment card numbers (with the Luhn
+//    check), US Social Security numbers, IBANs (with the mod-97 check),
+//    API keys and tokens, and one-time codes. Only the matching characters
+//    are covered, not the whole line.
+//  - Windows: password manager windows (the parts not covered by other
+//    windows) and notification banners are covered whole.
+//
+//  Email addresses and phone numbers are left visible on purpose: people
+//  often ask about exactly those (an email they're reading, a contact).
+//  Password fields are skipped too, since macOS already shows them as dots.
+//
+//  Recognition starts at key release, right after the screens are captured,
+//  so it runs while speech-to-text finishes instead of adding a wait.
+//
+
+import AppKit
+import CoreGraphics
+import Foundation
+import Vision
+
+/// Why an area is covered. Shown in the logs only.
+nonisolated enum SensitiveScreenAreaKind: String, Sendable {
+    case paymentCardNumber = "card number"
+    case socialSecurityNumber = "Social Security number"
+    case bankAccountNumber = "IBAN"
+    case secretKeyOrToken = "key or token"
+    case oneTimeCode = "one-time code"
+    case passwordManagerWindow = "password manager window"
+    case notificationBanner = "notification banner"
+}
+
+/// One area to cover, on one captured display.
+nonisolated struct SensitiveScreenArea: Sendable {
+    let kind: SensitiveScreenAreaKind
+    /// Index into ScreenContextSnapshot.capturedDisplays.
+    let displayIndex: Int
+    let frameInDisplayPointsTopLeftOrigin: CGRect
+}
+
+/// One captured display to read, handed to the background recognition.
+/// Unchecked because CGImage is immutable and safe to read from any thread.
+nonisolated struct SensitiveTextRecognitionInput: @unchecked Sendable {
+    let displayIndex: Int
+    let displayImage: CGImage
+    let displaySizeInPoints: CGSize
+}
+
+// MARK: - Text On Screen
+
+nonisolated enum SensitiveScreenAreaDetector {
+
+    /// Extra space around each covered piece of text, in display points, so
+    /// the edges of the characters don't peek out of the box.
+    static let paddingAroundHiddenTextInPoints: CGFloat = 3
+
+    /// Reads every display and returns the areas of sensitive text. Call
+    /// from a background task; takes roughly 0.2 to 0.6 s per display.
+    static func findSensitiveTextAreas(
+        in recognitionInputs: [SensitiveTextRecognitionInput]
+    ) async -> [SensitiveScreenArea] {
+        await withTaskGroup(of: [SensitiveScreenArea].self) { taskGroup in
+            for recognitionInput in recognitionInputs {
+                taskGroup.addTask {
+                    Self.findSensitiveTextAreas(onOneDisplay: recognitionInput)
+                }
+            }
+            var allSensitiveTextAreas: [SensitiveScreenArea] = []
+            for await sensitiveTextAreasOnOneDisplay in taskGroup {
+                allSensitiveTextAreas.append(contentsOf: sensitiveTextAreasOnOneDisplay)
+            }
+            return allSensitiveTextAreas
+        }
+    }
+
+    private static func findSensitiveTextAreas(
+        onOneDisplay recognitionInput: SensitiveTextRecognitionInput
+    ) -> [SensitiveScreenArea] {
+        let textRecognitionRequest = VNRecognizeTextRequest()
+        // Accurate mode reads long keys and card numbers character by
+        // character far better than fast mode. Language correction is off:
+        // it would "fix" keys and codes into words.
+        textRecognitionRequest.recognitionLevel = .accurate
+        textRecognitionRequest.usesLanguageCorrection = false
+
+        let imageRequestHandler = VNImageRequestHandler(cgImage: recognitionInput.displayImage, options: [:])
+        do {
+            try imageRequestHandler.perform([textRecognitionRequest])
+        } catch {
+            print("⚠️ Auto-hide: text recognition failed on display \(recognitionInput.displayIndex + 1): \(error)")
+            return []
+        }
+
+        var sensitiveTextAreas: [SensitiveScreenArea] = []
+        for textObservation in textRecognitionRequest.results ?? [] {
+            guard let recognizedText = textObservation.topCandidates(1).first else { continue }
+            let recognizedLine = recognizedText.string
+
+            for sensitiveTextMatch in SensitiveTextFinder.findSensitiveText(in: recognizedLine) {
+                // Vision boxes are normalized with a bottom-left origin.
+                // Fall back to the whole line if the piece has no box.
+                let normalizedBoxBottomLeftOrigin = (try? recognizedText.boundingBox(for: sensitiveTextMatch.matchedRange))?.boundingBox
+                    ?? textObservation.boundingBox
+                let displaySize = recognitionInput.displaySizeInPoints
+                let frameInDisplayPointsTopLeftOrigin = CGRect(
+                    x: normalizedBoxBottomLeftOrigin.minX * displaySize.width,
+                    y: (1 - normalizedBoxBottomLeftOrigin.maxY) * displaySize.height,
+                    width: normalizedBoxBottomLeftOrigin.width * displaySize.width,
+                    height: normalizedBoxBottomLeftOrigin.height * displaySize.height
+                ).insetBy(dx: -paddingAroundHiddenTextInPoints, dy: -paddingAroundHiddenTextInPoints)
+
+                sensitiveTextAreas.append(SensitiveScreenArea(
+                    kind: sensitiveTextMatch.kind,
+                    displayIndex: recognitionInput.displayIndex,
+                    frameInDisplayPointsTopLeftOrigin: frameInDisplayPointsTopLeftOrigin
+                ))
+            }
+        }
+        return sensitiveTextAreas
+    }
+}
+
+/// A piece of one line of text that looks like a secret.
+nonisolated struct SensitiveTextMatch {
+    let kind: SensitiveScreenAreaKind
+    let matchedRange: Range<String.Index>
+    var matchedText: String = ""
+}
+
+/// The pattern checks, kept apart from Vision so they can be unit tested
+/// with plain strings.
+nonisolated enum SensitiveTextFinder {
+
+    static func findSensitiveText(in textLine: String) -> [SensitiveTextMatch] {
+        var sensitiveTextMatches: [SensitiveTextMatch] = []
+        sensitiveTextMatches += findPaymentCardNumbers(in: textLine)
+        sensitiveTextMatches += findMatches(of: socialSecurityNumberPattern, in: textLine, kind: .socialSecurityNumber)
+        sensitiveTextMatches += findBankAccountNumbers(in: textLine)
+        sensitiveTextMatches += findMatches(of: knownSecretKeyPattern, in: textLine, kind: .secretKeyOrToken)
+        sensitiveTextMatches += findMatches(of: labeledSecretValuePattern, in: textLine, kind: .secretKeyOrToken, captureGroupToCover: 1)
+        if firstMatch(of: oneTimeCodeContextWordPattern, in: textLine) != nil {
+            sensitiveTextMatches += findMatches(of: oneTimeCodeDigitsPattern, in: textLine, kind: .oneTimeCode)
+        }
+        return sensitiveTextMatches
+    }
+
+    // MARK: Patterns
+
+    /// 13 to 19 digits, optionally grouped with spaces or dashes.
+    // Matching with an NSRegularExpression is thread-safe, so sharing these
+    // across the background recognition tasks is fine.
+    nonisolated(unsafe) private static let paymentCardNumberCandidatePattern = makeRegularExpression(#"(?<![\d])(?:\d[ \-]?){12,18}\d(?![\d])"#)
+
+    nonisolated(unsafe) private static let socialSecurityNumberPattern = makeRegularExpression(#"(?<![\d])\d{3}-\d{2}-\d{4}(?![\d])"#)
+
+    /// Country code, two check digits, then 11 to 30 letters or digits,
+    /// optionally in groups of four.
+    nonisolated(unsafe) private static let bankAccountNumberCandidatePattern = makeRegularExpression(#"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}\b"#)
+
+    /// Keys whose prefix says what they are: OpenAI and Anthropic, GitHub,
+    /// AWS access keys, Slack, Google, Stripe, and JSON Web Tokens.
+    nonisolated(unsafe) private static let knownSecretKeyPattern = makeRegularExpression(
+        #"\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9\-]{10,}|AIza[0-9A-Za-z_\-]{30,}|(?:sk|rk)_live_[A-Za-z0-9]{20,}|eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})"#
+    )
+
+    /// "api_key = …", "token: …", "password=…": only the value is covered.
+    nonisolated(unsafe) private static let labeledSecretValuePattern = makeRegularExpression(
+        #"(?i)\b(?:api[_ \-]?key|secret(?:[_ \-]?key)?|access[_ \-]?token|auth[_ \-]?token|token|password|passwd)\b\s*[:=]\s*["']?([^\s"']{8,})"#
+    )
+
+    /// Words that, on the same line, make a short run of digits a one-time code.
+    nonisolated(unsafe) private static let oneTimeCodeContextWordPattern = makeRegularExpression(
+        #"(?i)\b(?:code|otp|passcode|verification|verify|2fa|one[\- ]time)\b"#
+    )
+
+    /// Six to eight digits, or "123 456".
+    nonisolated(unsafe) private static let oneTimeCodeDigitsPattern = makeRegularExpression(#"(?<![\d.,])(?:\d{6,8}|\d{3} \d{3})(?![\d.,])"#)
+
+    // MARK: Checked Patterns
+
+    private static func findPaymentCardNumbers(in textLine: String) -> [SensitiveTextMatch] {
+        findMatches(of: paymentCardNumberCandidatePattern, in: textLine, kind: .paymentCardNumber).filter { candidateMatch in
+            let digitsOnly = candidateMatch.matchedText.filter(\.isNumber)
+            return (13...19).contains(digitsOnly.count) && passesLuhnCheck(digitsOnly)
+        }
+    }
+
+    private static func findBankAccountNumbers(in textLine: String) -> [SensitiveTextMatch] {
+        findMatches(of: bankAccountNumberCandidatePattern, in: textLine, kind: .bankAccountNumber).filter { candidateMatch in
+            isValidInternationalBankAccountNumber(candidateMatch.matchedText)
+        }
+    }
+
+    /// The checksum every payment card number passes. Random digit runs
+    /// (order numbers, phone numbers) fail it 9 times out of 10.
+    static func passesLuhnCheck(_ digitsOnly: String) -> Bool {
+        let digitValues = digitsOnly.compactMap(\.wholeNumberValue)
+        guard digitValues.count == digitsOnly.count, !digitValues.isEmpty else { return false }
+
+        var checksum = 0
+        for (positionFromRight, digitValue) in digitValues.reversed().enumerated() {
+            if positionFromRight % 2 == 1 {
+                let doubledDigitValue = digitValue * 2
+                checksum += doubledDigitValue > 9 ? doubledDigitValue - 9 : doubledDigitValue
+            } else {
+                checksum += digitValue
+            }
+        }
+        return checksum % 10 == 0
+    }
+
+    /// IBAN mod-97 check: move the first four characters to the end, turn
+    /// letters into numbers (A = 10 … Z = 35), and the remainder by 97 must be 1.
+    static func isValidInternationalBankAccountNumber(_ candidateText: String) -> Bool {
+        let compactText = candidateText.replacingOccurrences(of: " ", with: "").uppercased()
+        guard (15...34).contains(compactText.count) else { return false }
+
+        let rearrangedText = String(compactText.dropFirst(4) + compactText.prefix(4))
+        var remainder = 0
+        for character in rearrangedText {
+            let characterValue: Int
+            if let digitValue = character.wholeNumberValue {
+                characterValue = digitValue
+            } else if let asciiValue = character.asciiValue, character.isLetter {
+                characterValue = Int(asciiValue) - 55
+            } else {
+                return false
+            }
+            // Letters stand for two digits, so shift the remainder by 100.
+            remainder = (remainder * (characterValue >= 10 ? 100 : 10) + characterValue) % 97
+        }
+        return remainder == 1
+    }
+
+    // MARK: Regular Expression Helpers
+
+    private static func makeRegularExpression(_ pattern: String) -> NSRegularExpression {
+        // The patterns are fixed and tested, so a failure here is a typo
+        // in this file.
+        try! NSRegularExpression(pattern: pattern)
+    }
+
+    private static func firstMatch(of regularExpression: NSRegularExpression, in textLine: String) -> NSTextCheckingResult? {
+        regularExpression.firstMatch(in: textLine, range: NSRange(textLine.startIndex..., in: textLine))
+    }
+
+    private static func findMatches(
+        of regularExpression: NSRegularExpression,
+        in textLine: String,
+        kind: SensitiveScreenAreaKind,
+        captureGroupToCover: Int = 0
+    ) -> [SensitiveTextMatch] {
+        let fullLineRange = NSRange(textLine.startIndex..., in: textLine)
+        return regularExpression.matches(in: textLine, range: fullLineRange).compactMap { regularExpressionMatch in
+            let coveredNSRange = regularExpressionMatch.range(at: captureGroupToCover)
+            guard coveredNSRange.location != NSNotFound,
+                  let coveredRange = Range(coveredNSRange, in: textLine) else { return nil }
+            return SensitiveTextMatch(
+                kind: kind,
+                matchedRange: coveredRange,
+                matchedText: String(textLine[coveredRange])
+            )
+        }
+    }
+}
+
+// MARK: - Windows
+
+/// Finds windows whose whole content is private: password managers and
+/// notification banners. Read from the window list at key release, at the
+/// same moment the screens are captured.
+enum SensitiveWindowFinder {
+
+    /// App names (as the window list reports them) of password managers.
+    /// Compared in lowercase; Apple's Passwords app must match exactly so
+    /// other apps with "passwords" in their name aren't covered.
+    private static let passwordManagerApplicationNameFragments = [
+        "1password", "bitwarden", "keychain access", "dashlane", "lastpass",
+        "keepassxc", "keepassium", "enpass", "proton pass", "nordpass", "roboform"
+    ]
+    private static let exactPasswordManagerApplicationNames = ["passwords"]
+
+    /// A notification-owned window bigger than this share of its display is
+    /// the Notification Center backdrop, not a banner, and is left alone.
+    private static let largestNotificationBannerShareOfDisplay: CGFloat = 0.4
+
+    static func isPasswordManagerApplicationName(_ owningApplicationName: String) -> Bool {
+        let lowercasedApplicationName = owningApplicationName.lowercased()
+        if exactPasswordManagerApplicationNames.contains(lowercasedApplicationName) { return true }
+        return passwordManagerApplicationNameFragments.contains { applicationNameFragment in
+            lowercasedApplicationName.contains(applicationNameFragment)
+        }
+    }
+
+    static func findSensitiveWindowAreas(on capturedDisplays: [ScreenContextCapturedDisplay]) -> [SensitiveScreenArea] {
+        guard let windowInfoList = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return []
+        }
+
+        let ownProcessIdentifier = ProcessInfo.processInfo.processIdentifier
+
+        // Global Core Graphics frames (top-left origin of the main display).
+        var sensitiveFramesInCoreGraphicsCoordinates: [(kind: SensitiveScreenAreaKind, frame: CGRect)] = []
+        // Normal windows seen so far, so in front of the current one.
+        var normalWindowFramesInFront: [CGRect] = []
+
+        for windowInfo in windowInfoList {
+            guard let owningProcessIdentifier = windowInfo[kCGWindowOwnerPID as String] as? pid_t,
+                  owningProcessIdentifier != ownProcessIdentifier else { continue }
+            if let windowAlpha = windowInfo[kCGWindowAlpha as String] as? Double, windowAlpha <= 0.01 { continue }
+            guard let boundsDictionary = windowInfo[kCGWindowBounds as String] as? NSDictionary,
+                  let windowFrameInCoreGraphicsCoordinates = CGRect(dictionaryRepresentation: boundsDictionary as CFDictionary),
+                  windowFrameInCoreGraphicsCoordinates.width > 0,
+                  windowFrameInCoreGraphicsCoordinates.height > 0 else { continue }
+            let owningApplicationName = windowInfo[kCGWindowOwnerName as String] as? String ?? ""
+            let windowLayer = windowInfo[kCGWindowLayer as String] as? Int ?? 0
+
+            if owningApplicationName.lowercased().contains("notification"),
+               isSmallEnoughToBeNotificationBanner(windowFrameInCoreGraphicsCoordinates, on: capturedDisplays) {
+                // Banners float above every app window, so all of it shows.
+                sensitiveFramesInCoreGraphicsCoordinates.append((.notificationBanner, windowFrameInCoreGraphicsCoordinates))
+                continue
+            }
+
+            // Layer 0 is where normal app windows live.
+            guard windowLayer == 0 else { continue }
+
+            if isPasswordManagerApplicationName(owningApplicationName) {
+                // Cover only what isn't behind other windows, so the
+                // window the user is asking about stays visible.
+                let visibleParts = visibleParts(
+                    of: windowFrameInCoreGraphicsCoordinates,
+                    belowWindowFrames: normalWindowFramesInFront
+                )
+                for visiblePart in visibleParts {
+                    sensitiveFramesInCoreGraphicsCoordinates.append((.passwordManagerWindow, visiblePart))
+                }
+            }
+            normalWindowFramesInFront.append(windowFrameInCoreGraphicsCoordinates)
+        }
+
+        var sensitiveWindowAreas: [SensitiveScreenArea] = []
+        for sensitiveFrame in sensitiveFramesInCoreGraphicsCoordinates {
+            for (displayIndex, capturedDisplay) in capturedDisplays.enumerated() {
+                let displayFrameInCoreGraphicsCoordinates = capturedDisplay.displayFrameInCoreGraphicsCoordinates
+                let partOnThisDisplay = sensitiveFrame.frame.intersection(displayFrameInCoreGraphicsCoordinates)
+                guard !partOnThisDisplay.isNull, partOnThisDisplay.width > 0, partOnThisDisplay.height > 0 else { continue }
+                sensitiveWindowAreas.append(SensitiveScreenArea(
+                    kind: sensitiveFrame.kind,
+                    displayIndex: displayIndex,
+                    frameInDisplayPointsTopLeftOrigin: partOnThisDisplay.offsetBy(
+                        dx: -displayFrameInCoreGraphicsCoordinates.origin.x,
+                        dy: -displayFrameInCoreGraphicsCoordinates.origin.y
+                    )
+                ))
+            }
+        }
+        return sensitiveWindowAreas
+    }
+
+    private static func isSmallEnoughToBeNotificationBanner(
+        _ windowFrameInCoreGraphicsCoordinates: CGRect,
+        on capturedDisplays: [ScreenContextCapturedDisplay]
+    ) -> Bool {
+        guard let displayUnderWindow = capturedDisplays.first(where: { capturedDisplay in
+            capturedDisplay.displayFrameInCoreGraphicsCoordinates.intersects(windowFrameInCoreGraphicsCoordinates)
+        }) else { return false }
+        let displayArea = displayUnderWindow.displayFrameInCoreGraphicsCoordinates.width
+            * displayUnderWindow.displayFrameInCoreGraphicsCoordinates.height
+        let windowArea = windowFrameInCoreGraphicsCoordinates.width * windowFrameInCoreGraphicsCoordinates.height
+        return displayArea > 0 && windowArea / displayArea <= largestNotificationBannerShareOfDisplay
+    }
+
+    /// The parts of a window frame that no window in front of it covers,
+    /// as a list of rectangles.
+    static func visibleParts(of windowFrame: CGRect, belowWindowFrames frontWindowFrames: [CGRect]) -> [CGRect] {
+        var visibleParts = [windowFrame]
+        for frontWindowFrame in frontWindowFrames {
+            visibleParts = visibleParts.flatMap { visiblePart in
+                subtracting(frontWindowFrame, from: visiblePart)
+            }
+            if visibleParts.isEmpty { break }
+        }
+        return visibleParts
+    }
+
+    /// What's left of a rectangle after cutting another out of it: up to
+    /// four pieces (above, below, left and right of the cut).
+    static func subtracting(_ cutRect: CGRect, from rect: CGRect) -> [CGRect] {
+        let overlap = rect.intersection(cutRect)
+        guard !overlap.isNull, overlap.width > 0, overlap.height > 0 else { return [rect] }
+
+        var remainingPieces: [CGRect] = []
+        if overlap.minY > rect.minY {
+            remainingPieces.append(CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: overlap.minY - rect.minY))
+        }
+        if overlap.maxY < rect.maxY {
+            remainingPieces.append(CGRect(x: rect.minX, y: overlap.maxY, width: rect.width, height: rect.maxY - overlap.maxY))
+        }
+        if overlap.minX > rect.minX {
+            remainingPieces.append(CGRect(x: rect.minX, y: overlap.minY, width: overlap.minX - rect.minX, height: overlap.height))
+        }
+        if overlap.maxX < rect.maxX {
+            remainingPieces.append(CGRect(x: overlap.maxX, y: overlap.minY, width: rect.maxX - overlap.maxX, height: overlap.height))
+        }
+        return remainingPieces
+    }
+}
+
+// MARK: - Covering The Areas In Sent Images
+
+enum SensitiveScreenAreaHiding {
+
+    /// Covers the sensitive areas that fall inside each image, redrawn from
+    /// the image's sharp source (see SentScreenImageEditing). The boxes go
+    /// in as automatic hidden areas, so the editor can show them and the
+    /// user can uncover one image on purpose.
+    static func coveringSensitiveAreas(
+        _ sensitiveScreenAreas: [SensitiveScreenArea],
+        in screenCaptures: [CompanionScreenCapture],
+        snapshot: ScreenContextSnapshot
+    ) -> [CompanionScreenCapture] {
+        guard !sensitiveScreenAreas.isEmpty else { return screenCaptures }
+
+        return screenCaptures.map { screenCapture in
+            guard screenCapture.sourceImageForEditing != nil,
+                  let displayIndex = snapshot.capturedDisplays.firstIndex(where: { capturedDisplay in
+                      capturedDisplay.displayFrameInAppKitCoordinates == screenCapture.displayFrame
+                  }) else { return screenCapture }
+
+            let sourceRegionInDisplayPoints = screenCapture.sourceImageRegionInDisplayPointsTopLeftOrigin
+                ?? CGRect(x: 0, y: 0, width: screenCapture.displayWidthInPoints, height: screenCapture.displayHeightInPoints)
+
+            let automaticallyHiddenAreasInNormalizedImageCoordinates = sensitiveScreenAreas
+                .filter { sensitiveScreenArea in sensitiveScreenArea.displayIndex == displayIndex }
+                .compactMap { sensitiveScreenArea in
+                    normalizedArea(
+                        of: sensitiveScreenArea.frameInDisplayPointsTopLeftOrigin,
+                        withinSourceRegionInDisplayPoints: sourceRegionInDisplayPoints
+                    )
+                }
+            guard !automaticallyHiddenAreasInNormalizedImageCoordinates.isEmpty else { return screenCapture }
+
+            var userEditsWithAutomaticAreas = screenCapture.userEdits
+            userEditsWithAutomaticAreas.automaticallyHiddenAreasInNormalizedImageCoordinates = automaticallyHiddenAreasInNormalizedImageCoordinates
+            return SentScreenImageEditing.applying(userEditsWithAutomaticAreas, to: screenCapture) ?? screenCapture
+        }
+    }
+
+    /// Where an area of the display falls in an image that shows
+    /// `sourceRegionInDisplayPoints`, in the image's normalized coordinates
+    /// (clipped to the image). Nil if it's outside the image.
+    static func normalizedArea(
+        of areaInDisplayPoints: CGRect,
+        withinSourceRegionInDisplayPoints sourceRegionInDisplayPoints: CGRect
+    ) -> CGRect? {
+        guard sourceRegionInDisplayPoints.width > 0, sourceRegionInDisplayPoints.height > 0 else { return nil }
+        let partInsideImage = areaInDisplayPoints.intersection(sourceRegionInDisplayPoints)
+        guard !partInsideImage.isNull, partInsideImage.width > 0, partInsideImage.height > 0 else { return nil }
+        return CGRect(
+            x: (partInsideImage.minX - sourceRegionInDisplayPoints.minX) / sourceRegionInDisplayPoints.width,
+            y: (partInsideImage.minY - sourceRegionInDisplayPoints.minY) / sourceRegionInDisplayPoints.height,
+            width: partInsideImage.width / sourceRegionInDisplayPoints.width,
+            height: partInsideImage.height / sourceRegionInDisplayPoints.height
+        )
+    }
+}
