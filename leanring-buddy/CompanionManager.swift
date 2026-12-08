@@ -7,6 +7,7 @@
 //  exposes observable voice state for the panel UI.
 //
 
+import ApplicationServices
 import AVFoundation
 import Combine
 import Foundation
@@ -407,26 +408,48 @@ final class CompanionManager: ObservableObject {
         guard voiceState == .idle else { return }
         let mouseStillDuration = Date().timeIntervalSince(lastMouseMovementDate)
         guard mouseStillDuration >= Self.mouseStillDurationBeforeFullScreenHideInSeconds else { return }
-        guard Self.isFullScreenWindowUnderMouse() else { return }
+
+        // Check (and log) once per still period, not twice a second.
+        guard lastFullScreenCheckMouseMovementDate != lastMouseMovementDate else { return }
+        lastFullScreenCheckMouseMovementDate = lastMouseMovementDate
+
+        let fullScreenCheck = Self.checkForFullScreenWindowUnderMouse()
+        print("🙈 Pointer hide check after \(Int(mouseStillDuration)) s still: \(fullScreenCheck.descriptionForLogs)")
+        guard fullScreenCheck.isFullScreen else { return }
         isSystemPointerHiddenWhileIdleInFullScreen = true
     }
 
-    /// True when the topmost normal app window under the mouse covers the
-    /// whole display it's on (a full-screen video or app). Uses the public
-    /// window list; reading window bounds needs no extra permission.
-    private static func isFullScreenWindowUnderMouse() -> Bool {
+    /// The mouse-movement time the full-screen check last ran for.
+    private var lastFullScreenCheckMouseMovementDate: Date?
+
+    private struct FullScreenWindowCheck {
+        let isFullScreen: Bool
+        let descriptionForLogs: String
+    }
+
+    /// Whether the topmost normal app window under the mouse is full screen.
+    /// First asks the app through Accessibility ("AXFullScreen", true for
+    /// macOS full-screen mode, which is what YouTube full screen in a
+    /// browser uses). Falls back to comparing the window's size with its
+    /// display, allowing for the camera notch: on notched MacBooks a
+    /// full-screen window starts below the notch, not at the very top.
+    private static func checkForFullScreenWindowUnderMouse() -> FullScreenWindowCheck {
         // Core Graphics global coordinates (top-left origin), the same
         // space the window list uses.
-        guard let mouseLocationInCoreGraphicsCoordinates = CGEvent(source: nil)?.location else { return false }
+        guard let mouseLocationInCoreGraphicsCoordinates = CGEvent(source: nil)?.location else {
+            return FullScreenWindowCheck(isFullScreen: false, descriptionForLogs: "no mouse location")
+        }
 
         var displayUnderMouse: CGDirectDisplayID = 0
         var matchingDisplayCount: UInt32 = 0
         guard CGGetDisplaysWithPoint(mouseLocationInCoreGraphicsCoordinates, 1, &displayUnderMouse, &matchingDisplayCount) == .success,
-              matchingDisplayCount > 0 else { return false }
+              matchingDisplayCount > 0 else {
+            return FullScreenWindowCheck(isFullScreen: false, descriptionForLogs: "no display under the mouse")
+        }
         let displayBounds = CGDisplayBounds(displayUnderMouse)
 
         guard let windowInfoList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-            return false
+            return FullScreenWindowCheck(isFullScreen: false, descriptionForLogs: "no window list")
         }
         let clickyProcessIdentifier = ProcessInfo.processInfo.processIdentifier
 
@@ -434,19 +457,55 @@ final class CompanionManager: ObservableObject {
         // under the mouse is the one the user sees there.
         for windowInfo in windowInfoList {
             guard let windowLayer = windowInfo[kCGWindowLayer as String] as? Int, windowLayer == 0 else { continue }
-            if let owningProcessIdentifier = windowInfo[kCGWindowOwnerPID as String] as? Int32,
-               owningProcessIdentifier == clickyProcessIdentifier { continue }
+            guard let owningProcessIdentifier = windowInfo[kCGWindowOwnerPID as String] as? Int32,
+                  owningProcessIdentifier != clickyProcessIdentifier else { continue }
             guard let windowBoundsDictionary = windowInfo[kCGWindowBounds as String] as? NSDictionary,
                   let windowBounds = CGRect(dictionaryRepresentation: windowBoundsDictionary as CFDictionary),
                   windowBounds.contains(mouseLocationInCoreGraphicsCoordinates) else { continue }
 
+            let owningApplicationName = windowInfo[kCGWindowOwnerName as String] as? String ?? "unknown app"
+            let isInMacOSFullScreenMode = isFocusedWindowInFullScreenMode(ofApplicationWithProcessIdentifier: owningProcessIdentifier)
+
+            // Height the camera notch takes at the top of this display (0
+            // on displays without one).
+            let notchHeightInPoints = NSScreen.screens.first(where: { screen in
+                (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayUnderMouse
+            })?.safeAreaInsets.top ?? 0
             let toleranceInPoints: CGFloat = 2
-            return windowBounds.minX <= displayBounds.minX + toleranceInPoints
-                && windowBounds.minY <= displayBounds.minY + toleranceInPoints
+            let coversWholeDisplay = windowBounds.minX <= displayBounds.minX + toleranceInPoints
+                && windowBounds.minY <= displayBounds.minY + notchHeightInPoints + toleranceInPoints
                 && windowBounds.maxX >= displayBounds.maxX - toleranceInPoints
                 && windowBounds.maxY >= displayBounds.maxY - toleranceInPoints
+
+            let descriptionForLogs = "\(owningApplicationName), AXFullScreen=\(isInMacOSFullScreenMode.map { String($0) } ?? "unknown"), window \(Int(windowBounds.width))x\(Int(windowBounds.height)) at y=\(Int(windowBounds.minY)), display \(Int(displayBounds.width))x\(Int(displayBounds.height)), notch \(Int(notchHeightInPoints))"
+            // A notch-sized gap only counts in full-screen mode, because a
+            // maximized normal window also starts below the menu bar there.
+            let isFullScreen = (isInMacOSFullScreenMode ?? false)
+                || (coversWholeDisplay && (notchHeightInPoints == 0 || isInMacOSFullScreenMode == nil))
+            return FullScreenWindowCheck(isFullScreen: isFullScreen, descriptionForLogs: descriptionForLogs)
         }
-        return false
+        return FullScreenWindowCheck(isFullScreen: false, descriptionForLogs: "no app window under the mouse")
+    }
+
+    /// Reads "AXFullScreen" from the app's focused window. Nil when the app
+    /// doesn't answer (no Accessibility permission, or it doesn't support it).
+    private static func isFocusedWindowInFullScreenMode(ofApplicationWithProcessIdentifier processIdentifier: Int32) -> Bool? {
+        let applicationElement = AXUIElementCreateApplication(processIdentifier)
+        AXUIElementSetMessagingTimeout(applicationElement, 0.1)
+
+        var focusedWindowValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(applicationElement, kAXFocusedWindowAttribute as CFString, &focusedWindowValue) == .success,
+              let focusedWindowValue,
+              CFGetTypeID(focusedWindowValue) == AXUIElementGetTypeID() else {
+            return nil
+        }
+        let focusedWindowElement = focusedWindowValue as! AXUIElement
+
+        var fullScreenValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(focusedWindowElement, "AXFullScreen" as CFString, &fullScreenValue) == .success else {
+            return nil
+        }
+        return (fullScreenValue as? Bool) ?? (fullScreenValue as? NSNumber)?.boolValue
     }
 
     /// User preference for whether the Clicky cursor should be shown.
