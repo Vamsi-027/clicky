@@ -193,6 +193,13 @@ struct BlueCursorView: View {
                 screenFrame: screenFrame
             )
 
+            // Screen drawing: rings, arrows, highlights and words the model
+            // draws while it talks (under the blue cursor).
+            ScreenDrawingMarksView(
+                screenDrawingCanvas: companionManager.screenDrawingCanvas,
+                screenFrame: screenFrame
+            )
+
             // Welcome speech bubble (first launch only)
             if isCursorOnThisScreen && showWelcome && !welcomeText.isEmpty {
                 Text(welcomeText)

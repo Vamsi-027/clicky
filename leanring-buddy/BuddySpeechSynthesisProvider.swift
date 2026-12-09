@@ -17,6 +17,19 @@ protocol BuddySpeechStream: AnyObject {
     /// Adds newly arrived reply text. Complete sentences are spoken right away.
     func pushText(_ newlyArrivedText: String)
 
+    /// Speaks one whole line as its own clip, after anything pushed before
+    /// it (a partial sentence still waiting is spoken first). Used by screen
+    /// drawing, where each `say(...)` line paces the marks drawn with it.
+    /// `onLinePlaybackScheduled` is called on the main actor once the line's
+    /// audio is queued, with when it will start playing and how long it
+    /// lasts, so marks can be drawn in step with it. If the line can't be
+    /// synthesized it is still called, right away, with an estimated length,
+    /// so the marks are drawn anyway.
+    func pushSpokenLine(
+        _ spokenLineText: String,
+        onLinePlaybackScheduled: @escaping (_ playbackStartDate: Date, _ playbackDurationInSeconds: TimeInterval) -> Void
+    )
+
     /// No more text is coming: speak whatever partial sentence is left.
     func finishInput()
 

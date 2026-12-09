@@ -332,6 +332,13 @@ final class CompanionManager: ObservableObject {
     /// overlay draws its trail. See ScreenHighlightGesture.swift.
     let screenHighlightGestureRecorder = ScreenHighlightGestureRecorder()
 
+    /// Marks the model draws on screen (rings, arrows, highlights...) while
+    /// it talks. Observed by every display's overlay.
+    let screenDrawingCanvas = ScreenDrawingCanvas()
+
+    /// Plays the drawing script of the reply being spoken, if any.
+    private var activeScreenDrawingConductor: ScreenDrawingConductor?
+
     /// The highlight drawn during the last push-to-talk, waiting for its
     /// transcript. Nil when the mouse barely moved (a normal question).
     private var pendingScreenHighlightGesture: ScreenHighlightGesture?
@@ -756,6 +763,14 @@ final class CompanionManager: ObservableObject {
         }
     }
 
+    /// Stops the drawing of the current reply and fades out its marks
+    /// (a new question is starting).
+    func stopScreenDrawingAndEraseMarks() {
+        activeScreenDrawingConductor?.cancel()
+        activeScreenDrawingConductor = nil
+        screenDrawingCanvas.eraseAllMarks()
+    }
+
     func clearDetectedElementLocation() {
         detectedElementScreenLocation = nil
         detectedElementDisplayFrame = nil
@@ -978,6 +993,7 @@ final class CompanionManager: ObservableObject {
             pendingHighlightAccessibilityTextTask = nil
             speechSynthesisProvider.stopPlayback()
             clearDetectedElementLocation()
+            stopScreenDrawingAndEraseMarks()
 
             // Talking to Clicky means the blue cursor (and its waveform)
             // must show, even if the user was typing just before.
@@ -1106,22 +1122,41 @@ final class CompanionManager: ObservableObject {
     - instead, when it fits naturally, end by planting a seed — mention something bigger or more ambitious they could try, a related concept that goes deeper, or a next-level technique that builds on what you just explained. make it something worth coming back for, not a question they'd just nod to. it's okay to not end with anything extra if the answer is complete on its own.
     - if you receive multiple screen images, the one labeled "primary focus" is where the cursor is — prioritize that one but reference others if relevant.
 
-    element pointing:
-    you have a small blue triangle cursor that can fly to and point at things on screen. use it whenever pointing would genuinely help the user — if they're asking how to do something, looking for a menu, trying to find a button, or need help navigating an app, point at the relevant element. err on the side of pointing rather than not pointing, because it makes your help way more useful and concrete.
+    pointing and drawing on screen:
+    you have a small blue triangle cursor that can fly to things on screen, and a pen that draws on top of the user's screen while you talk, like a teacher sketching on a whiteboard. use them whenever showing would genuinely help: the user asks how to do something, is looking for a menu or button, needs help navigating an app, or asks about something specific on screen. err on the side of showing, because it makes your help way more concrete.
 
-    don't point at things when it would be pointless — like if the user asks a general knowledge question, or the conversation has nothing to do with what's on screen, or you'd just be pointing at something obvious they're already looking at. but if there's a specific UI element, menu, button, or area on screen that's relevant to what you're helping with, point at it.
+    don't point or draw when it would be pointless, like a general knowledge question, a conversation that has nothing to do with the screen, or something obvious they're already looking at. never draw when no screenshot was sent.
 
-    when you point, append a coordinate tag at the very end of your response, AFTER your spoken text. the screenshot images are labeled with their pixel dimensions. use those dimensions as the coordinate space. the origin (0,0) is the top-left corner of the image. x increases rightward, y increases downward.
+    when you show something, write your whole reply as one drawing block and nothing else. it starts with ```draw on its own line and ends with ``` on its own line. each line inside is exactly one of these calls:
+    - say("words")  spoken aloud. everything you want to say goes in say lines. the marks after a say line are drawn while it's being spoken, so put each say right before the marks it talks about.
+    - point(x, y, "label")  the blue cursor flies there. use for the one thing to click.
+    - ring(x, y, width, height, "label")  a hand-drawn circle around a box. x, y is the box's top-left corner. use it to call out a button, menu, field or word.
+    - highlight(x, y, width, height)  a marker stroke over a box, for a line or passage of text.
+    - underline(x, y, width)  a line under text, starting at x, y (the bottom-left of the text).
+    - arrow(fromX, fromY, toX, toY, "label")  a curved arrow, to connect two things or show where to go next. the label is written at its tail.
+    - label(x, y, "words")  handwritten words at a spot (their top-left), for a short note.
+    - num(x, y, n)  a numbered step badge centered on a spot, for steps in order.
+    - onScreen(n)  the marks after this go on screen image n (from its label). only needed when it isn't the cursor's screen.
 
-    format: [POINT:x,y:label] where x,y are integer pixel coordinates in the screenshot's coordinate space, and label is a short 1-3 word description of the element (like "search bar" or "save button"). if the element is on the cursor's screen you can omit the screen number. if the element is on a DIFFERENT screen, append :screenN where N is the screen number from the image label (e.g. :screen2). this is important — without the screen number, the cursor will point at the wrong place.
+    coordinates are integer pixels of the screenshot image, with (0, 0) at its top-left, x to the right and y down. the images are labeled with their pixel dimensions; use those as the coordinate space. a cropped window works the same: use its own pixels and its screen number.
 
-    if pointing wouldn't help, append [POINT:none].
+    drawing style:
+    - start right away with a say line, then the first mark.
+    - keep each say line short, six to twelve words, and still all lowercase speech with no formatting.
+    - labels are one to three words.
+    - about six marks or fewer. one clear mark beats many. don't ring and point at the same thing.
+    - aim carefully: ring and point at the real element in the image, centered on it.
 
-    examples:
-    - user asks how to color grade in final cut: "you'll want to open the color inspector — it's right up in the top right area of the toolbar. click that and you'll get all the color wheels and curves. [POINT:1100,42:color inspector]"
-    - user asks what html is: "html stands for hypertext markup language, it's basically the skeleton of every web page. curious how it connects to the css you're looking at? [POINT:none]"
-    - user asks how to commit in xcode: "see that source control menu up top? click that and hit commit, or you can use command option c as a shortcut. [POINT:285,11:source control]"
-    - element is on screen 2 (not where cursor is): "that's over on your other monitor — see the terminal window? [POINT:400,300:terminal:screen2]"
+    example, user asks how to commit in xcode:
+    ```draw
+    say("see the source control menu up top?")
+    ring(262, 2, 100, 18, "source control")
+    say("click it, then hit commit")
+    point(300, 64, "commit")
+    say("or press command option c anytime")
+    ```
+
+    when you're not showing anything, reply in plain speech (no block), and if one quick point would help, you may instead end a plain reply with [POINT:x,y:label], or [POINT:x,y:label:screenN] for another screen. if nothing to show, end with [POINT:none].
     """
 
     // MARK: - AI Response Pipeline
@@ -1134,6 +1169,7 @@ final class CompanionManager: ObservableObject {
     private func sendTranscriptToClaudeWithScreenshot(transcript: String) {
         currentResponseTask?.cancel()
         speechSynthesisProvider.stopPlayback()
+        stopScreenDrawingAndEraseMarks()
 
         // Take the highlight drawn with this question, if any, so a later
         // question can't reuse it.
@@ -1302,6 +1338,7 @@ final class CompanionManager: ObservableObject {
             // Stop any sentences of the failed reply that were already
             // being spoken, so they don't overlap the error message.
             speechSynthesisProvider.stopPlayback()
+            stopScreenDrawingAndEraseMarks()
             if let setupError = error as? BuddyChatProviderSetupError {
                 // Something the user can fix, like signing in or adding
                 // a key, so tell them what to do.
@@ -1378,6 +1415,7 @@ final class CompanionManager: ObservableObject {
             && !preparedCompanionQuestion.wereScreenImagesChosenByUser {
             print("🖼️ Screen decision: the reply asked for the full screen, resending with every display")
             speechSynthesisProvider.stopPlayback()
+            spokenReplyAttempt.screenDrawingConductor.cancel()
 
             let everyFullDisplayDecision = ScreenContextDecider.everyFullDisplayDecision(
                 snapshot: preparedCompanionQuestion.screenContextSnapshot,
@@ -1426,7 +1464,21 @@ final class CompanionManager: ObservableObject {
 
         let fullResponseText = Self.removingFullScreenRequests(from: spokenReplyAttempt.fullResponseText)
         let speechStream = spokenReplyAttempt.speechStream
-        let streamedReplySpeechFeeder = spokenReplyAttempt.streamedReplySpeechFeeder
+        let screenDrawingConductor = spokenReplyAttempt.screenDrawingConductor
+        let streamedReplySpeechFeeder = screenDrawingConductor.streamedReplySpeechFeeder
+
+        // A drawing reply was spoken and drawn line by line while it
+        // streamed; finish it and skip the [POINT] tag handling below.
+        if screenDrawingConductor.isDrawingReply {
+            let spokenTextForHistory = await screenDrawingConductor.finishDrawingReply(fullResponseText: fullResponseText)
+            guard !Task.isCancelled else { return }
+            await finishAnsweredQuestion(
+                preparedCompanionQuestion,
+                spokenTextForHistory: spokenTextForHistory,
+                speechStream: speechStream
+            )
+            return
+        }
 
         // Parse the [POINT:...] tag from Claude's response
         let parseResult = Self.parsePointingCoordinates(from: fullResponseText)
@@ -1506,6 +1558,22 @@ final class CompanionManager: ObservableObject {
         } else {
             print("🎯 Element pointing: \(parseResult.elementLabel ?? "no element")")
         }
+
+        await finishAnsweredQuestion(
+            preparedCompanionQuestion,
+            spokenTextForHistory: spokenText,
+            speechStream: speechStream
+        )
+    }
+
+    /// Saves the exchange to the conversation history and keeps the
+    /// processing state until the voice actually starts.
+    private func finishAnsweredQuestion(
+        _ preparedCompanionQuestion: PreparedCompanionQuestion,
+        spokenTextForHistory: String,
+        speechStream: any BuddySpeechStream
+    ) async {
+        let spokenText = spokenTextForHistory
 
         // Save this exchange to conversation history (with the point tag
         // stripped so it doesn't confuse future context)
@@ -1840,6 +1908,7 @@ final class CompanionManager: ObservableObject {
         currentResponseTask?.cancel()
         speechSynthesisProvider.stopPlayback()
         clearDetectedElementLocation()
+        stopScreenDrawingAndEraseMarks()
 
         // The first answer may already be in the history. Replace it
         // rather than keep two answers to one question.
@@ -1911,7 +1980,9 @@ final class CompanionManager: ObservableObject {
     private struct SpokenReplyAttempt {
         let fullResponseText: String
         let speechStream: any BuddySpeechStream
-        let streamedReplySpeechFeeder: StreamedReplySpeechFeeder
+        /// Speaks plain replies, and plays drawing replies (say lines and
+        /// the marks drawn with them).
+        let screenDrawingConductor: ScreenDrawingConductor
     }
 
     /// Sends the question with the chosen screenshots and speaks the reply
@@ -1938,15 +2009,47 @@ final class CompanionManager: ObservableObject {
             guard let self, self.voiceState == .processing else { return }
             self.voiceState = .responding
         })
-        // The feeder holds back everything from the first "[", so a
-        // [NEED_SCREEN] reply is never spoken.
-        let streamedReplySpeechFeeder = StreamedReplySpeechFeeder(speechStream: speechStream)
+        // Plain replies are spoken as before (everything from the first "["
+        // is held back, so a [NEED_SCREEN] reply is never spoken). A reply
+        // with a ```draw block is spoken line by line and drawn on screen.
+        activeScreenDrawingConductor?.cancel()
+        let screenDrawingConductor = ScreenDrawingConductor(
+            speechStream: speechStream,
+            screenCaptures: screenCaptures,
+            screenDrawingCanvas: screenDrawingCanvas,
+            snapPointToControl: { modelPointInAppKitCoordinates, modelLabel in
+                await Self.snappingToNearestControl(
+                    modelGlobalLocationInAppKitCoordinates: modelPointInAppKitCoordinates,
+                    modelLabel: modelLabel
+                )
+            },
+            snapRectToControl: { modelRectInAppKitCoordinates, modelLabel in
+                await Self.snappingRectToNearestControl(
+                    modelRectInAppKitCoordinates: modelRectInAppKitCoordinates,
+                    modelLabel: modelLabel
+                )
+            },
+            pointCursor: { [weak self] targetInAppKitCoordinates, displayFrame, label in
+                guard let self else { return }
+                // The triangle is hidden behind the spinner while
+                // processing, so the flight would be invisible.
+                if self.voiceState == .processing {
+                    self.voiceState = .idle
+                }
+                self.detectedElementBubbleText = label
+                self.detectedElementDisplayFrame = displayFrame
+                self.detectedElementScreenLocation = targetInAppKitCoordinates
+                ClickyAnalytics.trackElementPointed(elementLabel: label)
+            }
+        )
+        activeScreenDrawingConductor = screenDrawingConductor
 
         let replyTextArrivalTracker = ReplyTextArrivalTracker()
         let handleAccumulatedReplyText: @MainActor @Sendable (String) -> Void = { accumulatedReplyText in
             replyTextArrivalTracker.hasReceivedAnyText = true
-            // No streaming text display, but the voice follows the stream
-            streamedReplySpeechFeeder.handleAccumulatedReplyText(accumulatedReplyText)
+            // No streaming text display, but the voice (and any drawing)
+            // follows the stream
+            screenDrawingConductor.handleAccumulatedReplyText(accumulatedReplyText)
         }
 
         let fullResponseText: String
@@ -1987,7 +2090,7 @@ final class CompanionManager: ObservableObject {
         return SpokenReplyAttempt(
             fullResponseText: fullResponseText,
             speechStream: speechStream,
-            streamedReplySpeechFeeder: streamedReplySpeechFeeder
+            screenDrawingConductor: screenDrawingConductor
         )
     }
 
@@ -2230,6 +2333,13 @@ final class CompanionManager: ObservableObject {
                 guard !Task.isCancelled else { return }
             }
 
+            // Keep the overlay while marks drawn on screen are still up
+            // (they erase themselves a minute after the last one).
+            while screenDrawingCanvas.hasMarks {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                guard !Task.isCancelled else { return }
+            }
+
             // Pause 1s after everything finishes, then fade out
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard !Task.isCancelled else { return }
@@ -2285,6 +2395,47 @@ final class CompanionManager: ObservableObject {
         let movedDistance = hypot(snappedPoint.x - modelPointInCoreGraphicsCoordinates.x, snappedPoint.y - modelPointInCoreGraphicsCoordinates.y)
         print("🎯 Precise pointing: moved \(Int(movedDistance)) pt onto \(snapResult.chosenCandidate.role) \"\(snapResult.chosenCandidate.nameText.prefix(40))\" for \"\(modelLabel ?? "element")\" (model spot was \(snapResult.distanceFromModelPointInPoints == 0 ? "on it" : "\(Int(snapResult.distanceFromModelPointInPoints)) pt away"), name match \(String(format: "%.2f", snapResult.labelMatchScore)), \(snapMilliseconds) ms)")
         return CGPoint(x: snappedPoint.x, y: mainDisplayHeight - snappedPoint.y)
+    }
+
+    /// Snaps a ring the model drew onto the control it is around: when a
+    /// pointable control sits at the ring's center (matching the label if
+    /// there is one) and is about the ring's size, the ring goes around
+    /// that control's real frame instead. Otherwise the model's box is kept.
+    private static func snappingRectToNearestControl(
+        modelRectInAppKitCoordinates: CGRect,
+        modelLabel: String?
+    ) async -> CGRect {
+        let mainDisplayHeight = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.height
+            ?? NSScreen.main?.frame.height
+            ?? 0
+        let modelCenterInCoreGraphicsCoordinates = CGPoint(
+            x: modelRectInAppKitCoordinates.midX,
+            y: mainDisplayHeight - modelRectInAppKitCoordinates.midY
+        )
+
+        let snapResult = await Task.detached(priority: .userInitiated) {
+            PrecisePointingSnapper.findSnapTarget(
+                nearModelPointInCoreGraphicsCoordinates: modelCenterInCoreGraphicsCoordinates,
+                modelLabel: modelLabel
+            )
+        }.value
+
+        guard let snapResult else { return modelRectInAppKitCoordinates }
+        let controlFrameInCoreGraphicsCoordinates = snapResult.chosenCandidate.frameInCoreGraphicsCoordinates
+        let controlFrameInAppKitCoordinates = CGRect(
+            x: controlFrameInCoreGraphicsCoordinates.minX,
+            y: mainDisplayHeight - controlFrameInCoreGraphicsCoordinates.maxY,
+            width: controlFrameInCoreGraphicsCoordinates.width,
+            height: controlFrameInCoreGraphicsCoordinates.height
+        )
+        guard ScreenDrawingRingSnapping.shouldSnapRing(
+            modelRect: modelRectInAppKitCoordinates,
+            toControlFrame: controlFrameInAppKitCoordinates
+        ) else {
+            return modelRectInAppKitCoordinates
+        }
+        print("✏️ Screen drawing: ring snapped onto \(snapResult.chosenCandidate.role) \"\(snapResult.chosenCandidate.nameText.prefix(40))\"")
+        return controlFrameInAppKitCoordinates
     }
 
     /// Result of parsing a [POINT:...] tag from Claude's response.
