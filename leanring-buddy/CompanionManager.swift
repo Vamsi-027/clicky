@@ -1485,10 +1485,19 @@ final class CompanionManager: ObservableObject {
             let appKitY = displayHeight - displayLocalY
 
             // Convert display-local coords to global screen coords
-            let globalLocation = CGPoint(
+            let modelGlobalLocation = CGPoint(
                 x: displayLocalX + displayFrame.origin.x,
                 y: appKitY + displayFrame.origin.y
             )
+
+            // Precise pointing: move onto the real control near the
+            // model's spot, using what the app reports through
+            // Accessibility. Keeps the model's spot when nothing fits.
+            let globalLocation = await Self.snappingToNearestControl(
+                modelGlobalLocationInAppKitCoordinates: modelGlobalLocation,
+                modelLabel: parseResult.elementLabel
+            )
+            guard !Task.isCancelled else { return }
 
             detectedElementScreenLocation = globalLocation
             detectedElementDisplayFrame = displayFrame
@@ -2242,6 +2251,41 @@ final class CompanionManager: ObservableObject {
     }
 
     // MARK: - Point Tag Parsing
+
+    /// Runs PrecisePointingSnapper off the main thread and converts between
+    /// AppKit coordinates (bottom-left origin, used by the overlay) and
+    /// Core Graphics coordinates (top-left origin, used by Accessibility).
+    private static func snappingToNearestControl(
+        modelGlobalLocationInAppKitCoordinates: CGPoint,
+        modelLabel: String?
+    ) async -> CGPoint {
+        let mainDisplayHeight = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.height
+            ?? NSScreen.main?.frame.height
+            ?? 0
+        let modelPointInCoreGraphicsCoordinates = CGPoint(
+            x: modelGlobalLocationInAppKitCoordinates.x,
+            y: mainDisplayHeight - modelGlobalLocationInAppKitCoordinates.y
+        )
+
+        let snapStartDate = Date()
+        let snapResult = await Task.detached(priority: .userInitiated) {
+            PrecisePointingSnapper.findSnapTarget(
+                nearModelPointInCoreGraphicsCoordinates: modelPointInCoreGraphicsCoordinates,
+                modelLabel: modelLabel
+            )
+        }.value
+        let snapMilliseconds = Int(Date().timeIntervalSince(snapStartDate) * 1000)
+
+        guard let snapResult else {
+            print("🎯 Precise pointing: no control near \"\(modelLabel ?? "element")\", kept the model's spot (\(snapMilliseconds) ms)")
+            return modelGlobalLocationInAppKitCoordinates
+        }
+
+        let snappedPoint = snapResult.snappedPointInCoreGraphicsCoordinates
+        let movedDistance = hypot(snappedPoint.x - modelPointInCoreGraphicsCoordinates.x, snappedPoint.y - modelPointInCoreGraphicsCoordinates.y)
+        print("🎯 Precise pointing: moved \(Int(movedDistance)) pt onto \(snapResult.chosenCandidate.role) \"\(snapResult.chosenCandidate.nameText.prefix(40))\" for \"\(modelLabel ?? "element")\" (model spot was \(snapResult.distanceFromModelPointInPoints == 0 ? "on it" : "\(Int(snapResult.distanceFromModelPointInPoints)) pt away"), name match \(String(format: "%.2f", snapResult.labelMatchScore)), \(snapMilliseconds) ms)")
+        return CGPoint(x: snappedPoint.x, y: mainDisplayHeight - snappedPoint.y)
+    }
 
     /// Result of parsing a [POINT:...] tag from Claude's response.
     struct PointingParseResult {
