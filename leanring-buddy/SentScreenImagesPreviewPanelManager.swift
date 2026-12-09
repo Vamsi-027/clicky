@@ -225,6 +225,9 @@ final class SentScreenImagesPreviewPanelManager {
         sentScreenImagesPanel.isOpaque = false
         sentScreenImagesPanel.backgroundColor = .clear
         sentScreenImagesPanel.hasShadow = true
+        // Light like the menu bar panel, whatever the system appearance, so
+        // the translucent material matches the strip's white wash.
+        sentScreenImagesPanel.appearance = NSAppearance(named: .aqua)
         sentScreenImagesPanel.ignoresMouseEvents = false
         sentScreenImagesPanel.hidesOnDeactivate = false
         sentScreenImagesPanel.becomesKeyOnlyIfNeeded = true
@@ -263,5 +266,10 @@ final class SentScreenImagesPreviewPanelManager {
             NSRect(x: panelOriginX, y: panelOriginY, width: panelWidth, height: panelHeight),
             display: true
         )
+        // The shadow follows the strip's rounded shape only once it is
+        // recomputed for the new content.
+        DispatchQueue.main.async {
+            previewPanel.invalidateShadow()
+        }
     }
 }

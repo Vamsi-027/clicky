@@ -17,9 +17,10 @@
 import AVFoundation
 import SwiftUI
 
-/// Colors, sizes and fonts used only by the menu bar panel. The rest of the
-/// app keeps the dark `DS` tokens; the panel is the one light surface.
-private enum ClickyPanelStyle {
+/// Colors, sizes and fonts for Clicky's light surfaces: the menu bar panel
+/// and the strip of sent images with its editor. The rest of the app keeps
+/// the dark `DS` tokens.
+enum ClickyPanelStyle {
     static let panelWidth: CGFloat = 340
     static let panelCornerRadius: CGFloat = 14
     static let rowCornerRadius: CGFloat = 8
@@ -787,7 +788,7 @@ struct CompanionPanelView: View {
 /// Clicky's blue cursor triangle, the same shape and tilt as the cursor on
 /// screen. It gives a small hop when hovered and breathes while Clicky is
 /// listening or answering, so the panel feels alive without decoration.
-private struct ClickyBrandMark: View {
+struct ClickyBrandMark: View {
     let voiceState: CompanionVoiceState
 
     @State private var isHovering: Bool = false
@@ -1116,7 +1117,7 @@ private struct PanelCompactButton: View {
     }
 }
 
-private struct PanelFilledButtonStyle: ButtonStyle {
+struct PanelFilledButtonStyle: ButtonStyle {
     let cornerRadius: CGFloat
 
     func makeBody(configuration: Configuration) -> some View {
@@ -1163,7 +1164,7 @@ private struct PanelActionBarButton: View {
 }
 
 /// The round close button in the header.
-private struct PanelIconButton: View {
+struct PanelIconButton: View {
     let systemImageName: String
     let helpText: String
     let action: () -> Void
@@ -1213,7 +1214,7 @@ private extension View {
 
 /// NSVisualEffectView behind the panel so it is translucent like a native
 /// menu or Raycast's window. Always the light appearance.
-private struct PanelVisualEffectBackground: NSViewRepresentable {
+struct PanelVisualEffectBackground: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let visualEffectView = NSVisualEffectView()
         visualEffectView.material = .popover
