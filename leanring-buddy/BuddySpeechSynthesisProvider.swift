@@ -62,10 +62,13 @@ enum BuddySpeechSynthesisProviderFactory {
 
 /// Bridges a chat provider's streamed reply into a speech stream.
 ///
-/// Chat providers report the whole reply so far on every update, and the
-/// reply may end with a `[POINT:...]` tag that must never be spoken. This
-/// keeps track of how much speakable text was already pushed and holds back
-/// everything from the first "[" onward until the reply is complete.
+/// Chat providers report the whole reply so far on every update. The reply
+/// may contain things that must never be spoken: a `[POINT:...]` or
+/// `[NEED_SCREEN]` tag, markdown links and inline citations from web search,
+/// bare URLs and markdown symbols. `SpeakableReplyText` removes those and
+/// holds back anything that hasn't finished arriving (an open "[" or "(",
+/// a word that may become an address), and this keeps track of how much
+/// speakable text was already pushed.
 @MainActor
 final class StreamedReplySpeechFeeder {
     private let speechStream: any BuddySpeechStream
@@ -77,31 +80,30 @@ final class StreamedReplySpeechFeeder {
 
     /// Call with the full reply text received so far.
     func handleAccumulatedReplyText(_ accumulatedReplyText: String) {
-        let speakableReplyTextSoFar: String
-        if let pointTagStartIndex = accumulatedReplyText.firstIndex(of: "[") {
-            speakableReplyTextSoFar = String(accumulatedReplyText[..<pointTagStartIndex])
-        } else {
-            speakableReplyTextSoFar = accumulatedReplyText
-        }
+        let speakableReplyTextSoFar = SpeakableReplyText.speakableTextSoFar(fromPartialReplyText: accumulatedReplyText)
         pushTextBeyondWhatWasAlreadyPushed(speakableReplyTextSoFar)
     }
 
     /// Call once the reply is complete, with the reply text that should be
     /// spoken (the `[POINT:...]` tag already removed). Speaks anything that
-    /// was held back, such as a "[" that turned out not to start the tag,
-    /// then lets the stream speak its final partial sentence.
+    /// was held back, such as a "[" that turned out not to start a tag or
+    /// link, then lets the stream speak its final partial sentence.
     func finishReply(finalSpokenText: String) {
-        pushTextBeyondWhatWasAlreadyPushed(finalSpokenText)
+        let speakableFinalText = SpeakableReplyText.speakableText(fromReplyText: finalSpokenText)
+        pushTextBeyondWhatWasAlreadyPushed(speakableFinalText)
         speechStream.finishInput()
     }
 
     private func pushTextBeyondWhatWasAlreadyPushed(_ speakableText: String) {
-        // Chat replies only ever grow, so new text is whatever extends past
-        // what we already pushed. Anything else (shorter, or a rewrite) has
-        // nothing new to speak.
-        guard speakableText.count > speakableTextAlreadyPushed.count,
-              speakableText.hasPrefix(speakableTextAlreadyPushed) else {
-            return
+        guard speakableText.count > speakableTextAlreadyPushed.count else { return }
+
+        // Speakable text normally only grows, so new text is whatever
+        // extends past what we already pushed. Rarely, cleaning a longer
+        // reply changes text that was already spoken (an unusual mix of
+        // brackets). Spoken audio can't be taken back, so carry on from the
+        // same length instead of going silent for the rest of the reply.
+        if !speakableText.hasPrefix(speakableTextAlreadyPushed) {
+            print("🔊 Speakable reply text changed behind what was already spoken; continuing from the same length")
         }
         let newlyArrivedSpeakableText = String(speakableText.dropFirst(speakableTextAlreadyPushed.count))
         speakableTextAlreadyPushed = speakableText
