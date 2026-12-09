@@ -139,8 +139,9 @@ final class ScreenDrawingCanvas: ObservableObject {
     @Published private(set) var erasingStartDate: Date?
 
     static let eraseDurationInSeconds: TimeInterval = 0.45
-    /// Marks erase themselves this long after the last one finished drawing.
-    static let marksStayOnScreenInSeconds: TimeInterval = 60
+    /// Marks erase themselves this long after the last one finished drawing
+    /// Short, so the drawing never sits over what the user is working on.
+    static let marksStayOnScreenInSeconds: TimeInterval = 3
 
     private var nextMarkIdentifier = 0
     private var stopAnimatingTask: Task<Void, Never>?

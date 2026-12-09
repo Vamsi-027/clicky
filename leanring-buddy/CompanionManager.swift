@@ -2334,7 +2334,7 @@ final class CompanionManager: ObservableObject {
             }
 
             // Keep the overlay while marks drawn on screen are still up
-            // (they erase themselves a minute after the last one).
+            // (they erase themselves 3 s after the last one is drawn).
             while screenDrawingCanvas.hasMarks {
                 try? await Task.sleep(nanoseconds: 200_000_000)
                 guard !Task.isCancelled else { return }
