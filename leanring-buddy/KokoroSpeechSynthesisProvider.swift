@@ -163,7 +163,7 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
             pcmFormat: kokoroOutputAudioFormat,
             frameCapacity: AVAudioFrameCount(sampleCount)
         ), let clipChannelSamples = clipAudioBuffer.floatChannelData?[0] else {
-            return
+            return nil
         }
         clipAudioBuffer.frameLength = AVAudioFrameCount(sampleCount)
         synthesizedSamples.withUnsafeBufferPointer { synthesizedSamplesPointer in
