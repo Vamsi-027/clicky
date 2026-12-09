@@ -78,6 +78,12 @@ struct CompanionPanelView: View {
 
                 neverSendListSection
                     .padding(.horizontal, 16)
+
+                Spacer()
+                    .frame(height: 8)
+
+                drawingSoundsToggleRow
+                    .padding(.horizontal, 16)
             }
 
             // Show Clicky toggle — hidden for now
@@ -648,6 +654,44 @@ struct CompanionPanelView: View {
             Toggle("", isOn: Binding(
                 get: { companionManager.isHidingSensitiveInfoBeforeSending },
                 set: { companionManager.setHidingSensitiveInfoBeforeSending($0) }
+            ))
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .tint(DS.Colors.accent)
+            .scaleEffect(0.8)
+            .pointerCursor()
+        }
+        .padding(.vertical, 4)
+    }
+
+    // MARK: - Drawing Sounds Toggle
+
+    /// Off by default: soft sounds as Clicky draws on screen. See
+    /// ScreenDrawingPenSound in ScreenDrawingConductor.swift.
+    private var drawingSoundsToggleRow: some View {
+        HStack {
+            HStack(spacing: 8) {
+                Image(systemName: "pencil.and.scribble")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(DS.Colors.textTertiary)
+                    .frame(width: 16)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Drawing sounds")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(DS.Colors.textSecondary)
+
+                    Text("Soft pen sounds while Clicky draws on screen")
+                        .font(.system(size: 11))
+                        .foregroundColor(DS.Colors.textTertiary)
+                }
+            }
+
+            Spacer()
+
+            Toggle("", isOn: Binding(
+                get: { companionManager.isPlayingDrawingSounds },
+                set: { companionManager.setPlayingDrawingSounds($0) }
             ))
             .toggleStyle(.switch)
             .labelsHidden()

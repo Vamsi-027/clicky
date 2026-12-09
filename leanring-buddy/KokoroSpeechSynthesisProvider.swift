@@ -57,6 +57,11 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
     /// miscount the clips of the next reply.
     private var playbackGeneration = 0
 
+    /// When the last clip queued on the player node will finish playing.
+    /// A new clip starts then (or right away if the queue already ran dry),
+    /// which is how screen drawing knows when each spoken line begins.
+    private var queuedAudioEndDate = Date.distantPast
+
     /// The reply currently being spoken, if any.
     private var activeSpeechStream: KokoroSpeechStream?
 
@@ -98,6 +103,7 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
 
         playbackGeneration += 1
         scheduledClipCountStillPlaying = 0
+        queuedAudioEndDate = .distantPast
         if hasConnectedPlaybackPlayerNode {
             // Stopping the player node also drops every clip queued on it.
             playbackPlayerNode.stop()
@@ -145,8 +151,10 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
 
     /// Queues one synthesized sentence on the player node. Queued clips play
     /// back to back, so the next sentence starts as soon as this one ends.
-    private func schedulePlayback(ofSamples synthesizedSamples: [Float]) throws {
-        guard !synthesizedSamples.isEmpty else { return }
+    /// Returns when the clip will start playing and how long it lasts.
+    @discardableResult
+    private func schedulePlayback(ofSamples synthesizedSamples: [Float]) throws -> ScheduledSpeechClipTiming? {
+        guard !synthesizedSamples.isEmpty else { return nil }
 
         try startPlaybackAudioEngineIfNeeded()
 
@@ -155,7 +163,7 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
             pcmFormat: kokoroOutputAudioFormat,
             frameCapacity: AVAudioFrameCount(sampleCount)
         ), let clipChannelSamples = clipAudioBuffer.floatChannelData?[0] else {
-            return
+            return nil
         }
         clipAudioBuffer.frameLength = AVAudioFrameCount(sampleCount)
         synthesizedSamples.withUnsafeBufferPointer { synthesizedSamplesPointer in
@@ -177,6 +185,14 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
         if !playbackPlayerNode.isPlaying {
             playbackPlayerNode.play()
         }
+
+        let clipDurationInSeconds = Double(sampleCount) / kokoroOutputAudioFormat.sampleRate
+        let clipPlaybackStartDate = max(Date(), queuedAudioEndDate)
+        queuedAudioEndDate = clipPlaybackStartDate.addingTimeInterval(clipDurationInSeconds)
+        return ScheduledSpeechClipTiming(
+            playbackStartDate: clipPlaybackStartDate,
+            playbackDurationInSeconds: clipDurationInSeconds
+        )
     }
 
     private func handleScheduledClipFinishedPlaying(generationWhenScheduled: Int) {
@@ -210,6 +226,20 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
     }
 }
 
+/// When a queued clip will start playing, and for how long.
+struct ScheduledSpeechClipTiming {
+    let playbackStartDate: Date
+    let playbackDurationInSeconds: TimeInterval
+}
+
+/// One piece of text for the synthesis worker: a sentence of a normal reply,
+/// or a whole `say(...)` line of a drawing reply that wants to know when it
+/// plays.
+private struct KokoroSpeechTextChunk {
+    let text: String
+    let onPlaybackScheduled: ((Date, TimeInterval) -> Void)?
+}
+
 /// One spoken reply. Text is pushed in as the chat reply streams, split into
 /// sentences, and each sentence is synthesized and queued for playback in
 /// order by a single worker task, so sentence two is synthesized while
@@ -217,7 +247,7 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
 @MainActor
 final class KokoroSpeechStream: BuddySpeechStream {
     private var sentenceChunker = SpokenSentenceChunker()
-    private let textChunkContinuation: AsyncStream<String>.Continuation
+    private let textChunkContinuation: AsyncStream<KokoroSpeechTextChunk>.Continuation
     private var synthesisWorkerTask: Task<Void, Never>?
 
     /// True until the worker has synthesized and queued every sentence (or
@@ -231,30 +261,39 @@ final class KokoroSpeechStream: BuddySpeechStream {
 
     init(
         synthesizeSamplesForTextChunk: @escaping (String) async throws -> [Float],
-        playSynthesizedSamples: @escaping ([Float]) throws -> Void,
+        playSynthesizedSamples: @escaping ([Float]) throws -> ScheduledSpeechClipTiming?,
         onFirstAudioStarted: @escaping () -> Void
     ) {
         self.onFirstAudioStarted = onFirstAudioStarted
 
-        let (textChunkStream, textChunkContinuation) = AsyncStream<String>.makeStream()
+        let (textChunkStream, textChunkContinuation) = AsyncStream<KokoroSpeechTextChunk>.makeStream()
         self.textChunkContinuation = textChunkContinuation
 
         synthesisWorkerTask = Task { [weak self] in
             for await textChunk in textChunkStream {
                 if Task.isCancelled { break }
                 do {
-                    let synthesizedSamples = try await synthesizeSamplesForTextChunk(textChunk)
+                    let synthesizedSamples = try await synthesizeSamplesForTextChunk(textChunk.text)
                     // The user may have pressed push-to-talk again while this
                     // sentence was being synthesized; don't play it then.
                     try Task.checkCancellation()
-                    try playSynthesizedSamples(synthesizedSamples)
+                    let scheduledClipTiming = try playSynthesizedSamples(synthesizedSamples)
                     self?.markFirstAudioStartedIfNeeded()
+                    if let onPlaybackScheduled = textChunk.onPlaybackScheduled {
+                        if let scheduledClipTiming {
+                            onPlaybackScheduled(scheduledClipTiming.playbackStartDate, scheduledClipTiming.playbackDurationInSeconds)
+                        } else {
+                            onPlaybackScheduled(Date(), KokoroSpeechStream.estimatedSpeakingDuration(of: textChunk.text))
+                        }
+                    }
                 } catch is CancellationError {
                     break
                 } catch {
-                    // Skip this sentence and keep speaking the rest.
-                    print("⚠️ Kokoro TTS: could not speak \"\(textChunk.prefix(40))\": \(error)")
+                    // Skip this sentence and keep speaking the rest. A drawing
+                    // line still gets its marks, paced to a guessed length.
+                    print("⚠️ Kokoro TTS: could not speak \"\(textChunk.text.prefix(40))\": \(error)")
                     self?.mostRecentSynthesisError = error
+                    textChunk.onPlaybackScheduled?(Date(), KokoroSpeechStream.estimatedSpeakingDuration(of: textChunk.text))
                 }
             }
             self?.markFinishedProducingAudio()
@@ -263,15 +302,40 @@ final class KokoroSpeechStream: BuddySpeechStream {
 
     func pushText(_ newlyArrivedText: String) {
         for completedTextChunk in sentenceChunker.appendTextAndTakeCompletedChunks(newlyArrivedText) {
-            textChunkContinuation.yield(completedTextChunk)
+            textChunkContinuation.yield(KokoroSpeechTextChunk(text: completedTextChunk, onPlaybackScheduled: nil))
         }
+    }
+
+    func pushSpokenLine(
+        _ spokenLineText: String,
+        onLinePlaybackScheduled: @escaping (_ playbackStartDate: Date, _ playbackDurationInSeconds: TimeInterval) -> Void
+    ) {
+        // Anything pushed before this line is spoken first, in order.
+        if let waitingPartialSentence = sentenceChunker.takeRemainingTextAsFinalChunk() {
+            textChunkContinuation.yield(KokoroSpeechTextChunk(text: waitingPartialSentence, onPlaybackScheduled: nil))
+        }
+        let trimmedSpokenLineText = spokenLineText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSpokenLineText.isEmpty else {
+            onLinePlaybackScheduled(Date(), 0)
+            return
+        }
+        // Drawing lines are short (the prompt asks for 6 to 12 words), so
+        // each one is synthesized whole. Its marks are paced to its length.
+        textChunkContinuation.yield(KokoroSpeechTextChunk(text: trimmedSpokenLineText, onPlaybackScheduled: onLinePlaybackScheduled))
     }
 
     func finishInput() {
         if let finalTextChunk = sentenceChunker.takeRemainingTextAsFinalChunk() {
-            textChunkContinuation.yield(finalTextChunk)
+            textChunkContinuation.yield(KokoroSpeechTextChunk(text: finalTextChunk, onPlaybackScheduled: nil))
         }
         textChunkContinuation.finish()
+    }
+
+    /// A rough speaking length (about 2.7 words a second) for a line whose
+    /// audio failed, so its marks are still paced like speech.
+    nonisolated static func estimatedSpeakingDuration(of spokenText: String) -> TimeInterval {
+        let wordCount = spokenText.split(whereSeparator: { $0.isWhitespace }).count
+        return max(0.8, Double(wordCount) / 2.7)
     }
 
     func waitUntilFirstAudioStarts() async throws {

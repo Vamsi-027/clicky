@@ -1,0 +1,953 @@
+//
+//  ScreenDrawingCanvas.swift
+//  leanring-buddy
+//
+//  What screen drawing has on screen, and how it is drawn. Marks live in
+//  AppKit global coordinates (bottom-left origin) so one list serves every
+//  display: each display's overlay draws the marks that fall on it.
+//
+//  Each mark has a start date (when the voice reaches it) and a reveal
+//  duration: the stroke is drawn like a pen moving along it (a trimmed
+//  path), so no animation state lives in the view, just dates. The overlay
+//  redraws only while something is being revealed or erased.
+//
+
+import AppKit
+import Combine
+import SwiftUI
+
+/// The shape of one mark, in AppKit global coordinates.
+nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
+    /// Small ring under the blue cursor when it points at something.
+    case pointRing(center: CGPoint)
+    case ring(rect: CGRect, label: String?)
+    case highlight(rect: CGRect)
+    /// `start` is the left end of the line (just under the text).
+    case underline(start: CGPoint, width: CGFloat)
+    case arrow(from: CGPoint, to: CGPoint, label: String?)
+    /// `topLeft` is where the first letter starts.
+    case label(topLeft: CGPoint, text: String)
+    case stepNumber(center: CGPoint, number: Int)
+    /// Dashed box around an area.
+    case frame(rect: CGRect, label: String?)
+    /// Smooth line through the points, in order.
+    case trace(points: [CGPoint], label: String?)
+    /// Handwriting written letter by letter; `topLeft` is where it starts.
+    case write(topLeft: CGPoint, text: String)
+    /// Note card; `topLeft` is its top-left corner.
+    case sticky(topLeft: CGPoint, text: String)
+    case check(center: CGPoint)
+    case cross(center: CGPoint)
+    /// Everything except this box is dimmed, on every display.
+    case spotlight(rect: CGRect)
+
+    /// The same shape in a display overlay's view coordinates (top-left
+    /// origin of that display).
+    func convertedToView(ofScreenFrame screenFrame: CGRect) -> ScreenDrawingMarkShape {
+        func viewPoint(_ appKitPoint: CGPoint) -> CGPoint {
+            CGPoint(x: appKitPoint.x - screenFrame.minX, y: screenFrame.maxY - appKitPoint.y)
+        }
+        func viewRect(_ appKitRect: CGRect) -> CGRect {
+            CGRect(
+                x: appKitRect.minX - screenFrame.minX,
+                y: screenFrame.maxY - appKitRect.maxY,
+                width: appKitRect.width,
+                height: appKitRect.height
+            )
+        }
+        switch self {
+        case .pointRing(let center):
+            return .pointRing(center: viewPoint(center))
+        case .ring(let rect, let label):
+            return .ring(rect: viewRect(rect), label: label)
+        case .highlight(let rect):
+            return .highlight(rect: viewRect(rect))
+        case .underline(let start, let width):
+            return .underline(start: viewPoint(start), width: width)
+        case .arrow(let from, let to, let label):
+            return .arrow(from: viewPoint(from), to: viewPoint(to), label: label)
+        case .label(let topLeft, let text):
+            return .label(topLeft: viewPoint(topLeft), text: text)
+        case .stepNumber(let center, let number):
+            return .stepNumber(center: viewPoint(center), number: number)
+        case .frame(let rect, let label):
+            return .frame(rect: viewRect(rect), label: label)
+        case .trace(let points, let label):
+            return .trace(points: points.map(viewPoint), label: label)
+        case .write(let topLeft, let text):
+            return .write(topLeft: viewPoint(topLeft), text: text)
+        case .sticky(let topLeft, let text):
+            return .sticky(topLeft: viewPoint(topLeft), text: text)
+        case .check(let center):
+            return .check(center: viewPoint(center))
+        case .cross(let center):
+            return .cross(center: viewPoint(center))
+        case .spotlight(let rect):
+            return .spotlight(rect: viewRect(rect))
+        }
+    }
+
+    /// A short note for the conversation history, so a follow-up like
+    /// "what's the circled thing?" makes sense to the model.
+    var descriptionForModel: String {
+        switch self {
+        case .pointRing:
+            return "pointed"
+        case .ring(_, let label):
+            return label.map { "circled \"\($0)\"" } ?? "circled something"
+        case .highlight:
+            return "highlighted an area"
+        case .underline:
+            return "underlined text"
+        case .arrow(_, _, let label):
+            return label.map { "arrow to \"\($0)\"" } ?? "drew an arrow"
+        case .label(_, let text):
+            return "wrote \"\(text)\""
+        case .stepNumber(_, let number):
+            return "step \(number)"
+        case .frame(_, let label):
+            return label.map { "framed \"\($0)\"" } ?? "framed an area"
+        case .trace(_, let label):
+            return label.map { "traced \"\($0)\"" } ?? "traced a shape"
+        case .write(_, let text):
+            return "wrote \"\(text.prefix(60))\""
+        case .sticky(_, let text):
+            return "stuck a note \"\(text.prefix(60))\""
+        case .check:
+            return "drew a check mark"
+        case .cross:
+            return "drew a cross"
+        case .spotlight:
+            return "spotlighted an area"
+        }
+    }
+
+    /// A rough box around everything the mark covers, for a shape already in
+    /// view coordinates (top-left origin). Used to skip marks that aren't
+    /// on a display.
+    var approximateBounds: CGRect {
+        switch self {
+        case .pointRing(let center):
+            return CGRect(x: center.x - 20, y: center.y - 20, width: 40, height: 40)
+        case .ring(let rect, _), .highlight(let rect):
+            return rect.insetBy(dx: -12, dy: -12)
+        case .underline(let start, let width):
+            return CGRect(x: start.x, y: start.y - 4, width: width, height: 8)
+        case .arrow(let from, let to, _):
+            return CGRect(
+                x: min(from.x, to.x), y: min(from.y, to.y),
+                width: abs(to.x - from.x), height: abs(to.y - from.y)
+            ).insetBy(dx: -16, dy: -16)
+        case .label(let topLeft, let text):
+            return CGRect(x: topLeft.x, y: topLeft.y, width: CGFloat(text.count) * 11, height: 30)
+        case .stepNumber(let center, _):
+            return CGRect(x: center.x - 14, y: center.y - 14, width: 28, height: 28)
+        case .frame(let rect, _):
+            return rect.insetBy(dx: -12, dy: -30)
+        case .trace(let points, _):
+            let xValues = points.map(\.x)
+            let yValues = points.map(\.y)
+            let minimumX = xValues.min() ?? 0
+            let minimumY = yValues.min() ?? 0
+            return CGRect(
+                x: minimumX, y: minimumY,
+                width: (xValues.max() ?? 0) - minimumX, height: (yValues.max() ?? 0) - minimumY
+            ).insetBy(dx: -16, dy: -16)
+        case .write(let topLeft, _):
+            return CGRect(x: topLeft.x, y: topLeft.y, width: ScreenDrawingMarkPathBuilder.writingWidthInPoints, height: 400)
+        case .sticky(let topLeft, _):
+            return CGRect(x: topLeft.x, y: topLeft.y, width: ScreenDrawingMarkPathBuilder.stickyNoteWidthInPoints, height: 300)
+        case .check(let center), .cross(let center):
+            return CGRect(x: center.x - 16, y: center.y - 16, width: 32, height: 32)
+        case .spotlight:
+            // The dimming covers every display, so it is never skipped.
+            return CGRect(x: -1_000_000, y: -1_000_000, width: 2_000_000, height: 2_000_000)
+        }
+    }
+}
+
+nonisolated struct ScreenDrawingMark: Identifiable, Sendable {
+    let id: Int
+    let shape: ScreenDrawingMarkShape
+    /// When the pen starts on this mark (may be in the future: marks are
+    /// queued to start with the spoken line they belong to).
+    let drawStartDate: Date
+    let revealDurationInSeconds: TimeInterval
+    /// Makes each mark's hand-drawn wobble different but stable between
+    /// redraws.
+    let wobbleSeed: UInt64
+    /// Pen color; can be changed later by the model (color("id", "red")).
+    var inkColor: ScreenDrawingInkColor = .blue
+    /// The name the model gave the mark (`id: "save"`), if any.
+    var markIdentifier: String? = nil
+    /// Set while this one mark fades away (erase("id")).
+    var individualErasingStartDate: Date? = nil
+
+    var revealEndDate: Date {
+        drawStartDate.addingTimeInterval(revealDurationInSeconds)
+    }
+
+    /// 0 before the pen reaches it, 1 once fully drawn.
+    func revealProgress(at date: Date) -> Double {
+        guard revealDurationInSeconds > 0 else { return date >= drawStartDate ? 1 : 0 }
+        let elapsedSeconds = date.timeIntervalSince(drawStartDate)
+        return min(1, max(0, elapsedSeconds / revealDurationInSeconds))
+    }
+}
+
+/// Everything drawn on screen for the current answer.
+@MainActor
+final class ScreenDrawingCanvas: ObservableObject {
+    @Published private(set) var marks: [ScreenDrawingMark] = []
+    /// True while some mark is still being revealed or the drawing is being
+    /// erased. The overlay redraws every frame only then.
+    @Published private(set) var isAnimating = false
+    /// Set while the drawing fades away.
+    @Published private(set) var erasingStartDate: Date?
+
+    static let eraseDurationInSeconds: TimeInterval = 0.45
+    /// Marks erase themselves this long after the last one finished drawing
+    /// Short, so the drawing never sits over what the user is working on.
+    static let marksStayOnScreenInSeconds: TimeInterval = 3
+
+    private var nextMarkIdentifier = 0
+    private var stopAnimatingTask: Task<Void, Never>?
+    private var automaticEraseTask: Task<Void, Never>?
+    private var finishErasingTask: Task<Void, Never>?
+
+    var hasMarks: Bool {
+        !marks.isEmpty
+    }
+
+    func addMark(
+        shape: ScreenDrawingMarkShape,
+        drawStartDate: Date,
+        revealDurationInSeconds: TimeInterval,
+        inkColor: ScreenDrawingInkColor = .blue,
+        markIdentifier: String? = nil
+    ) {
+        // A new mark while the old drawing is fading: drop the old one now.
+        if erasingStartDate != nil {
+            removeAllMarksNow()
+        }
+
+        nextMarkIdentifier += 1
+        marks.append(ScreenDrawingMark(
+            id: nextMarkIdentifier,
+            shape: shape,
+            drawStartDate: drawStartDate,
+            revealDurationInSeconds: revealDurationInSeconds,
+            wobbleSeed: UInt64(nextMarkIdentifier) &* 2_654_435_761 &+ UInt64(Date().timeIntervalSince1970 * 1000),
+            inkColor: inkColor,
+            markIdentifier: markIdentifier
+        ))
+        animateUntil(marks.map(\.revealEndDate).max() ?? Date())
+        scheduleAutomaticErase()
+    }
+
+    /// Fades out and removes every mark (a new question, "clear()", or the
+    /// drawing sat unchanged for a minute).
+    func eraseAllMarks() {
+        guard hasMarks, erasingStartDate == nil else { return }
+        automaticEraseTask?.cancel()
+        let eraseStartDate = Date()
+        erasingStartDate = eraseStartDate
+        animateUntil(eraseStartDate.addingTimeInterval(Self.eraseDurationInSeconds))
+
+        finishErasingTask?.cancel()
+        finishErasingTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.eraseDurationInSeconds * 1_000_000_000))
+            guard !Task.isCancelled, let self, self.erasingStartDate == eraseStartDate else { return }
+            self.removeAllMarksNow()
+        }
+    }
+
+    /// Fades out the marks the model named `markIdentifier`. Returns false
+    /// when there is no such mark on screen.
+    @discardableResult
+    func eraseMark(withIdentifier markIdentifier: String) -> Bool {
+        let eraseStartDate = Date()
+        var didFindMark = false
+        for markIndex in marks.indices where marks[markIndex].markIdentifier == markIdentifier
+            && marks[markIndex].individualErasingStartDate == nil {
+            marks[markIndex].individualErasingStartDate = eraseStartDate
+            didFindMark = true
+        }
+        guard didFindMark else { return false }
+        animateUntil(eraseStartDate.addingTimeInterval(Self.eraseDurationInSeconds))
+
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.eraseDurationInSeconds * 1_000_000_000))
+            self?.marks.removeAll { mark in
+                mark.markIdentifier == markIdentifier && mark.individualErasingStartDate == eraseStartDate
+            }
+        }
+        return true
+    }
+
+    /// Changes the pen color of the marks the model named `markIdentifier`.
+    /// Returns false when there is no such mark on screen.
+    @discardableResult
+    func recolorMark(withIdentifier markIdentifier: String, to inkColor: ScreenDrawingInkColor) -> Bool {
+        var didFindMark = false
+        for markIndex in marks.indices where marks[markIndex].markIdentifier == markIdentifier {
+            marks[markIndex].inkColor = inkColor
+            didFindMark = true
+        }
+        return didFindMark
+    }
+
+    func removeAllMarksNow() {
+        automaticEraseTask?.cancel()
+        finishErasingTask?.cancel()
+        marks.removeAll()
+        erasingStartDate = nil
+    }
+
+    private func animateUntil(_ animationEndDate: Date) {
+        isAnimating = true
+        stopAnimatingTask?.cancel()
+        // A little past the end, so the last frame drawn is the finished one.
+        let secondsUntilStop = max(0, animationEndDate.timeIntervalSinceNow) + 0.1
+        stopAnimatingTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(secondsUntilStop * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.isAnimating = false
+        }
+    }
+
+    private func scheduleAutomaticErase() {
+        automaticEraseTask?.cancel()
+        let lastRevealEndDate = marks.map(\.revealEndDate).max() ?? Date()
+        let secondsUntilErase = max(0, lastRevealEndDate.timeIntervalSinceNow) + Self.marksStayOnScreenInSeconds
+        automaticEraseTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(secondsUntilErase * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.eraseAllMarks()
+        }
+    }
+}
+
+// MARK: - Hand-Drawn Paths
+
+/// Builds the pen paths for marks, in view coordinates. A little seeded
+/// wobble makes them look drawn by hand without changing between frames.
+nonisolated enum ScreenDrawingMarkPathBuilder {
+
+    /// Space between a ring and the box it goes around.
+    static let ringPaddingInPoints: CGFloat = 9
+    static let pointRingRadiusInPoints: CGFloat = 18
+    /// Handwriting wraps at this width.
+    static let writingWidthInPoints: CGFloat = 360
+    static let stickyNoteWidthInPoints: CGFloat = 220
+    /// Space between a frame and the area it goes around.
+    static let framePaddingInPoints: CGFloat = 6
+
+    /// The pen path for a stroked mark. Nil for marks drawn as text or a
+    /// filled badge (label, step number).
+    static func strokePath(for viewShape: ScreenDrawingMarkShape, wobbleSeed: UInt64) -> Path? {
+        var randomNumbers = SeededRandomNumbers(seed: wobbleSeed)
+        switch viewShape {
+        case .pointRing(let center):
+            return loopPath(
+                around: CGRect(
+                    x: center.x - pointRingRadiusInPoints, y: center.y - pointRingRadiusInPoints,
+                    width: pointRingRadiusInPoints * 2, height: pointRingRadiusInPoints * 2
+                ),
+                randomNumbers: &randomNumbers
+            )
+        case .ring(let rect, _):
+            let paddedRect = rect.insetBy(dx: -ringPaddingInPoints, dy: -ringPaddingInPoints * 0.8)
+            // Very flat boxes (a menu title, a line of text) still get a loop
+            // you can see, not a squashed line.
+            let minimumRingHeight: CGFloat = 26
+            let ringRect = paddedRect.height >= minimumRingHeight
+                ? paddedRect
+                : paddedRect.insetBy(dx: 0, dy: -(minimumRingHeight - paddedRect.height) / 2)
+            return loopPath(around: ringRect, randomNumbers: &randomNumbers)
+        case .highlight(let rect):
+            return wavyLinePath(
+                from: CGPoint(x: rect.minX, y: rect.midY),
+                to: CGPoint(x: rect.maxX, y: rect.midY),
+                waveHeight: 0.8,
+                randomNumbers: &randomNumbers
+            )
+        case .underline(let start, let width):
+            return wavyLinePath(
+                from: CGPoint(x: start.x, y: start.y + 3),
+                to: CGPoint(x: start.x + width, y: start.y + 3 + randomNumbers.nextCGFloat(in: -2...2)),
+                waveHeight: 1.4,
+                randomNumbers: &randomNumbers
+            )
+        case .arrow(let from, let to, _):
+            return arrowPath(from: from, to: to, randomNumbers: &randomNumbers)
+        case .frame(let rect, _):
+            let paddedRect = rect.insetBy(dx: -framePaddingInPoints, dy: -framePaddingInPoints)
+            return Path(roundedRect: paddedRect, cornerRadius: 10, style: .continuous)
+        case .trace(let points, _):
+            return smoothPath(through: points)
+        case .check(let center):
+            // A short stroke down, then a long one up, drawn in that order.
+            var path = Path()
+            path.move(to: CGPoint(x: center.x - 11, y: center.y - 1))
+            path.addLine(to: CGPoint(x: center.x - 3, y: center.y + 8 + randomNumbers.nextCGFloat(in: -1...1)))
+            path.addLine(to: CGPoint(x: center.x + 13, y: center.y - 12 + randomNumbers.nextCGFloat(in: -1.5...1.5)))
+            return path
+        case .cross(let center):
+            var path = Path()
+            path.move(to: CGPoint(x: center.x - 10, y: center.y - 10))
+            path.addLine(to: CGPoint(x: center.x + 10 + randomNumbers.nextCGFloat(in: -1.5...1.5), y: center.y + 10))
+            path.move(to: CGPoint(x: center.x + 10, y: center.y - 10))
+            path.addLine(to: CGPoint(x: center.x - 10, y: center.y + 10 + randomNumbers.nextCGFloat(in: -1.5...1.5)))
+            return path
+        case .label, .stepNumber, .write, .sticky, .spotlight:
+            return nil
+        }
+    }
+
+    /// A smooth curve through every point (Catmull-Rom turned into cubic
+    /// Bézier pieces), so a few points the model gives read as one stroke.
+    static func smoothPath(through points: [CGPoint]) -> Path {
+        var path = Path()
+        guard let firstPoint = points.first else { return path }
+        path.move(to: firstPoint)
+        guard points.count > 2 else {
+            for point in points.dropFirst() {
+                path.addLine(to: point)
+            }
+            return path
+        }
+        for segmentIndex in 0..<(points.count - 1) {
+            let previousPoint = points[max(0, segmentIndex - 1)]
+            let startPoint = points[segmentIndex]
+            let endPoint = points[segmentIndex + 1]
+            let nextPoint = points[min(points.count - 1, segmentIndex + 2)]
+            let firstControlPoint = CGPoint(
+                x: startPoint.x + (endPoint.x - previousPoint.x) / 6,
+                y: startPoint.y + (endPoint.y - previousPoint.y) / 6
+            )
+            let secondControlPoint = CGPoint(
+                x: endPoint.x - (nextPoint.x - startPoint.x) / 6,
+                y: endPoint.y - (nextPoint.y - startPoint.y) / 6
+            )
+            path.addCurve(to: endPoint, control1: firstControlPoint, control2: secondControlPoint)
+        }
+        return path
+    }
+
+    /// An oval loop around a box, started near the top-left and overshooting
+    /// a little past where it began, like a circle drawn with a pen.
+    static func loopPath(around rect: CGRect, randomNumbers: inout SeededRandomNumbers) -> Path {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let radiusX = rect.width / 2
+        let radiusY = rect.height / 2
+        let startAngle = -Double.pi * 0.62 + randomNumbers.nextValue(in: -0.2...0.2)
+        let sweepAngle = Double.pi * 2 * 1.09
+        let firstWavePhase = randomNumbers.nextValue(in: 0...(2 * Double.pi))
+        let secondWavePhase = randomNumbers.nextValue(in: 0...(2 * Double.pi))
+        // The loop ends a little outside where it started, so the overlap
+        // shows instead of closing perfectly.
+        let spiralGrowth = randomNumbers.nextValue(in: 0.03...0.07)
+
+        var path = Path()
+        let stepCount = 72
+        for stepIndex in 0...stepCount {
+            let stepFraction = Double(stepIndex) / Double(stepCount)
+            let angle = startAngle + sweepAngle * stepFraction
+            let wobble = 1
+                + 0.025 * sin(3 * angle + firstWavePhase)
+                + 0.015 * sin(5 * angle + secondWavePhase)
+                + spiralGrowth * stepFraction
+            let point = CGPoint(
+                x: center.x + CGFloat(cos(angle) * wobble) * radiusX,
+                y: center.y + CGFloat(sin(angle) * wobble) * radiusY
+            )
+            if stepIndex == 0 {
+                path.move(to: point)
+            } else {
+                path.addLine(to: point)
+            }
+        }
+        return path
+    }
+
+    static func wavyLinePath(
+        from startPoint: CGPoint,
+        to endPoint: CGPoint,
+        waveHeight: CGFloat,
+        randomNumbers: inout SeededRandomNumbers
+    ) -> Path {
+        let lineLength = hypot(endPoint.x - startPoint.x, endPoint.y - startPoint.y)
+        let stepCount = max(2, Int(lineLength / 8))
+        let wavePhase = randomNumbers.nextValue(in: 0...(2 * Double.pi))
+        // Perpendicular to the line, for the wobble.
+        let normalX = lineLength > 0 ? -(endPoint.y - startPoint.y) / lineLength : 0
+        let normalY = lineLength > 0 ? (endPoint.x - startPoint.x) / lineLength : 1
+
+        var path = Path()
+        for stepIndex in 0...stepCount {
+            let stepFraction = CGFloat(stepIndex) / CGFloat(stepCount)
+            let offset = waveHeight * CGFloat(sin(Double(stepFraction) * 9 + wavePhase))
+            let point = CGPoint(
+                x: startPoint.x + (endPoint.x - startPoint.x) * stepFraction + normalX * offset,
+                y: startPoint.y + (endPoint.y - startPoint.y) * stepFraction + normalY * offset
+            )
+            if stepIndex == 0 {
+                path.move(to: point)
+            } else {
+                path.addLine(to: point)
+            }
+        }
+        return path
+    }
+
+    /// A gently curved shaft, then the two strokes of the head, in drawing
+    /// order (so a trimmed path draws the head last).
+    static func arrowPath(from startPoint: CGPoint, to endPoint: CGPoint, randomNumbers: inout SeededRandomNumbers) -> Path {
+        let deltaX = endPoint.x - startPoint.x
+        let deltaY = endPoint.y - startPoint.y
+        let arrowLength = max(1, hypot(deltaX, deltaY))
+        let bendDirection: CGFloat = randomNumbers.nextValue(in: 0.0...1.0) < 0.5 ? -1 : 1
+        let bendAmount = min(arrowLength * 0.18, 60) * bendDirection
+        let controlPoint = CGPoint(
+            x: (startPoint.x + endPoint.x) / 2 - deltaY / arrowLength * bendAmount,
+            y: (startPoint.y + endPoint.y) / 2 + deltaX / arrowLength * bendAmount
+        )
+
+        var path = Path()
+        path.move(to: startPoint)
+        path.addQuadCurve(to: endPoint, control: controlPoint)
+
+        // The head follows the curve's direction where it arrives.
+        let arrivalAngle = atan2(endPoint.y - controlPoint.y, endPoint.x - controlPoint.x)
+        let headLength = min(15, arrowLength * 0.35)
+        let headSpreadAngle: CGFloat = 0.5
+        let firstHeadEnd = CGPoint(
+            x: endPoint.x - headLength * cos(arrivalAngle - headSpreadAngle),
+            y: endPoint.y - headLength * sin(arrivalAngle - headSpreadAngle)
+        )
+        let secondHeadEnd = CGPoint(
+            x: endPoint.x - headLength * cos(arrivalAngle + headSpreadAngle),
+            y: endPoint.y - headLength * sin(arrivalAngle + headSpreadAngle)
+        )
+        path.move(to: firstHeadEnd)
+        path.addLine(to: endPoint)
+        path.addLine(to: secondHeadEnd)
+        return path
+    }
+}
+
+/// Small deterministic random numbers (SplitMix64), so a mark's wobble is
+/// the same on every frame.
+nonisolated struct SeededRandomNumbers {
+    private var state: UInt64
+
+    init(seed: UInt64) {
+        state = seed
+    }
+
+    mutating func nextValue(in range: ClosedRange<Double>) -> Double {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var mixed = state
+        mixed = (mixed ^ (mixed >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        mixed = (mixed ^ (mixed >> 27)) &* 0x94D0_49BB_1331_11EB
+        mixed = mixed ^ (mixed >> 31)
+        let unitValue = Double(mixed >> 11) / Double(1 << 53)
+        return range.lowerBound + (range.upperBound - range.lowerBound) * unitValue
+    }
+
+    mutating func nextCGFloat(in range: ClosedRange<CGFloat>) -> CGFloat {
+        CGFloat(nextValue(in: Double(range.lowerBound)...Double(range.upperBound)))
+    }
+}
+
+// MARK: - Overlay View
+
+/// Draws the marks on one display's overlay. Click-through, like the rest
+/// of the overlay, and never in screenshots (Clicky leaves its own windows
+/// out of captures).
+struct ScreenDrawingMarksView: View {
+    @ObservedObject var screenDrawingCanvas: ScreenDrawingCanvas
+    let screenFrame: CGRect
+
+    /// Handwriting that ships with macOS (sticky notes only; labels use
+    /// solid pills because handwriting in ink color was hard to read on busy
+    /// or dark screens).
+    private static let handwritingFontName = "Noteworthy-Bold"
+    /// Labels and written notes sit on a solid card in the mark's ink
+    /// (cursor blue by default) with white text, with a thin white edge so the
+    /// card still stands out on blue or busy backgrounds.
+    private static let textCardTextColor = Color.white
+    /// White on yellow is unreadable, so yellow cards get dark text.
+    private static let textOnYellowCardColor = Color(red: 0.13, green: 0.12, blue: 0.1)
+
+    private static func textColor(onCardOfColor cardColor: Color) -> Color {
+        cardColor == swiftUIColor(for: .yellow) ? textOnYellowCardColor : textCardTextColor
+    }
+
+    private static let labelPillFontSize: CGFloat = 15
+    private static let writtenNoteFontSize: CGFloat = 16
+    private static let penLineWidth: CGFloat = 3.5
+    private static let stickyNotePaperColor = Color(red: 1.0, green: 0.95, blue: 0.69)
+    private static let stickyNoteInkColor = Color(red: 0.22, green: 0.2, blue: 0.16)
+
+    static func swiftUIColor(for inkColor: ScreenDrawingInkColor) -> Color {
+        switch inkColor {
+        case .blue:
+            return DS.Colors.overlayCursorBlue
+        case .red:
+            return Color(red: 1.0, green: 0.3, blue: 0.31)
+        case .green:
+            return Color(red: 0.13, green: 0.77, blue: 0.37)
+        case .orange:
+            return Color(red: 1.0, green: 0.62, blue: 0.1)
+        case .purple:
+            return Color(red: 0.66, green: 0.33, blue: 0.97)
+        case .yellow:
+            return Color(red: 0.98, green: 0.8, blue: 0.08)
+        }
+    }
+
+    var body: some View {
+        TimelineView(.animation(paused: !screenDrawingCanvas.isAnimating)) { timelineContext in
+            Canvas { graphicsContext, canvasSize in
+                // When nothing is animating, the timeline's date is stale;
+                // every mark is finished by then anyway.
+                let drawingDate = screenDrawingCanvas.isAnimating ? timelineContext.date : Date()
+                let wholeDrawingOpacity = Self.fadeOpacity(erasingStartDate: screenDrawingCanvas.erasingStartDate, at: drawingDate)
+                guard wholeDrawingOpacity > 0 else { return }
+                graphicsContext.opacity = wholeDrawingOpacity
+
+                let visibleArea = CGRect(origin: .zero, size: canvasSize).insetBy(dx: -40, dy: -40)
+
+                // Spotlights first, so the dimming sits under every other mark.
+                let marksInDrawingOrder = screenDrawingCanvas.marks.filter { Self.isSpotlight($0.shape) }
+                    + screenDrawingCanvas.marks.filter { !Self.isSpotlight($0.shape) }
+
+                for mark in marksInDrawingOrder {
+                    let revealProgress = mark.revealProgress(at: drawingDate)
+                    guard revealProgress > 0 else { continue }
+                    let markOpacity = Self.fadeOpacity(erasingStartDate: mark.individualErasingStartDate, at: drawingDate)
+                    guard markOpacity > 0 else { continue }
+                    let viewShape = mark.shape.convertedToView(ofScreenFrame: screenFrame)
+                    guard viewShape.approximateBounds.intersects(visibleArea) else { continue }
+
+                    var markContext = graphicsContext
+                    markContext.opacity *= markOpacity
+                    draw(
+                        viewShape,
+                        wobbleSeed: mark.wobbleSeed,
+                        inkColor: Self.swiftUIColor(for: mark.inkColor),
+                        revealProgress: revealProgress,
+                        canvasSize: canvasSize,
+                        in: markContext
+                    )
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private static func isSpotlight(_ markShape: ScreenDrawingMarkShape) -> Bool {
+        if case .spotlight = markShape {
+            return true
+        }
+        return false
+    }
+
+    /// 1 until a fade starts, then down to 0 over the erase duration.
+    private static func fadeOpacity(erasingStartDate: Date?, at drawingDate: Date) -> Double {
+        guard let erasingStartDate else { return 1 }
+        let erasedFraction = drawingDate.timeIntervalSince(erasingStartDate) / ScreenDrawingCanvas.eraseDurationInSeconds
+        return max(0, 1 - erasedFraction)
+    }
+
+    private func draw(
+        _ viewShape: ScreenDrawingMarkShape,
+        wobbleSeed: UInt64,
+        inkColor penColor: Color,
+        revealProgress: Double,
+        canvasSize: CGSize,
+        in graphicsContext: GraphicsContext
+    ) {
+        if let strokePath = ScreenDrawingMarkPathBuilder.strokePath(for: viewShape, wobbleSeed: wobbleSeed) {
+            let revealedPath = strokePath.trimmedPath(from: 0, to: revealProgress)
+            switch viewShape {
+            case .highlight(let rect):
+                // A highlighter: a wide translucent band, no glow.
+                graphicsContext.stroke(
+                    revealedPath,
+                    with: .color(penColor.opacity(0.28)),
+                    style: StrokeStyle(lineWidth: max(8, rect.height + 4), lineCap: .butt, lineJoin: .round)
+                )
+            case .frame:
+                // Dashed, a little thinner than the pen, so it reads as "this
+                // whole area" rather than "this one thing".
+                graphicsContext.drawLayer { glowContext in
+                    glowContext.addFilter(.shadow(color: penColor.opacity(0.5), radius: 3))
+                    glowContext.stroke(
+                        revealedPath,
+                        with: .color(penColor),
+                        style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round, dash: [10, 7])
+                    )
+                }
+            default:
+                graphicsContext.drawLayer { glowContext in
+                    glowContext.addFilter(.shadow(color: penColor.opacity(0.6), radius: 4))
+                    glowContext.stroke(
+                        revealedPath,
+                        with: .color(penColor),
+                        style: StrokeStyle(lineWidth: Self.penLineWidth, lineCap: .round, lineJoin: .round)
+                    )
+                }
+            }
+        }
+
+        // Words appear once their shape is mostly drawn.
+        let textOpacity = max(0, min(1, (revealProgress - 0.55) / 0.45))
+
+        switch viewShape {
+        case .ring(let rect, let label):
+            guard let label, textOpacity > 0 else { return }
+            let ringRightEdge = rect.maxX + ScreenDrawingMarkPathBuilder.ringPaddingInPoints + 8
+            let fitsOnTheRight = ringRightEdge + estimatedLabelPillWidth(of: label) < canvasSize.width
+            drawLabelPill(
+                label,
+                at: fitsOnTheRight
+                    ? CGPoint(x: ringRightEdge, y: rect.midY)
+                    : CGPoint(x: rect.minX - ScreenDrawingMarkPathBuilder.ringPaddingInPoints - 8, y: rect.midY),
+                anchor: fitsOnTheRight ? .leading : .trailing,
+                color: penColor,
+                opacity: textOpacity,
+                canvasSize: canvasSize,
+                in: graphicsContext
+            )
+
+        case .frame(let rect, let label):
+            guard let label, textOpacity > 0 else { return }
+            // The name sits just above the frame's top-left corner, or just
+            // inside it when the frame touches the top of the screen.
+            let frameTop = rect.minY - ScreenDrawingMarkPathBuilder.framePaddingInPoints
+            let labelFitsAbove = frameTop > 30
+            drawLabelPill(
+                label,
+                at: CGPoint(x: rect.minX, y: labelFitsAbove ? frameTop - 4 : frameTop + 6),
+                anchor: labelFitsAbove ? .bottomLeading : .topLeading,
+                color: penColor,
+                opacity: textOpacity,
+                canvasSize: canvasSize,
+                in: graphicsContext
+            )
+
+        case .trace(let points, let label):
+            guard let label, let lastPoint = points.last, textOpacity > 0 else { return }
+            drawLabelPill(label, at: CGPoint(x: lastPoint.x + 10, y: lastPoint.y), anchor: .leading, color: penColor, opacity: textOpacity, canvasSize: canvasSize, in: graphicsContext)
+
+        case .arrow(let from, let to, let label):
+            guard let label, textOpacity > 0 else { return }
+            // The name sits at the arrow's tail, on the side away from where
+            // the arrow goes.
+            let deltaX = to.x - from.x
+            let deltaY = to.y - from.y
+            let labelAnchor: UnitPoint
+            let labelPosition: CGPoint
+            if abs(deltaX) >= abs(deltaY) {
+                labelAnchor = deltaX >= 0 ? .trailing : .leading
+                labelPosition = CGPoint(x: from.x + (deltaX >= 0 ? -8 : 8), y: from.y)
+            } else {
+                labelAnchor = deltaY >= 0 ? .bottom : .top
+                labelPosition = CGPoint(x: from.x, y: from.y + (deltaY >= 0 ? -6 : 6))
+            }
+            drawLabelPill(label, at: labelPosition, anchor: labelAnchor, color: penColor, opacity: textOpacity, canvasSize: canvasSize, in: graphicsContext)
+
+        case .label(let topLeft, let text):
+            // Written words have no stroke, so they fade in over the reveal.
+            drawLabelPill(text, at: topLeft, anchor: .topLeading, color: penColor, opacity: revealProgress, canvasSize: canvasSize, in: graphicsContext)
+
+        case .write(let topLeft, let text):
+            drawWrittenNote(text, topLeft: topLeft, inkColor: penColor, revealProgress: revealProgress, canvasSize: canvasSize, in: graphicsContext)
+
+        case .sticky(let topLeft, let text):
+            drawStickyNote(text, topLeft: topLeft, revealProgress: revealProgress, canvasSize: canvasSize, in: graphicsContext)
+
+        case .spotlight(let rect):
+            // Dim the whole display except a rounded hole around the box.
+            var dimmingPath = Path(CGRect(origin: .zero, size: canvasSize))
+            dimmingPath.addPath(Path(roundedRect: rect.insetBy(dx: -8, dy: -8), cornerRadius: 12, style: .continuous))
+            graphicsContext.fill(
+                dimmingPath,
+                with: .color(Color.black.opacity(0.45 * revealProgress)),
+                style: FillStyle(eoFill: true)
+            )
+
+        case .stepNumber(let center, let number):
+            // A badge that pops in.
+            let badgeRadius: CGFloat = 13 * CGFloat(min(1, revealProgress * 1.15))
+            let badgeRect = CGRect(x: center.x - badgeRadius, y: center.y - badgeRadius, width: badgeRadius * 2, height: badgeRadius * 2)
+            graphicsContext.drawLayer { badgeContext in
+                badgeContext.addFilter(.shadow(color: penColor.opacity(0.6), radius: 4))
+                badgeContext.fill(Path(ellipseIn: badgeRect), with: .color(penColor))
+            }
+            var numberContext = graphicsContext
+            numberContext.opacity *= revealProgress
+            numberContext.draw(
+                Text("\(number)").font(.system(size: 14, weight: .bold, design: .rounded)).foregroundColor(.white),
+                at: center,
+                anchor: .center
+            )
+
+        case .pointRing, .highlight, .underline, .check, .cross:
+            return
+        }
+    }
+
+    /// A pale yellow card with handwriting, tilted a little and popping in
+    /// from its corner.
+    private func drawStickyNote(
+        _ noteText: String,
+        topLeft: CGPoint,
+        revealProgress: Double,
+        canvasSize: CGSize,
+        in graphicsContext: GraphicsContext
+    ) {
+        let cardPadding: CGFloat = 12
+        let cardWidth = ScreenDrawingMarkPathBuilder.stickyNoteWidthInPoints
+        let noteTextView = Text(noteText)
+            .font(.custom(Self.handwritingFontName, size: 17))
+            .foregroundColor(Self.stickyNoteInkColor)
+        let resolvedNoteText = graphicsContext.resolve(noteTextView)
+        let measuredTextSize = resolvedNoteText.measure(in: CGSize(width: cardWidth - cardPadding * 2, height: 400))
+        let cardHeight = min(320, measuredTextSize.height + cardPadding * 2)
+
+        // Keep the whole card on this display.
+        let cardOriginX = min(max(8, topLeft.x), canvasSize.width - cardWidth - 8)
+        let cardOriginY = min(max(8, topLeft.y), canvasSize.height - cardHeight - 8)
+        let cardRect = CGRect(x: cardOriginX, y: cardOriginY, width: cardWidth, height: cardHeight)
+
+        let popScale = CGFloat(0.6 + 0.4 * min(1, revealProgress * 1.1))
+        var cardContext = graphicsContext
+        cardContext.opacity *= min(1, revealProgress * 2)
+        cardContext.translateBy(x: cardRect.minX, y: cardRect.minY)
+        cardContext.scaleBy(x: popScale, y: popScale)
+        cardContext.rotate(by: .degrees(-1.5))
+
+        let cardShapeRect = CGRect(origin: .zero, size: cardRect.size)
+        cardContext.drawLayer { shadowContext in
+            shadowContext.addFilter(.shadow(color: .black.opacity(0.3), radius: 6, x: 0, y: 3))
+            shadowContext.fill(Path(roundedRect: cardShapeRect, cornerRadius: 4), with: .color(Self.stickyNotePaperColor))
+        }
+        cardContext.draw(
+            resolvedNoteText,
+            in: cardShapeRect.insetBy(dx: cardPadding, dy: cardPadding)
+        )
+    }
+
+    /// A short label on a dark rounded pill with white text and an ink
+    /// colored border. `position` and `anchor` say where the pill goes, like
+    /// `GraphicsContext.draw(_:at:anchor:)`; the pill is kept on the display.
+    private func drawLabelPill(
+        _ text: String,
+        at position: CGPoint,
+        anchor: UnitPoint,
+        color cardColor: Color,
+        opacity: Double,
+        canvasSize: CGSize,
+        in graphicsContext: GraphicsContext
+    ) {
+        let horizontalPadding: CGFloat = 10
+        let verticalPadding: CGFloat = 5
+        let resolvedLabelText = graphicsContext.resolve(
+            Text(text)
+                .font(.system(size: Self.labelPillFontSize, weight: .semibold, design: .rounded))
+                .foregroundColor(Self.textColor(onCardOfColor: cardColor))
+        )
+        let measuredTextSize = resolvedLabelText.measure(in: CGSize(width: 320, height: 200))
+        let pillSize = CGSize(
+            width: measuredTextSize.width + horizontalPadding * 2,
+            height: measuredTextSize.height + verticalPadding * 2
+        )
+        var pillOrigin = CGPoint(
+            x: position.x - anchor.x * pillSize.width,
+            y: position.y - anchor.y * pillSize.height
+        )
+        pillOrigin.x = min(max(6, pillOrigin.x), canvasSize.width - pillSize.width - 6)
+        pillOrigin.y = min(max(6, pillOrigin.y), canvasSize.height - pillSize.height - 6)
+        let pillRect = CGRect(origin: pillOrigin, size: pillSize)
+        let pillPath = Path(roundedRect: pillRect, cornerRadius: pillSize.height / 2, style: .continuous)
+
+        var pillContext = graphicsContext
+        pillContext.opacity *= opacity
+        drawTextCardBackground(pillPath, cardColor: cardColor, in: pillContext)
+        pillContext.draw(
+            resolvedLabelText,
+            in: pillRect.insetBy(dx: horizontalPadding, dy: verticalPadding)
+        )
+    }
+
+    /// `write(...)`: a card in the mark's ink with white text, sized for the
+    /// whole note up front (so it doesn't grow as it types) and filled in
+    /// letter by letter.
+    private func drawWrittenNote(
+        _ noteText: String,
+        topLeft: CGPoint,
+        inkColor cardColor: Color,
+        revealProgress: Double,
+        canvasSize: CGSize,
+        in graphicsContext: GraphicsContext
+    ) {
+        let horizontalPadding: CGFloat = 14
+        let verticalPadding: CGFloat = 10
+        let maximumCardWidth = min(ScreenDrawingMarkPathBuilder.writingWidthInPoints, max(120, canvasSize.width - 16))
+        let maximumTextWidth = maximumCardWidth - horizontalPadding * 2
+        let noteTextColor = Self.textColor(onCardOfColor: cardColor)
+
+        func styledNoteText(_ text: String) -> Text {
+            Text(text)
+                .font(.system(size: Self.writtenNoteFontSize, weight: .semibold, design: .rounded))
+                .foregroundColor(noteTextColor)
+        }
+
+        let fullTextSize = graphicsContext.resolve(styledNoteText(noteText))
+            .measure(in: CGSize(width: maximumTextWidth, height: 600))
+        let cardSize = CGSize(
+            width: min(maximumCardWidth, fullTextSize.width + horizontalPadding * 2),
+            height: min(600, fullTextSize.height + verticalPadding * 2)
+        )
+        let cardOrigin = CGPoint(
+            x: min(max(8, topLeft.x), canvasSize.width - cardSize.width - 8),
+            y: min(max(8, topLeft.y), canvasSize.height - cardSize.height - 8)
+        )
+        let cardRect = CGRect(origin: cardOrigin, size: cardSize)
+        let cardPath = Path(roundedRect: cardRect, cornerRadius: 10, style: .continuous)
+
+        var cardContext = graphicsContext
+        cardContext.opacity *= min(1, revealProgress * 4)
+        drawTextCardBackground(cardPath, cardColor: cardColor, in: cardContext)
+
+        let revealedCharacterCount = Int((Double(noteText.count) * revealProgress).rounded(.up))
+        let revealedText = String(noteText.prefix(revealedCharacterCount))
+        cardContext.draw(
+            styledNoteText(revealedText),
+            in: CGRect(
+                x: cardRect.minX + horizontalPadding,
+                y: cardRect.minY + verticalPadding,
+                width: maximumTextWidth,
+                height: cardRect.height - verticalPadding * 2
+            )
+        )
+    }
+
+    /// The shared look of labels and written notes: a solid fill in the
+    /// mark's ink with a soft drop shadow and a thin white edge.
+    private func drawTextCardBackground(_ cardPath: Path, cardColor: Color, in graphicsContext: GraphicsContext) {
+        graphicsContext.drawLayer { shadowContext in
+            shadowContext.addFilter(.shadow(color: .black.opacity(0.35), radius: 5, x: 0, y: 2))
+            shadowContext.fill(cardPath, with: .color(cardColor))
+        }
+        graphicsContext.stroke(cardPath, with: .color(.white.opacity(0.85)), lineWidth: 1.25)
+    }
+
+    private func estimatedLabelPillWidth(of text: String) -> CGFloat {
+        CGFloat(text.count) * 8.5 + 24
+    }
+}
