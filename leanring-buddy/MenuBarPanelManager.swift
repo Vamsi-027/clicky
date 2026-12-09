@@ -32,7 +32,7 @@ final class MenuBarPanelManager: NSObject {
     private var dismissPanelObserver: NSObjectProtocol?
 
     private let companionManager: CompanionManager
-    private let panelWidth: CGFloat = 320
+    private let panelWidth: CGFloat = 340
     private let panelHeight: CGFloat = 380
 
     init(companionManager: CompanionManager) {
@@ -163,7 +163,11 @@ final class MenuBarPanelManager: NSObject {
         menuBarPanel.level = .floating
         menuBarPanel.isOpaque = false
         menuBarPanel.backgroundColor = .clear
-        menuBarPanel.hasShadow = false
+        // The panel's content draws its own rounded, translucent shape, so
+        // the window shadow follows that shape. Always light: the panel is
+        // white and blue even when the Mac is in dark mode.
+        menuBarPanel.hasShadow = true
+        menuBarPanel.appearance = NSAppearance(named: .aqua)
         menuBarPanel.hidesOnDeactivate = false
         menuBarPanel.isExcludedFromWindowsMenu = true
         menuBarPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -195,6 +199,11 @@ final class MenuBarPanelManager: NSObject {
             NSRect(x: panelOriginX, y: panelOriginY, width: panelWidth, height: actualPanelHeight),
             display: true
         )
+        // Recompute the shadow from the new size and rounded corners, once
+        // SwiftUI has drawn the content at that size.
+        DispatchQueue.main.async {
+            panel.invalidateShadow()
+        }
     }
 
     // MARK: - Click Outside Dismissal
