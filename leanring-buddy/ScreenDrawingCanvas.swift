@@ -574,11 +574,17 @@ struct ScreenDrawingMarksView: View {
     /// solid pills because handwriting in ink color was hard to read on busy
     /// or dark screens).
     private static let handwritingFontName = "Noteworthy-Bold"
-    /// Labels and written notes sit on a near-black card with white text, so
-    /// they read the same on light pages, dark apps and photos. A thin border
-    /// in the mark's ink ties the card to its shape.
-    private static let textCardBackgroundColor = Color(red: 0.09, green: 0.1, blue: 0.12).opacity(0.94)
+    /// Labels and written notes sit on a solid card in the mark's ink
+    /// (cursor blue by default) with white text, with a thin white edge so the
+    /// card still stands out on blue or busy backgrounds.
     private static let textCardTextColor = Color.white
+    /// White on yellow is unreadable, so yellow cards get dark text.
+    private static let textOnYellowCardColor = Color(red: 0.13, green: 0.12, blue: 0.1)
+
+    private static func textColor(onCardOfColor cardColor: Color) -> Color {
+        cardColor == swiftUIColor(for: .yellow) ? textOnYellowCardColor : textCardTextColor
+    }
+
     private static let labelPillFontSize: CGFloat = 15
     private static let writtenNoteFontSize: CGFloat = 16
     private static let penLineWidth: CGFloat = 3.5
@@ -843,7 +849,7 @@ struct ScreenDrawingMarksView: View {
         _ text: String,
         at position: CGPoint,
         anchor: UnitPoint,
-        color borderColor: Color,
+        color cardColor: Color,
         opacity: Double,
         canvasSize: CGSize,
         in graphicsContext: GraphicsContext
@@ -853,7 +859,7 @@ struct ScreenDrawingMarksView: View {
         let resolvedLabelText = graphicsContext.resolve(
             Text(text)
                 .font(.system(size: Self.labelPillFontSize, weight: .semibold, design: .rounded))
-                .foregroundColor(Self.textCardTextColor)
+                .foregroundColor(Self.textColor(onCardOfColor: cardColor))
         )
         let measuredTextSize = resolvedLabelText.measure(in: CGSize(width: 320, height: 200))
         let pillSize = CGSize(
@@ -871,40 +877,40 @@ struct ScreenDrawingMarksView: View {
 
         var pillContext = graphicsContext
         pillContext.opacity *= opacity
-        drawTextCardBackground(pillPath, borderColor: borderColor, in: pillContext)
+        drawTextCardBackground(pillPath, cardColor: cardColor, in: pillContext)
         pillContext.draw(
             resolvedLabelText,
             in: pillRect.insetBy(dx: horizontalPadding, dy: verticalPadding)
         )
     }
 
-    /// `write(...)`: a dark card with an ink colored accent bar on the left,
-    /// sized for the whole note up front (so it doesn't grow as it types) and
-    /// filled in letter by letter.
+    /// `write(...)`: a card in the mark's ink with white text, sized for the
+    /// whole note up front (so it doesn't grow as it types) and filled in
+    /// letter by letter.
     private func drawWrittenNote(
         _ noteText: String,
         topLeft: CGPoint,
-        inkColor accentColor: Color,
+        inkColor cardColor: Color,
         revealProgress: Double,
         canvasSize: CGSize,
         in graphicsContext: GraphicsContext
     ) {
-        let accentBarWidth: CGFloat = 4
         let horizontalPadding: CGFloat = 14
         let verticalPadding: CGFloat = 10
         let maximumCardWidth = min(ScreenDrawingMarkPathBuilder.writingWidthInPoints, max(120, canvasSize.width - 16))
-        let maximumTextWidth = maximumCardWidth - accentBarWidth - horizontalPadding * 2
+        let maximumTextWidth = maximumCardWidth - horizontalPadding * 2
+        let noteTextColor = Self.textColor(onCardOfColor: cardColor)
 
         func styledNoteText(_ text: String) -> Text {
             Text(text)
-                .font(.system(size: Self.writtenNoteFontSize, weight: .medium, design: .rounded))
-                .foregroundColor(Self.textCardTextColor)
+                .font(.system(size: Self.writtenNoteFontSize, weight: .semibold, design: .rounded))
+                .foregroundColor(noteTextColor)
         }
 
         let fullTextSize = graphicsContext.resolve(styledNoteText(noteText))
             .measure(in: CGSize(width: maximumTextWidth, height: 600))
         let cardSize = CGSize(
-            width: min(maximumCardWidth, fullTextSize.width + accentBarWidth + horizontalPadding * 2),
+            width: min(maximumCardWidth, fullTextSize.width + horizontalPadding * 2),
             height: min(600, fullTextSize.height + verticalPadding * 2)
         )
         let cardOrigin = CGPoint(
@@ -916,22 +922,14 @@ struct ScreenDrawingMarksView: View {
 
         var cardContext = graphicsContext
         cardContext.opacity *= min(1, revealProgress * 4)
-        drawTextCardBackground(cardPath, borderColor: accentColor, in: cardContext)
-
-        // The accent bar, clipped to the card's rounded left edge.
-        var accentContext = cardContext
-        accentContext.clip(to: cardPath)
-        accentContext.fill(
-            Path(CGRect(x: cardRect.minX, y: cardRect.minY, width: accentBarWidth, height: cardRect.height)),
-            with: .color(accentColor)
-        )
+        drawTextCardBackground(cardPath, cardColor: cardColor, in: cardContext)
 
         let revealedCharacterCount = Int((Double(noteText.count) * revealProgress).rounded(.up))
         let revealedText = String(noteText.prefix(revealedCharacterCount))
         cardContext.draw(
             styledNoteText(revealedText),
             in: CGRect(
-                x: cardRect.minX + accentBarWidth + horizontalPadding,
+                x: cardRect.minX + horizontalPadding,
                 y: cardRect.minY + verticalPadding,
                 width: maximumTextWidth,
                 height: cardRect.height - verticalPadding * 2
@@ -939,14 +937,14 @@ struct ScreenDrawingMarksView: View {
         )
     }
 
-    /// The shared look of labels and written notes: near-black fill with a
-    /// soft drop shadow, plus a thin border in the mark's ink.
-    private func drawTextCardBackground(_ cardPath: Path, borderColor: Color, in graphicsContext: GraphicsContext) {
+    /// The shared look of labels and written notes: a solid fill in the
+    /// mark's ink with a soft drop shadow and a thin white edge.
+    private func drawTextCardBackground(_ cardPath: Path, cardColor: Color, in graphicsContext: GraphicsContext) {
         graphicsContext.drawLayer { shadowContext in
             shadowContext.addFilter(.shadow(color: .black.opacity(0.35), radius: 5, x: 0, y: 2))
-            shadowContext.fill(cardPath, with: .color(Self.textCardBackgroundColor))
+            shadowContext.fill(cardPath, with: .color(cardColor))
         }
-        graphicsContext.stroke(cardPath, with: .color(borderColor), lineWidth: 1.5)
+        graphicsContext.stroke(cardPath, with: .color(.white.opacity(0.85)), lineWidth: 1.25)
     }
 
     private func estimatedLabelPillWidth(of text: String) -> CGFloat {
