@@ -104,14 +104,18 @@ enum BuddyNavigationMode {
 // streaming text bubble (responding).
 struct BlueCursorView: View {
     let screenFrame: CGRect
+    /// Frames of every display that has an overlay, so all overlays agree
+    /// on which single display shows the buddy.
+    let allOverlayScreenFrames: [CGRect]
     let isFirstAppearance: Bool
     @ObservedObject var companionManager: CompanionManager
 
     @State private var cursorPosition: CGPoint
     @State private var isCursorOnThisScreen: Bool
 
-    init(screenFrame: CGRect, isFirstAppearance: Bool, companionManager: CompanionManager) {
+    init(screenFrame: CGRect, allOverlayScreenFrames: [CGRect], isFirstAppearance: Bool, companionManager: CompanionManager) {
         self.screenFrame = screenFrame
+        self.allOverlayScreenFrames = allOverlayScreenFrames
         self.isFirstAppearance = isFirstAppearance
         self.companionManager = companionManager
 
@@ -121,7 +125,10 @@ struct BlueCursorView: View {
         let localX = mouseLocation.x - screenFrame.origin.x
         let localY = screenFrame.height - (mouseLocation.y - screenFrame.origin.y)
         _cursorPosition = State(initialValue: CGPoint(x: localX + 35, y: localY + 25))
-        _isCursorOnThisScreen = State(initialValue: screenFrame.contains(mouseLocation))
+        _isCursorOnThisScreen = State(initialValue: BuddyDisplayChooser.screenFrameThatShowsBuddy(
+            mouseLocation: mouseLocation,
+            allOverlayScreenFrames: allOverlayScreenFrames
+        ) == screenFrame)
     }
     @State private var timer: Timer?
     @State private var welcomeText: String = ""
@@ -349,7 +356,7 @@ struct BlueCursorView: View {
         .onAppear {
             // Set initial cursor position immediately before starting animation
             let mouseLocation = NSEvent.mouseLocation
-            isCursorOnThisScreen = screenFrame.contains(mouseLocation)
+            isCursorOnThisScreen = isBuddyShownOnThisScreen(mouseLocation: mouseLocation)
 
             let swiftUIPosition = convertScreenPointToSwiftUICoordinates(mouseLocation)
             self.cursorPosition = CGPoint(x: swiftUIPosition.x + 35, y: swiftUIPosition.y + 25)
@@ -423,9 +430,12 @@ struct BlueCursorView: View {
     // MARK: - Cursor Tracking
 
     private func startTrackingCursor() {
-        timer = Timer.scheduledTimer(withTimeInterval: 0.016, repeats: true) { _ in
+        // Added in the common run loop modes (not scheduledTimer's default
+        // mode) so the buddy keeps following while the user drags a window
+        // or a scroll bar, which runs the run loop in event-tracking mode.
+        let cursorTrackingTimer = Timer(timeInterval: 0.016, repeats: true) { _ in
             let mouseLocation = NSEvent.mouseLocation
-            self.isCursorOnThisScreen = self.screenFrame.contains(mouseLocation)
+            self.isCursorOnThisScreen = self.isBuddyShownOnThisScreen(mouseLocation: mouseLocation)
 
             // During forward flight or pointing, the buddy is NOT interrupted by
             // mouse movement — it completes its full animation and return flight.
@@ -454,6 +464,18 @@ struct BlueCursorView: View {
             let buddyY = swiftUIPosition.y + 25
             self.cursorPosition = CGPoint(x: buddyX, y: buddyY)
         }
+        RunLoop.main.add(cursorTrackingTimer, forMode: .common)
+        timer = cursorTrackingTimer
+    }
+
+    /// Whether this display is the one that draws the following buddy.
+    /// Every overlay runs the same choice over the same frames, so exactly
+    /// one display shows it, even on the seam between two displays.
+    private func isBuddyShownOnThisScreen(mouseLocation: CGPoint) -> Bool {
+        BuddyDisplayChooser.screenFrameThatShowsBuddy(
+            mouseLocation: mouseLocation,
+            allOverlayScreenFrames: allOverlayScreenFrames
+        ) == screenFrame
     }
 
     /// Converts a macOS screen point (AppKit, bottom-left origin) to SwiftUI
@@ -837,6 +859,51 @@ private struct BlueCursorSpinnerView: View {
     }
 }
 
+/// Picks the one display whose overlay draws the buddy that follows the mouse.
+///
+/// The buddy sits 35 pt right of and 25 pt below the mouse, so near a seam
+/// between two displays it belongs on the display it is actually over, not
+/// the one the mouse is on. Otherwise it is cut off at the edge of one
+/// display and pops into the next only once the mouse crosses.
+/// `NSRect.contains` leaves out the top and right edges, but
+/// `NSEvent.mouseLocation` reaches them (the top row of a display reports
+/// y == maxY), so the checks here include every edge, and a point between
+/// displays falls back to the nearest one instead of to no display at all.
+enum BuddyDisplayChooser {
+    static let buddyOffsetRightOfMouse: CGFloat = 35
+    static let buddyOffsetBelowMouse: CGFloat = 25
+
+    static func screenFrameThatShowsBuddy(mouseLocation: CGPoint, allOverlayScreenFrames: [CGRect]) -> CGRect? {
+        // AppKit coordinates grow upward, so "below the mouse" is minus.
+        let buddyLocation = CGPoint(
+            x: mouseLocation.x + buddyOffsetRightOfMouse,
+            y: mouseLocation.y - buddyOffsetBelowMouse
+        )
+        if let screenFrameUnderBuddy = allOverlayScreenFrames.first(where: { screenFrame in
+            frameIncludingEdges(screenFrame, contains: buddyLocation)
+        }) {
+            return screenFrameUnderBuddy
+        }
+        // Past the outer edge of the desktop, the buddy stays on the
+        // display the mouse is on (or the nearest one).
+        return allOverlayScreenFrames.min(by: { firstScreenFrame, secondScreenFrame in
+            distance(from: mouseLocation, to: firstScreenFrame) < distance(from: mouseLocation, to: secondScreenFrame)
+        })
+    }
+
+    private static func frameIncludingEdges(_ frame: CGRect, contains point: CGPoint) -> Bool {
+        point.x >= frame.minX && point.x <= frame.maxX
+            && point.y >= frame.minY && point.y <= frame.maxY
+    }
+
+    /// Zero when the point is on or inside the frame.
+    private static func distance(from point: CGPoint, to frame: CGRect) -> CGFloat {
+        let horizontalDistance = max(frame.minX - point.x, 0, point.x - frame.maxX)
+        let verticalDistance = max(frame.minY - point.y, 0, point.y - frame.maxY)
+        return hypot(horizontalDistance, verticalDistance)
+    }
+}
+
 // Manager for overlay windows — creates one per screen so the cursor
 // buddy seamlessly follows the cursor across multiple monitors.
 @MainActor
@@ -844,13 +911,49 @@ class OverlayWindowManager {
     private var overlayWindows: [OverlayWindow] = []
     var hasShownOverlayBefore = false
 
+    /// The manager the visible overlays were built for, kept so they can be
+    /// rebuilt when the display setup changes.
+    private weak var companionManagerShowingOverlay: CompanionManager?
+    private var screenParametersChangeObserver: NSObjectProtocol?
+
+    init() {
+        // The overlays are one window per display, sized when they are
+        // created. Plugging in or unplugging a monitor, changing the
+        // arrangement or resolution, or a display waking late (common at
+        // login) leaves them on stale frames, so the buddy stops following
+        // on some displays. Rebuild them for the current displays.
+        screenParametersChangeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.rebuildOverlayForCurrentDisplays()
+            }
+        }
+    }
+
+    private func rebuildOverlayForCurrentDisplays() {
+        guard isShowingOverlay(), let companionManagerShowingOverlay else { return }
+        let currentScreenFrames = NSScreen.screens.map(\.frame)
+        let overlayScreenFrames = overlayWindows.map(\.frame)
+        guard currentScreenFrames != overlayScreenFrames else { return }
+        print("🖥️ Displays changed, rebuilding the cursor overlay for \(currentScreenFrames.count) display(s)")
+        // Not the first appearance, so no welcome message again.
+        hasShownOverlayBefore = true
+        showOverlay(onScreens: NSScreen.screens, companionManager: companionManagerShowingOverlay)
+    }
+
     func showOverlay(onScreens screens: [NSScreen], companionManager: CompanionManager) {
         // Hide any existing overlays
         hideOverlay()
+        companionManagerShowingOverlay = companionManager
 
         // Track if this is the first time showing overlay (welcome message)
         let isFirstAppearance = !hasShownOverlayBefore
         hasShownOverlayBefore = true
+
+        let allOverlayScreenFrames = screens.map(\.frame)
 
         // Create one overlay window per screen
         for screen in screens {
@@ -858,6 +961,7 @@ class OverlayWindowManager {
 
             let contentView = BlueCursorView(
                 screenFrame: screen.frame,
+                allOverlayScreenFrames: allOverlayScreenFrames,
                 isFirstAppearance: isFirstAppearance,
                 companionManager: companionManager
             )
