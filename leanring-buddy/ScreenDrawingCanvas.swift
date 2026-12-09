@@ -570,8 +570,17 @@ struct ScreenDrawingMarksView: View {
     @ObservedObject var screenDrawingCanvas: ScreenDrawingCanvas
     let screenFrame: CGRect
 
-    /// Handwriting that ships with macOS.
+    /// Handwriting that ships with macOS (sticky notes only; labels use
+    /// solid pills because handwriting in ink color was hard to read on busy
+    /// or dark screens).
     private static let handwritingFontName = "Noteworthy-Bold"
+    /// Labels and written notes sit on a near-black card with white text, so
+    /// they read the same on light pages, dark apps and photos. A thin border
+    /// in the mark's ink ties the card to its shape.
+    private static let textCardBackgroundColor = Color(red: 0.09, green: 0.1, blue: 0.12).opacity(0.94)
+    private static let textCardTextColor = Color.white
+    private static let labelPillFontSize: CGFloat = 15
+    private static let writtenNoteFontSize: CGFloat = 16
     private static let penLineWidth: CGFloat = 3.5
     private static let stickyNotePaperColor = Color(red: 1.0, green: 0.95, blue: 0.69)
     private static let stickyNoteInkColor = Color(red: 0.22, green: 0.2, blue: 0.16)
@@ -695,8 +704,8 @@ struct ScreenDrawingMarksView: View {
         case .ring(let rect, let label):
             guard let label, textOpacity > 0 else { return }
             let ringRightEdge = rect.maxX + ScreenDrawingMarkPathBuilder.ringPaddingInPoints + 8
-            let fitsOnTheRight = ringRightEdge + estimatedHandwritingWidth(of: label) < canvasSize.width
-            drawHandwriting(
+            let fitsOnTheRight = ringRightEdge + estimatedLabelPillWidth(of: label) < canvasSize.width
+            drawLabelPill(
                 label,
                 at: fitsOnTheRight
                     ? CGPoint(x: ringRightEdge, y: rect.midY)
@@ -704,6 +713,7 @@ struct ScreenDrawingMarksView: View {
                 anchor: fitsOnTheRight ? .leading : .trailing,
                 color: penColor,
                 opacity: textOpacity,
+                canvasSize: canvasSize,
                 in: graphicsContext
             )
 
@@ -713,18 +723,19 @@ struct ScreenDrawingMarksView: View {
             // inside it when the frame touches the top of the screen.
             let frameTop = rect.minY - ScreenDrawingMarkPathBuilder.framePaddingInPoints
             let labelFitsAbove = frameTop > 30
-            drawHandwriting(
+            drawLabelPill(
                 label,
                 at: CGPoint(x: rect.minX, y: labelFitsAbove ? frameTop - 4 : frameTop + 6),
                 anchor: labelFitsAbove ? .bottomLeading : .topLeading,
                 color: penColor,
                 opacity: textOpacity,
+                canvasSize: canvasSize,
                 in: graphicsContext
             )
 
         case .trace(let points, let label):
             guard let label, let lastPoint = points.last, textOpacity > 0 else { return }
-            drawHandwriting(label, at: CGPoint(x: lastPoint.x + 10, y: lastPoint.y), anchor: .leading, color: penColor, opacity: textOpacity, in: graphicsContext)
+            drawLabelPill(label, at: CGPoint(x: lastPoint.x + 10, y: lastPoint.y), anchor: .leading, color: penColor, opacity: textOpacity, canvasSize: canvasSize, in: graphicsContext)
 
         case .arrow(let from, let to, let label):
             guard let label, textOpacity > 0 else { return }
@@ -741,25 +752,14 @@ struct ScreenDrawingMarksView: View {
                 labelAnchor = deltaY >= 0 ? .bottom : .top
                 labelPosition = CGPoint(x: from.x, y: from.y + (deltaY >= 0 ? -6 : 6))
             }
-            drawHandwriting(label, at: labelPosition, anchor: labelAnchor, color: penColor, opacity: textOpacity, in: graphicsContext)
+            drawLabelPill(label, at: labelPosition, anchor: labelAnchor, color: penColor, opacity: textOpacity, canvasSize: canvasSize, in: graphicsContext)
 
         case .label(let topLeft, let text):
             // Written words have no stroke, so they fade in over the reveal.
-            drawHandwriting(text, at: topLeft, anchor: .topLeading, color: penColor, opacity: revealProgress, in: graphicsContext)
+            drawLabelPill(text, at: topLeft, anchor: .topLeading, color: penColor, opacity: revealProgress, canvasSize: canvasSize, in: graphicsContext)
 
         case .write(let topLeft, let text):
-            // Written letter by letter, wrapping at a fixed width.
-            let revealedCharacterCount = Int((Double(text.count) * revealProgress).rounded(.up))
-            let revealedText = String(text.prefix(revealedCharacterCount))
-            var writingContext = graphicsContext
-            writingContext.addFilter(.shadow(color: .white.opacity(0.9), radius: 2.5))
-            let writingWidth = min(ScreenDrawingMarkPathBuilder.writingWidthInPoints, max(80, canvasSize.width - topLeft.x - 12))
-            writingContext.draw(
-                Text(revealedText)
-                    .font(.custom(Self.handwritingFontName, size: 22))
-                    .foregroundColor(penColor),
-                in: CGRect(x: topLeft.x, y: topLeft.y, width: writingWidth, height: 600)
-            )
+            drawWrittenNote(text, topLeft: topLeft, inkColor: penColor, revealProgress: revealProgress, canvasSize: canvasSize, in: graphicsContext)
 
         case .sticky(let topLeft, let text):
             drawStickyNote(text, topLeft: topLeft, revealProgress: revealProgress, canvasSize: canvasSize, in: graphicsContext)
@@ -836,28 +836,120 @@ struct ScreenDrawingMarksView: View {
         )
     }
 
-    private func drawHandwriting(
+    /// A short label on a dark rounded pill with white text and an ink
+    /// colored border. `position` and `anchor` say where the pill goes, like
+    /// `GraphicsContext.draw(_:at:anchor:)`; the pill is kept on the display.
+    private func drawLabelPill(
         _ text: String,
         at position: CGPoint,
         anchor: UnitPoint,
-        color textColor: Color,
+        color borderColor: Color,
         opacity: Double,
+        canvasSize: CGSize,
         in graphicsContext: GraphicsContext
     ) {
-        var textContext = graphicsContext
-        textContext.opacity *= opacity
-        // A soft white halo keeps the words readable on busy or dark screens.
-        textContext.addFilter(.shadow(color: .white.opacity(0.9), radius: 2.5))
-        textContext.draw(
+        let horizontalPadding: CGFloat = 10
+        let verticalPadding: CGFloat = 5
+        let resolvedLabelText = graphicsContext.resolve(
             Text(text)
-                .font(.custom(Self.handwritingFontName, size: 20))
-                .foregroundColor(textColor),
-            at: position,
-            anchor: anchor
+                .font(.system(size: Self.labelPillFontSize, weight: .semibold, design: .rounded))
+                .foregroundColor(Self.textCardTextColor)
+        )
+        let measuredTextSize = resolvedLabelText.measure(in: CGSize(width: 320, height: 200))
+        let pillSize = CGSize(
+            width: measuredTextSize.width + horizontalPadding * 2,
+            height: measuredTextSize.height + verticalPadding * 2
+        )
+        var pillOrigin = CGPoint(
+            x: position.x - anchor.x * pillSize.width,
+            y: position.y - anchor.y * pillSize.height
+        )
+        pillOrigin.x = min(max(6, pillOrigin.x), canvasSize.width - pillSize.width - 6)
+        pillOrigin.y = min(max(6, pillOrigin.y), canvasSize.height - pillSize.height - 6)
+        let pillRect = CGRect(origin: pillOrigin, size: pillSize)
+        let pillPath = Path(roundedRect: pillRect, cornerRadius: pillSize.height / 2, style: .continuous)
+
+        var pillContext = graphicsContext
+        pillContext.opacity *= opacity
+        drawTextCardBackground(pillPath, borderColor: borderColor, in: pillContext)
+        pillContext.draw(
+            resolvedLabelText,
+            in: pillRect.insetBy(dx: horizontalPadding, dy: verticalPadding)
         )
     }
 
-    private func estimatedHandwritingWidth(of text: String) -> CGFloat {
-        CGFloat(text.count) * 11
+    /// `write(...)`: a dark card with an ink colored accent bar on the left,
+    /// sized for the whole note up front (so it doesn't grow as it types) and
+    /// filled in letter by letter.
+    private func drawWrittenNote(
+        _ noteText: String,
+        topLeft: CGPoint,
+        inkColor accentColor: Color,
+        revealProgress: Double,
+        canvasSize: CGSize,
+        in graphicsContext: GraphicsContext
+    ) {
+        let accentBarWidth: CGFloat = 4
+        let horizontalPadding: CGFloat = 14
+        let verticalPadding: CGFloat = 10
+        let maximumCardWidth = min(ScreenDrawingMarkPathBuilder.writingWidthInPoints, max(120, canvasSize.width - 16))
+        let maximumTextWidth = maximumCardWidth - accentBarWidth - horizontalPadding * 2
+
+        func styledNoteText(_ text: String) -> Text {
+            Text(text)
+                .font(.system(size: Self.writtenNoteFontSize, weight: .medium, design: .rounded))
+                .foregroundColor(Self.textCardTextColor)
+        }
+
+        let fullTextSize = graphicsContext.resolve(styledNoteText(noteText))
+            .measure(in: CGSize(width: maximumTextWidth, height: 600))
+        let cardSize = CGSize(
+            width: min(maximumCardWidth, fullTextSize.width + accentBarWidth + horizontalPadding * 2),
+            height: min(600, fullTextSize.height + verticalPadding * 2)
+        )
+        let cardOrigin = CGPoint(
+            x: min(max(8, topLeft.x), canvasSize.width - cardSize.width - 8),
+            y: min(max(8, topLeft.y), canvasSize.height - cardSize.height - 8)
+        )
+        let cardRect = CGRect(origin: cardOrigin, size: cardSize)
+        let cardPath = Path(roundedRect: cardRect, cornerRadius: 10, style: .continuous)
+
+        var cardContext = graphicsContext
+        cardContext.opacity *= min(1, revealProgress * 4)
+        drawTextCardBackground(cardPath, borderColor: accentColor, in: cardContext)
+
+        // The accent bar, clipped to the card's rounded left edge.
+        var accentContext = cardContext
+        accentContext.clip(to: cardPath)
+        accentContext.fill(
+            Path(CGRect(x: cardRect.minX, y: cardRect.minY, width: accentBarWidth, height: cardRect.height)),
+            with: .color(accentColor)
+        )
+
+        let revealedCharacterCount = Int((Double(noteText.count) * revealProgress).rounded(.up))
+        let revealedText = String(noteText.prefix(revealedCharacterCount))
+        cardContext.draw(
+            styledNoteText(revealedText),
+            in: CGRect(
+                x: cardRect.minX + accentBarWidth + horizontalPadding,
+                y: cardRect.minY + verticalPadding,
+                width: maximumTextWidth,
+                height: cardRect.height - verticalPadding * 2
+            )
+        )
+    }
+
+    /// The shared look of labels and written notes: near-black fill with a
+    /// soft drop shadow, plus a thin border in the mark's ink.
+    private func drawTextCardBackground(_ cardPath: Path, borderColor: Color, in graphicsContext: GraphicsContext) {
+        graphicsContext.drawLayer { shadowContext in
+            shadowContext.addFilter(.shadow(color: .black.opacity(0.35), radius: 5, x: 0, y: 2))
+            shadowContext.fill(cardPath, with: .color(Self.textCardBackgroundColor))
+        }
+        graphicsContext.stroke(cardPath, with: .color(borderColor), lineWidth: 1.5)
+    }
+
+    private func estimatedLabelPillWidth(of text: String) -> CGFloat {
+        CGFloat(text.count) * 8.5 + 24
     }
 }
