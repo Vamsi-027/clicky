@@ -339,6 +339,17 @@ final class CompanionManager: ObservableObject {
     /// Plays the drawing script of the reply being spoken, if any.
     private var activeScreenDrawingConductor: ScreenDrawingConductor?
 
+    private static let playDrawingSoundsUserDefaultsKey = "playDrawingSounds"
+
+    /// Off by default: soft sounds as marks are drawn on screen.
+    @Published private(set) var isPlayingDrawingSounds: Bool =
+        UserDefaults.standard.bool(forKey: CompanionManager.playDrawingSoundsUserDefaultsKey)
+
+    func setPlayingDrawingSounds(_ isEnabled: Bool) {
+        isPlayingDrawingSounds = isEnabled
+        UserDefaults.standard.set(isEnabled, forKey: Self.playDrawingSoundsUserDefaultsKey)
+    }
+
     /// The highlight drawn during the last push-to-talk, waiting for its
     /// transcript. Nil when the mouse barely moved (a normal question).
     private var pendingScreenHighlightGesture: ScreenHighlightGesture?
@@ -1136,7 +1147,16 @@ final class CompanionManager: ObservableObject {
     - arrow(fromX, fromY, toX, toY, "label")  a curved arrow, to connect two things or show where to go next. the label is written at its tail.
     - label(x, y, "words")  handwritten words at a spot (their top-left), for a short note.
     - num(x, y, n)  a numbered step badge centered on a spot, for steps in order.
+    - frame(x, y, width, height, "label")  a dashed box around a whole area, like a panel, sidebar or section. the label is written above it.
+    - trace(x1, y1, x2, y2, x3, y3, ..., "label")  a smooth line through the points in order, to outline an odd shape or follow a chart line. three to eight points.
+    - write(x, y, "words")  longer handwriting in empty space, written letter by letter. one short sentence at most.
+    - sticky(x, y, "words")  a small yellow note card at a spot (its top-left), for a tip too long for a label. put it in empty space, not over what it's about.
+    - check(x, y)  a green check mark on something right or done.
+    - cross(x, y)  a red cross on something wrong, like the line with the bug.
+    - spotlight(x, y, width, height)  dims everything else on screen so this box stands out. at most one per answer.
     - onScreen(n)  the marks after this go on screen image n (from its label). only needed when it isn't the cursor's screen.
+
+    any mark can also take named options at the end: id: "name" to refer to it later, color: "red" (blue, red, green, orange, purple or yellow; blue is the default), and screen: n for just that mark. later lines can change a named mark: color("name", "green") recolors it and erase("name") removes it, for example circle the wrong setting in red, then once you've explained the fix, color it green. clear() erases everything.
 
     coordinates are integer pixels of the screenshot image, with (0, 0) at its top-left, x to the right and y down. the images are labeled with their pixel dimensions; use those as the coordinate space. a cropped window works the same: use its own pixels and its screen number.
 
@@ -1145,6 +1165,7 @@ final class CompanionManager: ObservableObject {
     - keep each say line short, six to twelve words, and still all lowercase speech with no formatting.
     - labels are one to three words.
     - about six marks or fewer. one clear mark beats many. don't ring and point at the same thing.
+    - blue for most marks. red only for problems, green for what's right.
     - aim carefully: ring and point at the real element in the image, centered on it.
 
     example, user asks how to commit in xcode:
@@ -2040,6 +2061,9 @@ final class CompanionManager: ObservableObject {
                 self.detectedElementDisplayFrame = displayFrame
                 self.detectedElementScreenLocation = targetInAppKitCoordinates
                 ClickyAnalytics.trackElementPointed(elementLabel: label)
+            },
+            shouldPlayPenSounds: { [weak self] in
+                self?.isPlayingDrawingSounds ?? false
             }
         )
         activeScreenDrawingConductor = screenDrawingConductor

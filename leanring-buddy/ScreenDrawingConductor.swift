@@ -97,13 +97,21 @@ final class ScreenDrawingConductor {
         var nextLateMarkStartDate = Date.distantPast
     }
 
-    /// A mark mapped to the screen, ready to draw.
+    /// A mark mapped to the screen, ready to draw, or a change to marks
+    /// already drawn (erase or recolor one), timed like a mark.
     private struct PlacedMark {
-        let shape: ScreenDrawingMarkShape
+        /// Nil for a change to marks already drawn.
+        let shape: ScreenDrawingMarkShape?
         let displayFrame: CGRect
         /// For point(...): where the cursor flies, and its bubble text.
         let cursorTarget: CGPoint?
         let cursorLabel: String?
+        var inkColor: ScreenDrawingInkColor = .blue
+        /// The name the model gave the mark (`id: "save"`), if any.
+        var markIdentifier: String? = nil
+        /// For erase("id") and color("id", "red"): runs on the canvas when
+        /// this step's turn comes.
+        var canvasActionAtStart: ((ScreenDrawingCanvas) -> Void)? = nil
     }
 
     private let speechStream: any BuddySpeechStream
@@ -112,6 +120,9 @@ final class ScreenDrawingConductor {
     private let snapPointToControl: PointSnapper
     private let snapRectToControl: RectSnapper
     private let pointCursor: CursorPointer
+    /// Read when each mark starts, so flipping the panel switch mid-answer
+    /// takes effect right away.
+    private let shouldPlayPenSounds: () -> Bool
 
     /// Plain replies (no drawing block) are spoken through this, as before.
     let streamedReplySpeechFeeder: StreamedReplySpeechFeeder
@@ -119,7 +130,9 @@ final class ScreenDrawingConductor {
     private var replySplitter = ScreenDrawingReplySplitter()
     private let scriptLineContinuation: AsyncStream<String>.Continuation
     private var scriptLineProcessingTask: Task<Void, Never>?
-    private var cursorPointingTasks: [Task<Void, Never>] = []
+    /// Cursor flights, sounds and erase/recolor changes waiting for their
+    /// moment in the voice.
+    private var scheduledStepTasks: [Task<Void, Never>] = []
 
     private var selectedScreenNumber: Int?
     private var spokenLineBeats: [SpokenLineBeat] = []
@@ -138,7 +151,8 @@ final class ScreenDrawingConductor {
         screenDrawingCanvas: ScreenDrawingCanvas,
         snapPointToControl: @escaping PointSnapper,
         snapRectToControl: @escaping RectSnapper,
-        pointCursor: @escaping CursorPointer
+        pointCursor: @escaping CursorPointer,
+        shouldPlayPenSounds: @escaping () -> Bool
     ) {
         self.speechStream = speechStream
         self.screenCaptures = screenCaptures
@@ -146,6 +160,7 @@ final class ScreenDrawingConductor {
         self.snapPointToControl = snapPointToControl
         self.snapRectToControl = snapRectToControl
         self.pointCursor = pointCursor
+        self.shouldPlayPenSounds = shouldPlayPenSounds
         self.streamedReplySpeechFeeder = StreamedReplySpeechFeeder(speechStream: speechStream)
 
         // Lines are handled one at a time, in order, because placing a mark
@@ -208,10 +223,10 @@ final class ScreenDrawingConductor {
     func cancel() {
         scriptLineContinuation.finish()
         scriptLineProcessingTask?.cancel()
-        for cursorPointingTask in cursorPointingTasks {
-            cursorPointingTask.cancel()
+        for scheduledStepTask in scheduledStepTasks {
+            scheduledStepTask.cancel()
         }
-        cursorPointingTasks.removeAll()
+        scheduledStepTasks.removeAll()
     }
 
     /// What was said, plus a short note of what was drawn, so a follow-up
@@ -234,12 +249,12 @@ final class ScreenDrawingConductor {
             }
         case .prose(let proseText):
             startSpokenLine(proseText)
-        case .command(let command):
-            await handleCommand(command)
+        case .command(let command, let markOptions):
+            await handleCommand(command, markOptions: markOptions)
         }
     }
 
-    private func handleCommand(_ command: ScreenDrawingCommand) async {
+    private func handleCommand(_ command: ScreenDrawingCommand, markOptions: ScreenDrawingMarkOptions) async {
         switch command {
         case .say(let spokenText):
             startSpokenLine(spokenText)
@@ -247,11 +262,44 @@ final class ScreenDrawingConductor {
             selectedScreenNumber = screenNumber
         case .clearDrawing:
             screenDrawingCanvas.eraseAllMarks()
+        case .eraseMark(let markIdentifier):
+            addPlacedMark(PlacedMark(
+                shape: nil, displayFrame: .zero, cursorTarget: nil, cursorLabel: nil,
+                canvasActionAtStart: { screenDrawingCanvas in
+                    if !screenDrawingCanvas.eraseMark(withIdentifier: markIdentifier) {
+                        print("✏️ Screen drawing: erase(\"\(markIdentifier)\") found no mark with that id")
+                    }
+                }
+            ))
+        case .recolorMark(let markIdentifier, let inkColor):
+            addPlacedMark(PlacedMark(
+                shape: nil, displayFrame: .zero, cursorTarget: nil, cursorLabel: nil,
+                canvasActionAtStart: { screenDrawingCanvas in
+                    if !screenDrawingCanvas.recolorMark(withIdentifier: markIdentifier, to: inkColor) {
+                        print("✏️ Screen drawing: color(\"\(markIdentifier)\") found no mark with that id")
+                    }
+                }
+            ))
         default:
-            guard let placedMark = await placeMark(for: command) else { return }
-            guard !Task.isCancelled else { return }
-            markDescriptionsForModel.append(placedMark.shape.descriptionForModel)
+            guard var placedMark = await placeMark(for: command, screenNumberForThisMark: markOptions.screenNumber) else { return }
+            guard !Task.isCancelled, let placedShape = placedMark.shape else { return }
+            placedMark.inkColor = markOptions.inkColor ?? Self.defaultInkColor(for: placedShape)
+            placedMark.markIdentifier = markOptions.markIdentifier
+            markDescriptionsForModel.append(placedShape.descriptionForModel)
             addPlacedMark(placedMark)
+        }
+    }
+
+    /// Check marks are green and crosses red unless the model picks a
+    /// color; everything else uses the cursor's blue.
+    nonisolated static func defaultInkColor(for markShape: ScreenDrawingMarkShape) -> ScreenDrawingInkColor {
+        switch markShape {
+        case .check:
+            return .green
+        case .cross:
+            return .red
+        default:
+            return .blue
         }
     }
 
@@ -310,31 +358,55 @@ final class ScreenDrawingConductor {
         for (markIndex, placedMark) in placedMarks.enumerated() {
             let markStartDate = firstStartDate.addingTimeInterval(spacingInSeconds * Double(markIndex))
 
+            // An erase or recolor of a mark already drawn.
+            guard let markShape = placedMark.shape else {
+                if let canvasActionAtStart = placedMark.canvasActionAtStart {
+                    let screenDrawingCanvas = self.screenDrawingCanvas
+                    runStep(at: markStartDate) {
+                        canvasActionAtStart(screenDrawingCanvas)
+                    }
+                }
+                continue
+            }
+
+            var penStartDate = markStartDate
             if let cursorTarget = placedMark.cursorTarget {
                 // The cursor flies first; its ring is drawn as it lands.
                 let pointCursor = self.pointCursor
-                let cursorPointingTask = Task { @MainActor in
-                    let secondsUntilStart = markStartDate.timeIntervalSinceNow
-                    if secondsUntilStart > 0 {
-                        try? await Task.sleep(nanoseconds: UInt64(secondsUntilStart * 1_000_000_000))
-                    }
-                    guard !Task.isCancelled else { return }
+                runStep(at: markStartDate) {
                     pointCursor(cursorTarget, placedMark.displayFrame, placedMark.cursorLabel)
                 }
-                cursorPointingTasks.append(cursorPointingTask)
-                screenDrawingCanvas.addMark(
-                    shape: placedMark.shape,
-                    drawStartDate: markStartDate.addingTimeInterval(0.6),
-                    revealDurationInSeconds: Self.revealDuration(for: placedMark.shape)
-                )
-            } else {
-                screenDrawingCanvas.addMark(
-                    shape: placedMark.shape,
-                    drawStartDate: markStartDate,
-                    revealDurationInSeconds: Self.revealDuration(for: placedMark.shape)
-                )
+                penStartDate = markStartDate.addingTimeInterval(0.6)
+            }
+
+            screenDrawingCanvas.addMark(
+                shape: markShape,
+                drawStartDate: penStartDate,
+                revealDurationInSeconds: Self.revealDuration(for: markShape),
+                inkColor: placedMark.inkColor,
+                markIdentifier: placedMark.markIdentifier
+            )
+
+            let shouldPlayPenSounds = self.shouldPlayPenSounds
+            runStep(at: penStartDate) {
+                if shouldPlayPenSounds() {
+                    ScreenDrawingPenSound.play(for: markShape)
+                }
             }
         }
+    }
+
+    /// Runs a step when the voice reaches it. Cancelled with the drawing.
+    private func runStep(at stepStartDate: Date, _ step: @escaping () -> Void) {
+        let scheduledStepTask = Task { @MainActor in
+            let secondsUntilStart = stepStartDate.timeIntervalSinceNow
+            if secondsUntilStart > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(secondsUntilStart * 1_000_000_000))
+            }
+            guard !Task.isCancelled else { return }
+            step()
+        }
+        scheduledStepTasks.append(scheduledStepTask)
     }
 
     /// How long the pen takes on each kind of mark.
@@ -354,6 +426,21 @@ final class ScreenDrawingConductor {
             return 0.5
         case .stepNumber:
             return 0.3
+        case .frame:
+            return 0.8
+        case .trace(let points, _):
+            return min(1.6, max(0.6, 0.2 * Double(points.count)))
+        case .write(_, let text):
+            // About twenty letters a second, like quick handwriting.
+            return min(3.0, max(0.6, 0.05 * Double(text.count)))
+        case .sticky:
+            return 0.35
+        case .check:
+            return 0.35
+        case .cross:
+            return 0.4
+        case .spotlight:
+            return 0.4
         }
     }
 
@@ -362,8 +449,11 @@ final class ScreenDrawingConductor {
     /// Maps a mark's screenshot coordinates onto the screen, and snaps
     /// pointing and rings to the real control. Nil when there is no
     /// screenshot to map from (the model drew without seeing the screen).
-    private func placeMark(for command: ScreenDrawingCommand) async -> PlacedMark? {
-        guard let screenCapture = ScreenshotCoordinateMapper.screenCapture(forScreenNumber: selectedScreenNumber, among: screenCaptures) else {
+    private func placeMark(for command: ScreenDrawingCommand, screenNumberForThisMark: Int?) async -> PlacedMark? {
+        guard let screenCapture = ScreenshotCoordinateMapper.screenCapture(
+            forScreenNumber: screenNumberForThisMark ?? selectedScreenNumber,
+            among: screenCaptures
+        ) else {
             print("✏️ Screen drawing: no screenshot was sent, so the mark was skipped")
             return nil
         }
@@ -402,9 +492,55 @@ final class ScreenDrawingConductor {
         case .stepNumber(let x, let y, let number):
             return PlacedMark(shape: .stepNumber(center: mappedPoint(x, y), number: number), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
 
-        case .say, .onScreen, .clearDrawing:
+        case .frame(let x, let y, let width, let height, let label):
+            return PlacedMark(shape: .frame(rect: mappedRect(x, y, width, height), label: label), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+
+        case .trace(let points, let label):
+            let mappedPoints = points.map { mappedPoint($0.x, $0.y) }
+            return PlacedMark(shape: .trace(points: mappedPoints, label: label), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+
+        case .write(let x, let y, let text):
+            return PlacedMark(shape: .write(topLeft: mappedPoint(x, y), text: text), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+
+        case .sticky(let x, let y, let text):
+            return PlacedMark(shape: .sticky(topLeft: mappedPoint(x, y), text: text), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+
+        case .check(let x, let y):
+            return PlacedMark(shape: .check(center: mappedPoint(x, y)), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+
+        case .cross(let x, let y):
+            return PlacedMark(shape: .cross(center: mappedPoint(x, y)), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+
+        case .spotlight(let x, let y, let width, let height):
+            return PlacedMark(shape: .spotlight(rect: mappedRect(x, y, width, height)), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+
+        case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark:
             return nil
         }
+    }
+}
+
+/// Optional soft sounds as marks appear (panel switch "Drawing sounds",
+/// off by default). Uses sounds that ship with macOS, quietly.
+@MainActor
+enum ScreenDrawingPenSound {
+    static let soundVolume: Float = 0.15
+
+    static func play(for markShape: ScreenDrawingMarkShape) {
+        let systemSoundName: String
+        switch markShape {
+        case .sticky, .stepNumber, .label, .write:
+            systemSoundName = "Tink"
+        case .spotlight:
+            systemSoundName = "Bottle"
+        default:
+            systemSoundName = "Pop"
+        }
+        // A copy, so marks close together each get their own sound instead
+        // of cutting the previous one off.
+        guard let penSound = NSSound(named: NSSound.Name(systemSoundName))?.copy() as? NSSound else { return }
+        penSound.volume = soundVolume
+        penSound.play()
     }
 }
 

@@ -48,17 +48,86 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
     case label(x: CGFloat, y: CGFloat, text: String)
     /// A numbered step badge centered on a spot.
     case stepNumber(x: CGFloat, y: CGFloat, number: Int)
+    /// A dashed box around a whole area (a panel, a section), with an
+    /// optional name above it.
+    case frame(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat, label: String?)
+    /// A smooth line through several spots, to outline an odd shape or
+    /// follow a chart line.
+    case trace(points: [CGPoint], label: String?)
+    /// Longer handwriting in empty space, written letter by letter.
+    case write(x: CGFloat, y: CGFloat, text: String)
+    /// A small note card pinned at a spot (its top-left corner).
+    case sticky(x: CGFloat, y: CGFloat, text: String)
+    /// A check mark centered on a spot (right, done).
+    case check(x: CGFloat, y: CGFloat)
+    /// A cross centered on a spot (wrong, the mistake).
+    case cross(x: CGFloat, y: CGFloat)
+    /// Dims every screen except this box.
+    case spotlight(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat)
+    /// Erases one mark drawn earlier with `id: "name"`.
+    case eraseMark(markIdentifier: String)
+    /// Changes the color of one mark drawn earlier with `id: "name"`.
+    case recolorMark(markIdentifier: String, inkColor: ScreenDrawingInkColor)
     /// Erase everything drawn so far.
     case clearDrawing
 
     var isMark: Bool {
         switch self {
-        case .say, .onScreen, .clearDrawing:
+        case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark:
             return false
-        case .point, .ring, .highlight, .underline, .arrow, .label, .stepNumber:
+        case .point, .ring, .highlight, .underline, .arrow, .label, .stepNumber,
+             .frame, .trace, .write, .sticky, .check, .cross, .spotlight:
             return true
         }
     }
+}
+
+/// Pen colors the model can pick by name. Blue (the cursor's color) is the
+/// default; red is for problems, green for what's right.
+nonisolated enum ScreenDrawingInkColor: String, Equatable, Sendable, CaseIterable {
+    case blue
+    case red
+    case green
+    case orange
+    case purple
+    case yellow
+
+    /// Accepts the plain color names models use, and a few near words.
+    static func named(_ colorName: String) -> ScreenDrawingInkColor? {
+        let normalizedColorName = colorName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let exactColor = ScreenDrawingInkColor(rawValue: normalizedColorName) {
+            return exactColor
+        }
+        switch normalizedColorName {
+        case "accent", "default", "cursor":
+            return .blue
+        case "pink", "danger", "error":
+            return .red
+        case "success", "ok":
+            return .green
+        case "amber", "warning":
+            return .orange
+        case "violet":
+            return .purple
+        case "gold":
+            return .yellow
+        default:
+            return nil
+        }
+    }
+}
+
+/// Extra named arguments any mark may carry, like
+/// `ring(10, 20, 80, 24, "save", id: "save", color: "red", screen: 2)`.
+nonisolated struct ScreenDrawingMarkOptions: Equatable, Sendable {
+    /// A name the model gives a mark so it can erase or recolor it later.
+    var markIdentifier: String?
+    var inkColor: ScreenDrawingInkColor?
+    /// Screen image number for just this mark (instead of onScreen(n)).
+    var screenNumber: Int?
+
+    /// Argument names that set options instead of being part of the call.
+    static let optionArgumentNames: Set<String> = ["id", "name", "color", "colour", "screen"]
 }
 
 /// One argument of a call line: a number, or text (quoted or a bare word).
@@ -94,7 +163,7 @@ nonisolated enum ScreenDrawingLineParser {
 
     /// What a line turned out to be.
     enum ParsedLine: Equatable {
-        case command(ScreenDrawingCommand)
+        case command(ScreenDrawingCommand, options: ScreenDrawingMarkOptions = ScreenDrawingMarkOptions())
         /// Words that aren't a call, such as a sentence the model wrote
         /// without say(...). Spoken, so nothing the model said is lost.
         case prose(String)
@@ -125,14 +194,45 @@ nonisolated enum ScreenDrawingLineParser {
             return looksLikeCode(line) ? .ignored(reason: "not a call: \(line.prefix(40))") : .prose(line)
         }
 
-        guard let arguments = splitArguments(callParts.argumentsText) else {
+        guard let namedArguments = splitArgumentsKeepingNames(callParts.argumentsText) else {
             return .ignored(reason: "unbalanced quotes: \(line.prefix(40))")
         }
 
-        guard let command = makeCommand(functionName: callParts.functionName, arguments: arguments) else {
+        // Option arguments (id, color, screen) are pulled out; everything
+        // else is read by position, as before.
+        var markOptions = ScreenDrawingMarkOptions()
+        var positionalArguments: [ScreenDrawingArgument] = []
+        for namedArgument in namedArguments {
+            guard let argumentName = namedArgument.name?.lowercased(),
+                  ScreenDrawingMarkOptions.optionArgumentNames.contains(argumentName) else {
+                positionalArguments.append(namedArgument.argument)
+                continue
+            }
+            switch argumentName {
+            case "id", "name":
+                let markIdentifier = namedArgument.argument.textValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                markOptions.markIdentifier = markIdentifier.isEmpty ? nil : markIdentifier
+            case "color", "colour":
+                markOptions.inkColor = ScreenDrawingInkColor.named(namedArgument.argument.textValue)
+            case "screen":
+                if let screenNumber = namedArgument.argument.numberValue, screenNumber >= 1 {
+                    markOptions.screenNumber = Int(screenNumber)
+                }
+            default:
+                break
+            }
+        }
+
+        guard let command = makeCommand(
+            functionName: callParts.functionName,
+            arguments: positionalArguments,
+            markOptions: markOptions
+        ) else {
             return .ignored(reason: "unsupported or malformed call: \(line.prefix(40))")
         }
-        return .command(command)
+        // Options only mean something on marks (onScreen and erase already
+        // used theirs above).
+        return .command(command, options: command.isMark ? markOptions : ScreenDrawingMarkOptions())
     }
 
     // MARK: - Calls
@@ -159,8 +259,15 @@ nonisolated enum ScreenDrawingLineParser {
     /// with backslash escapes. A named argument like `screen: 2` keeps only
     /// its value. Nil if a quote is never closed.
     static func splitArguments(_ argumentsText: String) -> [ScreenDrawingArgument]? {
-        var arguments: [ScreenDrawingArgument] = []
+        splitArgumentsKeepingNames(argumentsText)?.map(\.argument)
+    }
+
+    /// Same as `splitArguments`, but also returns each argument's name when
+    /// it was written as `name: value` or `name = value`.
+    static func splitArgumentsKeepingNames(_ argumentsText: String) -> [(name: String?, argument: ScreenDrawingArgument)]? {
+        var namedArguments: [(name: String?, argument: ScreenDrawingArgument)] = []
         var currentArgumentText = ""
+        var currentArgumentName: String?
         var currentArgumentWasQuoted = false
         var openQuoteCharacter: Character?
         var isEscapingNextCharacter = false
@@ -168,16 +275,17 @@ nonisolated enum ScreenDrawingLineParser {
         func finishCurrentArgument() {
             let trimmedArgumentText = currentArgumentText.trimmingCharacters(in: .whitespaces)
             if currentArgumentWasQuoted {
-                arguments.append(.text(currentArgumentText))
+                namedArguments.append((currentArgumentName, .text(currentArgumentText)))
             } else if !trimmedArgumentText.isEmpty {
-                let valueText = valueDroppingArgumentName(trimmedArgumentText)
-                if let numberValue = Double(valueText) {
-                    arguments.append(.number(numberValue))
+                let nameAndValue = splitArgumentName(trimmedArgumentText)
+                if let numberValue = Double(nameAndValue.valueText) {
+                    namedArguments.append((nameAndValue.name, .number(numberValue)))
                 } else {
-                    arguments.append(.text(valueText))
+                    namedArguments.append((nameAndValue.name, .text(nameAndValue.valueText)))
                 }
             }
             currentArgumentText = ""
+            currentArgumentName = nil
             currentArgumentWasQuoted = false
         }
 
@@ -198,7 +306,10 @@ nonisolated enum ScreenDrawingLineParser {
 
             if character == "\"" || character == "'" || character == "“" || character == "”" {
                 // Opening quote: anything typed before it (like `label: `)
-                // is a name, not part of the value.
+                // is the argument's name, not part of the value.
+                // "_" stands in for the value, so a bare `id:` still splits
+                // into a name.
+                currentArgumentName = splitArgumentName(currentArgumentText.trimmingCharacters(in: .whitespaces) + "_").name
                 openQuoteCharacter = character == "“" ? "”" : character
                 currentArgumentText = ""
                 currentArgumentWasQuoted = true
@@ -211,21 +322,21 @@ nonisolated enum ScreenDrawingLineParser {
 
         guard openQuoteCharacter == nil else { return nil }
         finishCurrentArgument()
-        return arguments
+        return namedArguments
     }
 
-    private static func valueDroppingArgumentName(_ argumentText: String) -> String {
-        // `screen: 2` or `screen=2` → "2". Only a leading identifier counts
-        // as a name, so text like "10:30" stays whole.
+    /// `screen: 2` or `screen=2` → ("screen", "2"). Only a leading
+    /// identifier counts as a name, so text like "10:30" stays whole.
+    private static func splitArgumentName(_ argumentText: String) -> (name: String?, valueText: String) {
         for separator in [":", "="] {
             if let separatorRange = argumentText.range(of: separator) {
                 let possibleName = argumentText[..<separatorRange.lowerBound].trimmingCharacters(in: .whitespaces)
                 if !possibleName.isEmpty, possibleName.allSatisfy({ $0.isLetter || $0 == "_" }) {
-                    return argumentText[separatorRange.upperBound...].trimmingCharacters(in: .whitespaces)
+                    return (possibleName, argumentText[separatorRange.upperBound...].trimmingCharacters(in: .whitespaces))
                 }
             }
         }
-        return argumentText
+        return (nil, argumentText)
     }
 
     /// True for lines that read like code rather than speech (so they are
@@ -237,7 +348,11 @@ nonisolated enum ScreenDrawingLineParser {
 
     // MARK: - Commands
 
-    private static func makeCommand(functionName: String, arguments: [ScreenDrawingArgument]) -> ScreenDrawingCommand? {
+    private static func makeCommand(
+        functionName: String,
+        arguments: [ScreenDrawingArgument],
+        markOptions: ScreenDrawingMarkOptions
+    ) -> ScreenDrawingCommand? {
         let numbers = arguments.map(\.numberValue)
 
         func number(at argumentIndex: Int) -> CGFloat? {
@@ -267,8 +382,12 @@ nonisolated enum ScreenDrawingLineParser {
             return .say(spokenText: spokenText)
 
         case "onscreen", "screen", "usescreen":
-            guard let screenNumber = number(at: 0), screenNumber >= 1 else { return nil }
-            return .onScreen(screenNumber: Int(screenNumber))
+            if let screenNumber = number(at: 0), screenNumber >= 1 {
+                return .onScreen(screenNumber: Int(screenNumber))
+            }
+            // Written as onScreen(screen: 2).
+            guard let screenNumberFromOption = markOptions.screenNumber else { return nil }
+            return .onScreen(screenNumber: screenNumberFromOption)
 
         case "point", "pointat":
             guard let x = number(at: 0), let y = number(at: 1) else { return nil }
@@ -306,7 +425,68 @@ nonisolated enum ScreenDrawingLineParser {
                   let stepNumber = number(at: 2), stepNumber >= 0, stepNumber < 100 else { return nil }
             return .stepNumber(x: x, y: y, number: Int(stepNumber))
 
-        case "clear", "startover", "erase":
+        case "frame", "box", "outline":
+            guard let x = number(at: 0), let y = number(at: 1),
+                  let width = number(at: 2), let height = number(at: 3),
+                  width > 0, height > 0 else { return nil }
+            return .frame(x: x, y: y, width: width, height: height, label: label(from: 4))
+
+        case "trace", "path", "line":
+            // x1, y1, x2, y2, ... then an optional label. An odd number of
+            // coordinates drops the last one.
+            var tracePoints: [CGPoint] = []
+            var coordinateIndex = 0
+            while let traceX = number(at: coordinateIndex), let traceY = number(at: coordinateIndex + 1) {
+                tracePoints.append(CGPoint(x: traceX, y: traceY))
+                coordinateIndex += 2
+            }
+            guard tracePoints.count >= 2 else { return nil }
+            return .trace(points: tracePoints, label: label(from: coordinateIndex))
+
+        case "write", "handwrite":
+            guard let x = number(at: 0), let y = number(at: 1),
+                  let writtenText = label(from: 2) else { return nil }
+            return .write(x: x, y: y, text: writtenText)
+
+        case "sticky", "stickynote", "card":
+            guard let x = number(at: 0), let y = number(at: 1),
+                  let noteText = label(from: 2) else { return nil }
+            return .sticky(x: x, y: y, text: noteText)
+
+        case "check", "tick", "checkmark":
+            guard let x = number(at: 0), let y = number(at: 1) else { return nil }
+            return .check(x: x, y: y)
+
+        case "cross", "x", "wrong":
+            guard let x = number(at: 0), let y = number(at: 1) else { return nil }
+            return .cross(x: x, y: y)
+
+        case "spotlight", "focus":
+            guard let x = number(at: 0), let y = number(at: 1),
+                  let width = number(at: 2), let height = number(at: 3),
+                  width > 0, height > 0 else { return nil }
+            return .spotlight(x: x, y: y, width: width, height: height)
+
+        case "color", "recolor", "colour":
+            // color("save", "red")
+            let textArguments = arguments.map(\.textValue).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard textArguments.count >= 2,
+                  !textArguments[0].isEmpty,
+                  let inkColor = ScreenDrawingInkColor.named(textArguments[1]) else { return nil }
+            return .recolorMark(markIdentifier: textArguments[0], inkColor: inkColor)
+
+        case "erase", "remove", "undraw":
+            // erase("save") erases one mark; erase() erases everything.
+            if let markIdentifier = arguments.first?.textValue.trimmingCharacters(in: .whitespacesAndNewlines),
+               !markIdentifier.isEmpty {
+                return .eraseMark(markIdentifier: markIdentifier)
+            }
+            if let markIdentifierFromOption = markOptions.markIdentifier {
+                return .eraseMark(markIdentifier: markIdentifierFromOption)
+            }
+            return .clearDrawing
+
+        case "clear", "startover", "clearall":
             return .clearDrawing
 
         default:

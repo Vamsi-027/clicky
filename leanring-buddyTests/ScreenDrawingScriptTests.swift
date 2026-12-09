@@ -62,6 +62,73 @@ struct ScreenDrawingScriptTests {
         #expect(ScreenDrawingLineParser.parse("click the blue button up top") == .prose("click the blue button up top"))
     }
 
+    // MARK: - Phase 2 Marks And Options
+
+    @Test func parsesFrameTraceWriteAndSticky() {
+        #expect(ScreenDrawingLineParser.parse(#"frame(10, 20, 300, 200, "sidebar")"#)
+            == .command(.frame(x: 10, y: 20, width: 300, height: 200, label: "sidebar")))
+        #expect(ScreenDrawingLineParser.parse(#"trace(0, 0, 10, 5, 20, 0, "peak")"#)
+            == .command(.trace(points: [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 5), CGPoint(x: 20, y: 0)], label: "peak")))
+        #expect(ScreenDrawingLineParser.parse(#"write(40, 50, "three steps left")"#)
+            == .command(.write(x: 40, y: 50, text: "three steps left")))
+        #expect(ScreenDrawingLineParser.parse(#"sticky(40, 50, "tip: hold shift")"#)
+            == .command(.sticky(x: 40, y: 50, text: "tip: hold shift")))
+    }
+
+    @Test func parsesCheckCrossAndSpotlight() {
+        #expect(ScreenDrawingLineParser.parse("check(5, 6)") == .command(.check(x: 5, y: 6)))
+        #expect(ScreenDrawingLineParser.parse("cross(5, 6)") == .command(.cross(x: 5, y: 6)))
+        #expect(ScreenDrawingLineParser.parse("spotlight(1, 2, 30, 40)") == .command(.spotlight(x: 1, y: 2, width: 30, height: 40)))
+    }
+
+    @Test func traceNeedsTwoPoints() {
+        if case .ignored = ScreenDrawingLineParser.parse("trace(1, 2)") {} else { Issue.record("one point is not a trace") }
+    }
+
+    @Test func markOptionsAreReadByName() {
+        let parsedLine = ScreenDrawingLineParser.parse(#"ring(10, 20, 80, 24, "save", id: "save", color: "red", screen: 2)"#)
+        var expectedOptions = ScreenDrawingMarkOptions()
+        expectedOptions.markIdentifier = "save"
+        expectedOptions.inkColor = .red
+        expectedOptions.screenNumber = 2
+        #expect(parsedLine == .command(.ring(x: 10, y: 20, width: 80, height: 24, label: "save"), options: expectedOptions))
+    }
+
+    @Test func eraseAndRecolorByName() {
+        #expect(ScreenDrawingLineParser.parse(#"erase("save")"#) == .command(.eraseMark(markIdentifier: "save")))
+        #expect(ScreenDrawingLineParser.parse(#"erase(id: "save")"#) == .command(.eraseMark(markIdentifier: "save")))
+        #expect(ScreenDrawingLineParser.parse("erase()") == .command(.clearDrawing))
+        #expect(ScreenDrawingLineParser.parse(#"color("save", "green")"#) == .command(.recolorMark(markIdentifier: "save", inkColor: .green)))
+        if case .ignored = ScreenDrawingLineParser.parse(#"color("save", "plaid")"#) {} else { Issue.record("unknown color should be ignored") }
+    }
+
+    @Test func checkIsGreenAndCrossIsRedByDefault() {
+        #expect(ScreenDrawingConductor.defaultInkColor(for: .check(center: .zero)) == .green)
+        #expect(ScreenDrawingConductor.defaultInkColor(for: .cross(center: .zero)) == .red)
+        #expect(ScreenDrawingConductor.defaultInkColor(for: .frame(rect: .zero, label: nil)) == .blue)
+    }
+
+    @Test func canvasErasesAndRecolorsNamedMarks() async {
+        let screenDrawingCanvas = ScreenDrawingCanvas()
+        screenDrawingCanvas.addMark(shape: .check(center: .zero), drawStartDate: Date(), revealDurationInSeconds: 0.1, markIdentifier: "a")
+        screenDrawingCanvas.addMark(shape: .cross(center: .zero), drawStartDate: Date(), revealDurationInSeconds: 0.1, markIdentifier: "b")
+        #expect(screenDrawingCanvas.recolorMark(withIdentifier: "a", to: .purple))
+        #expect(screenDrawingCanvas.marks.first?.inkColor == .purple)
+        #expect(!screenDrawingCanvas.recolorMark(withIdentifier: "missing", to: .red))
+
+        #expect(screenDrawingCanvas.eraseMark(withIdentifier: "b"))
+        try? await Task.sleep(nanoseconds: UInt64((ScreenDrawingCanvas.eraseDurationInSeconds + 0.2) * 1_000_000_000))
+        #expect(screenDrawingCanvas.marks.map(\.markIdentifier) == ["a"])
+        screenDrawingCanvas.removeAllMarksNow()
+    }
+
+    @Test func smoothTracePassesThroughItsPoints() {
+        let tracePath = ScreenDrawingMarkPathBuilder.smoothPath(through: [CGPoint(x: 0, y: 0), CGPoint(x: 50, y: 40), CGPoint(x: 100, y: 0)])
+        let traceBounds = tracePath.boundingRect
+        #expect(traceBounds.minX <= 0.5 && traceBounds.maxX >= 99.5)
+        #expect(traceBounds.maxY >= 39.5)
+    }
+
     // MARK: - Streaming Block Splitting
 
     @Test func handsOutOnlyCompleteLinesWhileStreaming() {
