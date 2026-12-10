@@ -81,10 +81,22 @@ final class OnboardingTourController: ObservableObject {
     private var openingTask: Task<Void, Never>?
     private var systemSettingsPointingTask: Task<Void, Never>?
 
+    private var chatGPTSignInObservation: AnyCancellable?
+
     private static let savedStepUserDefaultsKey = "onboardingTourSavedStep"
 
     init(companionManager: CompanionManager) {
         self.companionManager = companionManager
+        // While the ChatGPT sign-in page is open in the browser, the card
+        // steps behind other windows so it doesn't cover the page, and
+        // comes back to the front once the sign-in ends.
+        chatGPTSignInObservation = companionManager.chatGPTSignInManager.$isSigningIn
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] isSigningIn in
+                guard let self, self.isTourRunning else { return }
+                self.cardPanelManager.setCardStaysBehindOtherWindows(isSigningIn)
+            }
     }
 
     /// Push-to-talk is held back while the user is reading setup pages or
@@ -418,10 +430,19 @@ final class OnboardingTourCardPanelManager {
     /// displays as the mouse moves.
     private var tourScreen: NSScreen?
     private let edgeMarginInPoints: CGFloat = 40
+    /// Where the user dragged the card (its top-left corner, AppKit
+    /// coordinates), kept until the card moves to another placement, so
+    /// a resize for the next step doesn't throw it back.
+    private var cardTopLeftChosenByUser: CGPoint?
+    private var mouseLocationWhenDragStarted: CGPoint?
+    private var cardOriginWhenDragStarted: CGPoint?
 
     func showCard<CardContent: View>(rootView: CardContent, placement: CardPlacement) {
         if tourScreen == nil {
             tourScreen = Self.screenUnderMouse()
+        }
+        if placement != currentPlacement {
+            cardTopLeftChosenByUser = nil
         }
         currentPlacement = placement
 
@@ -438,6 +459,21 @@ final class OnboardingTourCardPanelManager {
                         self?.placeCard(sized: newCardSize)
                     }
                 }
+                // Drag anywhere on the card (buttons still click; a drag
+                // that starts on one is the button's). Window background
+                // dragging doesn't work here because the SwiftUI hosting
+                // view takes every mouse down. The mouse's screen position
+                // is used instead of the gesture's own values, since those
+                // shift as the window moves under it.
+                .gesture(
+                    DragGesture(minimumDistance: 3)
+                        .onChanged { [weak self] _ in
+                            self?.moveCardWithMouse()
+                        }
+                        .onEnded { [weak self] _ in
+                            self?.finishMovingCard()
+                        }
+                )
         )
 
         if let cardHostingView {
@@ -455,6 +491,37 @@ final class OnboardingTourCardPanelManager {
 
     func hideCard() {
         cardPanel?.orderOut(nil)
+    }
+
+    /// Normal window level while another app needs the screen (the
+    /// ChatGPT sign-in page), floating again afterwards.
+    func setCardStaysBehindOtherWindows(_ staysBehindOtherWindows: Bool) {
+        guard let cardPanel else { return }
+        cardPanel.level = staysBehindOtherWindows ? .normal : .floating
+        if !staysBehindOtherWindows && cardPanel.isVisible {
+            cardPanel.orderFrontRegardless()
+        }
+    }
+
+    private func moveCardWithMouse() {
+        guard let cardPanel else { return }
+        let currentMouseLocation = NSEvent.mouseLocation
+        if mouseLocationWhenDragStarted == nil {
+            mouseLocationWhenDragStarted = currentMouseLocation
+            cardOriginWhenDragStarted = cardPanel.frame.origin
+        }
+        guard let mouseLocationWhenDragStarted, let cardOriginWhenDragStarted else { return }
+        let newCardOrigin = CGPoint(
+            x: cardOriginWhenDragStarted.x + (currentMouseLocation.x - mouseLocationWhenDragStarted.x),
+            y: cardOriginWhenDragStarted.y + (currentMouseLocation.y - mouseLocationWhenDragStarted.y)
+        )
+        cardPanel.setFrameOrigin(newCardOrigin)
+        cardTopLeftChosenByUser = CGPoint(x: newCardOrigin.x, y: newCardOrigin.y + cardPanel.frame.height)
+    }
+
+    private func finishMovingCard() {
+        mouseLocationWhenDragStarted = nil
+        cardOriginWhenDragStarted = nil
     }
 
     private func createCardPanel(rootView: AnyView) {
@@ -477,8 +544,7 @@ final class OnboardingTourCardPanelManager {
         panel.hidesOnDeactivate = false
         panel.isExcludedFromWindowsMenu = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        // The user can move the card if it covers something they need.
-        panel.isMovableByWindowBackground = true
+        // Moving is done by the drag gesture on the card (see showCard).
         panel.contentView = hostingView
 
         cardPanel = panel
@@ -489,7 +555,7 @@ final class OnboardingTourCardPanelManager {
         guard let cardPanel, cardSize.width > 0, cardSize.height > 0 else { return }
         let visibleFrame = (tourScreen ?? NSScreen.main)?.visibleFrame ?? .zero
 
-        let cardOrigin: CGPoint
+        var cardOrigin: CGPoint
         switch currentPlacement {
         case .center:
             cardOrigin = CGPoint(
@@ -506,6 +572,11 @@ final class OnboardingTourCardPanelManager {
                 x: visibleFrame.maxX - cardSize.width - edgeMarginInPoints,
                 y: visibleFrame.minY + edgeMarginInPoints
             )
+        }
+
+        // Where the user put it wins, keeping its top edge in place.
+        if let cardTopLeftChosenByUser {
+            cardOrigin = CGPoint(x: cardTopLeftChosenByUser.x, y: cardTopLeftChosenByUser.y - cardSize.height)
         }
 
         cardPanel.setFrame(NSRect(origin: cardOrigin, size: cardSize), display: true)
