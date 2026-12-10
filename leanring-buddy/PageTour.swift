@@ -427,11 +427,9 @@ final class PageTourController {
         let scrollStepInPoints = (pageAreaHeight * Self.scrollStepShareOfPageAreaHeight).rounded()
 
         // Start from the top of the page, wherever the user was.
-        postScroll(pointsDown: -60_000)
-        try await Task.sleep(nanoseconds: 450_000_000)
+        let topOfPageImage = try await scrollToTopOfPage()
 
         var capturedScreens: [PageTourCapturedScreen] = []
-        let topOfPageImage = try await captureSettledPageArea()
         guard var currentFingerprint = PageScrollShiftEstimator.makeFingerprint(of: topOfPageImage, pageAreaHeightInPoints: pageAreaHeight) else {
             return []
         }
@@ -498,6 +496,45 @@ final class PageTourController {
         return capturedScreens
     }
 
+    /// Scrolls up until scrolling up more no longer moves the page, so
+    /// screen 1 really is the top (one big jump can be cut short or still
+    /// be animating). Returns the settled image of the top of the page.
+    private func scrollToTopOfPage() async throws -> CGImage {
+        let pageAreaHeight = pageAreaFrameInCoreGraphicsCoordinates.height
+        for attempt in 1...6 {
+            try Task.checkCancellation()
+            postScroll(pointsDown: -30_000)
+            try await Task.sleep(nanoseconds: 300_000_000)
+            let afterBigScrollImage = try await captureSettledPageArea()
+
+            // One more small push up: if nothing moves, this is the top.
+            postScroll(pointsDown: -(pageAreaHeight * 0.5).rounded())
+            try await Task.sleep(nanoseconds: 250_000_000)
+            let afterCheckScrollImage = try await captureSettledPageArea()
+            if let beforeFingerprint = PageScrollShiftEstimator.makeFingerprint(of: afterBigScrollImage, pageAreaHeightInPoints: pageAreaHeight),
+               let afterFingerprint = PageScrollShiftEstimator.makeFingerprint(of: afterCheckScrollImage, pageAreaHeightInPoints: pageAreaHeight),
+               let movedWhileChecking = PageScrollShiftEstimator.estimatedScrollShiftInPoints(
+                from: beforeFingerprint,
+                to: afterFingerprint,
+                expectedShiftInPoints: 0,
+                maximumShiftInPoints: pageAreaHeight * 0.6
+               ),
+               abs(movedWhileChecking) <= 2 {
+                print("📜 Page tour: at the top of the page (try \(attempt))")
+                return afterCheckScrollImage
+            }
+            // Still moving after both scrolls (a scroll was eaten while the
+            // browser was busy): wait a little and try again.
+            if attempt == 1 && scrollEventDelivery == .toBrowserProcess {
+                // The browser may ignore events posted to it directly.
+                print("📜 Page tour: page didn't settle at the top; also trying the normal event stream")
+                scrollEventDelivery = .toEventStream
+            }
+        }
+        print("📜 Page tour: couldn't confirm the top of the page; starting from here")
+        return try await captureSettledPageArea()
+    }
+
     // MARK: Playback
 
     /// Scrolls the page to where a screenshot was taken, then checks the
@@ -510,7 +547,11 @@ final class PageTourController {
     @discardableResult
     func scrollPage(to scrollPosition: PageTourScrollPosition) async -> CGFloat {
         let scrollDistance = scrollPosition.pageOffsetFromTopInPoints - currentPageOffsetFromTopInPoints
-        if abs(scrollDistance) >= 1 {
+        if scrollPosition.pageOffsetFromTopInPoints == 0 {
+            // The top of the page: one long push up always gets there,
+            // whatever happened to the page since.
+            postScroll(pointsDown: -30_000)
+        } else if abs(scrollDistance) >= 1 {
             postScroll(pointsDown: scrollDistance)
         }
         currentPageOffsetFromTopInPoints = scrollPosition.pageOffsetFromTopInPoints
@@ -607,25 +648,27 @@ final class PageTourController {
         }
     }
 
-    /// Captures twice a moment apart until the page stops moving (smooth
-    /// scrolling animates), at most three tries.
+    /// Captures a moment apart until two captures in a row match (smooth
+    /// scrolling animates, and a long jump can take a second), at most
+    /// about 1.5 s.
     private func captureSettledPageArea() async throws -> CGImage {
         let pageAreaHeight = pageAreaFrameInCoreGraphicsCoordinates.height
         var previousImage = try await capturePageArea()
-        for _ in 0..<3 {
+        for _ in 0..<10 {
             try await Task.sleep(nanoseconds: 150_000_000)
             let latestImage = try await capturePageArea()
             guard let previousFingerprint = PageScrollShiftEstimator.makeFingerprint(of: previousImage, pageAreaHeightInPoints: pageAreaHeight),
                   let latestFingerprint = PageScrollShiftEstimator.makeFingerprint(of: latestImage, pageAreaHeightInPoints: pageAreaHeight) else {
                 return latestImage
             }
-            let movement = PageScrollShiftEstimator.estimatedScrollShiftInPoints(
+            // No match at all means the page moved more than half a page
+            // between the two captures: still scrolling, not settled.
+            if let movement = PageScrollShiftEstimator.estimatedScrollShiftInPoints(
                 from: previousFingerprint,
                 to: latestFingerprint,
                 expectedShiftInPoints: 0,
                 maximumShiftInPoints: pageAreaHeight * 0.5
-            ) ?? 0
-            if abs(movement) <= 2 {
+            ), abs(movement) <= 2 {
                 return latestImage
             }
             previousImage = latestImage
