@@ -58,9 +58,11 @@
   </section>
 
   <section class="qa container" id="what" aria-labelledby="q-what">
-    <h2 id="q-what">What happens when I ask?</h2>
-    <div class="qa__answer">
+    <div class="qa__ask">
+      <h2 id="q-what">What happens when I ask?</h2>
       <p class="qa__lead">Clicky turns the model’s plain lines into a cursor and ink.</p>
+    </div>
+    <div class="qa__object">
       <div class="switch" data-switch>
         <div class="tray" role="tablist" aria-label="Kinds of answer">
           <button class="tray__key" role="tab" type="button" id="t-point" aria-controls="p-point" aria-selected="true">Point</button>
@@ -94,9 +96,11 @@ say("Your pricing is hiding down here.")
   </section>
 
   <section class="qa container" id="privacy" aria-labelledby="q-privacy">
-    <h2 id="q-privacy">Does it see my whole screen?</h2>
-    <div class="qa__answer">
-      <p class="qa__lead">Only what the question needs. Passwords get covered first.</p>
+    <div class="qa__ask">
+      <h2 id="q-privacy">Does it see my whole screen?</h2>
+      <p class="qa__lead">Only what the question needs, with passwords covered.</p>
+    </div>
+    <div class="qa__object">
       <table class="sent">
         <thead><tr><th scope="col">You ask</th><th scope="col">Clicky sends</th></tr></thead>
         <tbody>
@@ -109,25 +113,22 @@ say("Your pricing is hiding down here.")
     </div>
   </section>
 
-  <section class="qa qa--statement container" aria-labelledby="q-cost">
-    <h2 id="q-cost">What does it cost?</h2>
-    <div class="qa__answer">
+  <div class="pair container">
+    <section class="qa qa--half" aria-labelledby="q-cost">
+      <h2 id="q-cost">What does it cost?</h2>
       <p class="statement">Nothing.</p>
-      <p class="qa__lead">It runs on your ChatGPT plan or your own API key. Speech and voice stay on your Mac.</p>
-    </div>
-  </section>
-
-  <section class="qa container" id="install" aria-labelledby="q-install">
-    <h2 id="q-install">Why does macOS block it?</h2>
-    <div class="qa__answer">
-      <p class="qa__lead">This free build isn’t signed by Apple yet. Once is enough.</p>
+      <p class="qa__lead">Bring your ChatGPT plan or an API key. Voice stays on your Mac.</p>
+    </section>
+    <section class="qa qa--half" id="install" aria-labelledby="q-install">
+      <h2 id="q-install">Why does macOS block it?</h2>
+      <p class="qa__lead">It isn’t Apple-signed yet. Do this once.</p>
       <ol class="steps">
-        <li>Drag Clicky into Applications, then open it.</li>
+        <li>Drag Clicky to Applications and open it.</li>
         <li>macOS stops it. Click Done.</li>
-        <li>System Settings, Privacy &amp; Security, Open Anyway.</li>
+        <li>Privacy &amp; Security, Open Anyway.</li>
       </ol>
-    </div>
-  </section>
+    </section>
+  </div>
 
   <section class="close container" aria-labelledby="close-title">
     <h2 id="close-title">Hold ⌃ ⌥ and ask away</h2>
