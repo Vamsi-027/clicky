@@ -197,20 +197,28 @@ nonisolated enum PageScrollShiftEstimator {
             return differenceSum / Float(columnBlockCount)
         }
 
+        // Nothing changed at all: the page didn't move.
+        let everyRowUnchanged = (0..<rowCount).allSatisfy { row in
+            rowDifference(earlierRow: row, laterRow: row) < sameRowDifferenceThreshold
+        }
+        if everyRowUnchanged {
+            return 0
+        }
+
         // A sticky header or footer looks the same before and after
         // scrolling and would pull the answer to zero: leave out the rows
-        // at the top and bottom that didn't change.
+        // at the top and bottom that didn't change. At most a quarter of
+        // the area each: a plain background band (common on portfolio
+        // sites) also looks unchanged, and counting all of it would leave
+        // too little to line up and read as "didn't move".
+        let maximumStickyRows = rowCount / 4
         var unchangedRowsAtTop = 0
-        while unchangedRowsAtTop < rowCount,
+        while unchangedRowsAtTop < maximumStickyRows,
               rowDifference(earlierRow: unchangedRowsAtTop, laterRow: unchangedRowsAtTop) < sameRowDifferenceThreshold {
             unchangedRowsAtTop += 1
         }
-        if unchangedRowsAtTop == rowCount {
-            // Nothing changed at all: the page didn't move.
-            return 0
-        }
         var unchangedRowsAtBottom = 0
-        while unchangedRowsAtBottom < rowCount - unchangedRowsAtTop,
+        while unchangedRowsAtBottom < maximumStickyRows,
               rowDifference(earlierRow: rowCount - 1 - unchangedRowsAtBottom, laterRow: rowCount - 1 - unchangedRowsAtBottom) < sameRowDifferenceThreshold {
             unchangedRowsAtBottom += 1
         }
@@ -245,6 +253,20 @@ nonisolated enum PageScrollShiftEstimator {
 
         guard let bestShiftInRows, bestScore < 25 else { return nil }
         return CGFloat(bestShiftInRows) * PageAreaRowFingerprint.pointsPerRow
+    }
+
+    /// True when two screenshots of the page area show the same thing
+    /// (nearly every row matches in place): the page didn't move, which
+    /// after a scroll down means the end of the page.
+    static func fingerprintsLookIdentical(_ earlierFingerprint: PageAreaRowFingerprint, _ laterFingerprint: PageAreaRowFingerprint) -> Bool {
+        let rowCount = min(earlierFingerprint.rowCount, laterFingerprint.rowCount)
+        guard rowCount > 0 else { return false }
+        let columnBlockCount = PageAreaRowFingerprint.columnBlockCount
+        var differenceSum: Float = 0
+        for featureIndex in 0..<(rowCount * columnBlockCount) {
+            differenceSum += abs(earlierFingerprint.rowFeatures[featureIndex] - laterFingerprint.rowFeatures[featureIndex])
+        }
+        return differenceSum / Float(rowCount * columnBlockCount) < 0.75
     }
 }
 
@@ -469,11 +491,13 @@ final class PageTourController {
                 maximumShiftInPoints: pageAreaHeight
             )
 
+            let pageDidNotMove = PageScrollShiftEstimator.fingerprintsLookIdentical(currentFingerprint, nextFingerprint)
+
             // Nothing moved on the very first step: the browser may ignore
             // events posted to it directly, in which case the scroll to the
             // top was ignored too and screen 1 isn't the top. Switch to the
             // normal event stream and start over from the real top.
-            if capturedScreens.count == 1, (measuredShift ?? 0) < 8, scrollEventDelivery == .toBrowserProcess {
+            if capturedScreens.count == 1, pageDidNotMove, scrollEventDelivery == .toBrowserProcess {
                 print("📜 Page tour: the browser ignored scrolling sent to it; trying the normal event stream")
                 scrollEventDelivery = .toEventStream
                 let realTopOfPageImage = try await scrollToTopOfPage()
@@ -486,14 +510,27 @@ final class PageTourController {
                 continue
             }
 
-            guard let measuredShift else {
-                print("📜 Page tour: couldn't line up screen \(capturedScreens.count + 1) with the one before; stopping there")
+            // The same picture after scrolling down (or one that lines up
+            // with no movement, with only an animation changing): the end
+            // of the page.
+            if pageDidNotMove || (measuredShift.map { abs($0) < 8 } ?? false) {
+                print("📜 Page tour: reached the end of the page")
                 break
             }
-            // Less than a few points: the end of the page.
-            guard measuredShift >= 8 else { break }
 
-            pageOffsetFromTop += measuredShift
+            // The page changed but the two pictures can't be lined up
+            // exactly (scroll-in animations, big plain areas): go on,
+            // assuming the whole step was scrolled. Playback checks and
+            // corrects where it lands anyway.
+            let scrolledInPoints: CGFloat
+            if let measuredShift, measuredShift > 0 {
+                scrolledInPoints = measuredShift
+            } else {
+                print("📜 Page tour: couldn't measure screen \(capturedScreens.count + 1)'s scroll exactly (\(measuredShift.map { "\(Int($0)) pt" } ?? "no match")); assuming \(Int(scrollStepInPoints)) pt")
+                scrolledInPoints = scrollStepInPoints
+            }
+
+            pageOffsetFromTop += scrolledInPoints
             capturedScreens.append(PageTourCapturedScreen(
                 pageAreaImage: nextImage,
                 scrollPosition: PageTourScrollPosition(pageOffsetFromTopInPoints: pageOffsetFromTop, pageAreaFingerprint: nextFingerprint)

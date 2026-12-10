@@ -102,6 +102,36 @@ struct PageTourTests {
         ) == -12)
     }
 
+    @Test func aPlainBackgroundBandStillMeasuresTheScroll() {
+        // A page whose top and bottom thirds are one plain color, with
+        // content only in the middle: the plain parts look unchanged after
+        // scrolling, but must not be taken for a sticky header and footer.
+        func plainBandFingerprint(firstPageRow: Int) -> PageAreaRowFingerprint {
+            var rowFeatures: [Float] = []
+            for areaRow in 0..<300 {
+                let pageRow = firstPageRow + areaRow
+                let isInsideContent = pageRow >= 250 && pageRow < 450
+                for columnBlock in 0..<PageAreaRowFingerprint.columnBlockCount {
+                    rowFeatures.append(isInsideContent ? pageBrightness(atPageRow: pageRow, columnBlock: columnBlock) : 20)
+                }
+            }
+            return PageAreaRowFingerprint(rowCount: 300, rowFeatures: rowFeatures)
+        }
+        let measuredShift = PageScrollShiftEstimator.estimatedScrollShiftInPoints(
+            from: plainBandFingerprint(firstPageRow: 0),
+            to: plainBandFingerprint(firstPageRow: 120),
+            expectedShiftInPoints: 240,
+            maximumShiftInPoints: 600
+        )
+        #expect(measuredShift == 240)
+    }
+
+    @Test func identicalScreenshotsMeanTheEndOfThePage() {
+        let bottom = fingerprint(firstPageRow: 900, rowCount: 300)
+        #expect(PageScrollShiftEstimator.fingerprintsLookIdentical(bottom, bottom))
+        #expect(!PageScrollShiftEstimator.fingerprintsLookIdentical(bottom, fingerprint(firstPageRow: 960, rowCount: 300)))
+    }
+
     // MARK: - Marks follow the page
 
     @Test func marksMoveWithThePageWhenItLandsOff() {
