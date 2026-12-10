@@ -316,6 +316,11 @@ final class PageTourController {
     private var scrollEventDelivery: ScrollEventDelivery = .toBrowserProcess
     private var currentPageOffsetFromTopInPoints: CGFloat = 0
     private var userScrollMonitor: Any?
+    /// When Clicky last posted scroll events. Scroll events seen by the
+    /// global monitor shortly after are Clicky's own (posted through the
+    /// event stream they can arrive without the tag), not the user's.
+    private var lastOwnScrollPostDate = Date.distantPast
+    private static let ownScrollEchoWindowInSeconds: TimeInterval = 0.8
     /// Called once when the user scrolls during the tour.
     var onUserScrolled: (() -> Void)?
 
@@ -396,7 +401,7 @@ final class PageTourController {
             return nil
         }
 
-        return PageTourController(
+        let pageTourController = PageTourController(
             browserApplicationName: frontWindow.owningApplicationName,
             browserProcessIdentifier: browserProcessIdentifier,
             pageAreaFrameInCoreGraphicsCoordinates: visiblePageArea.integral,
@@ -405,6 +410,13 @@ final class PageTourController {
             displayFrameInCoreGraphicsCoordinates: capturedDisplay.displayFrameInCoreGraphicsCoordinates,
             isOnCursorScreen: capturedDisplay.isCursorScreen
         )
+        // Chromium browsers (Chrome, Brave, Edge, Arc…) ignore scroll events
+        // posted straight to their process (seen in Brave), so they get the
+        // normal event stream from the start.
+        if turnOnChromiumAccessibility {
+            pageTourController.scrollEventDelivery = .toEventStream
+        }
+        return pageTourController
     }
 
     private static func displayIdentifier(forDisplayFrameInCoreGraphicsCoordinates displayFrame: CGRect) -> CGDirectDisplayID? {
@@ -443,9 +455,9 @@ final class PageTourController {
             try Task.checkCancellation()
             postScroll(pointsDown: scrollStepInPoints)
             try await Task.sleep(nanoseconds: 350_000_000)
-            var nextImage = try await captureSettledPageArea()
-            guard var nextFingerprint = PageScrollShiftEstimator.makeFingerprint(of: nextImage, pageAreaHeightInPoints: pageAreaHeight) else { break }
-            var measuredShift = PageScrollShiftEstimator.estimatedScrollShiftInPoints(
+            let nextImage = try await captureSettledPageArea()
+            guard let nextFingerprint = PageScrollShiftEstimator.makeFingerprint(of: nextImage, pageAreaHeightInPoints: pageAreaHeight) else { break }
+            let measuredShift = PageScrollShiftEstimator.estimatedScrollShiftInPoints(
                 from: currentFingerprint,
                 to: nextFingerprint,
                 expectedShiftInPoints: scrollStepInPoints,
@@ -453,21 +465,20 @@ final class PageTourController {
             )
 
             // Nothing moved on the very first step: the browser may ignore
-            // events posted to it directly. Try the normal event stream once.
+            // events posted to it directly, in which case the scroll to the
+            // top was ignored too and screen 1 isn't the top. Switch to the
+            // normal event stream and start over from the real top.
             if capturedScreens.count == 1, (measuredShift ?? 0) < 8, scrollEventDelivery == .toBrowserProcess {
                 print("📜 Page tour: the browser ignored scrolling sent to it; trying the normal event stream")
                 scrollEventDelivery = .toEventStream
-                postScroll(pointsDown: scrollStepInPoints)
-                try await Task.sleep(nanoseconds: 350_000_000)
-                nextImage = try await captureSettledPageArea()
-                guard let retriedFingerprint = PageScrollShiftEstimator.makeFingerprint(of: nextImage, pageAreaHeightInPoints: pageAreaHeight) else { break }
-                nextFingerprint = retriedFingerprint
-                measuredShift = PageScrollShiftEstimator.estimatedScrollShiftInPoints(
-                    from: currentFingerprint,
-                    to: nextFingerprint,
-                    expectedShiftInPoints: scrollStepInPoints,
-                    maximumShiftInPoints: pageAreaHeight
-                )
+                let realTopOfPageImage = try await scrollToTopOfPage()
+                guard let realTopFingerprint = PageScrollShiftEstimator.makeFingerprint(of: realTopOfPageImage, pageAreaHeightInPoints: pageAreaHeight) else { break }
+                capturedScreens = [PageTourCapturedScreen(
+                    pageAreaImage: realTopOfPageImage,
+                    scrollPosition: PageTourScrollPosition(pageOffsetFromTopInPoints: 0, pageAreaFingerprint: realTopFingerprint)
+                )]
+                currentFingerprint = realTopFingerprint
+                continue
             }
 
             guard let measuredShift else {
@@ -523,13 +534,8 @@ final class PageTourController {
                 print("📜 Page tour: at the top of the page (try \(attempt))")
                 return afterCheckScrollImage
             }
-            // Still moving after both scrolls (a scroll was eaten while the
-            // browser was busy): wait a little and try again.
-            if attempt == 1 && scrollEventDelivery == .toBrowserProcess {
-                // The browser may ignore events posted to it directly.
-                print("📜 Page tour: page didn't settle at the top; also trying the normal event stream")
-                scrollEventDelivery = .toEventStream
-            }
+            // Still moving after both scrolls (the page was busy or a
+            // scroll was cut short): try again.
         }
         print("📜 Page tour: couldn't confirm the top of the page; starting from here")
         return try await captureSettledPageArea()
@@ -602,6 +608,7 @@ final class PageTourController {
             guard scrollEvent.phase.isEmpty || scrollEvent.phase.contains(.began) else { return }
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                guard Date().timeIntervalSince(self.lastOwnScrollPostDate) > Self.ownScrollEchoWindowInSeconds else { return }
                 let onUserScrolled = self.onUserScrolled
                 self.onUserScrolled = nil
                 onUserScrolled?()
@@ -625,6 +632,7 @@ final class PageTourController {
     private func postScroll(pointsDown: CGFloat) {
         let eventLocation = CGPoint(x: pageAreaFrameInCoreGraphicsCoordinates.midX, y: pageAreaFrameInCoreGraphicsCoordinates.midY)
         var remainingPoints = Int(pointsDown.rounded())
+        lastOwnScrollPostDate = Date()
         while remainingPoints != 0 {
             let pointsInThisEvent = max(-300, min(300, remainingPoints))
             // A positive wheel value moves the page up (toward its top).
