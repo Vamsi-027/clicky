@@ -1240,8 +1240,12 @@ final class CompanionManager: ObservableObject {
                 // every part of it (see PageTour.swift).
                 var pageTour: PageTourController?
                 var pageTourScreenCaptures: [CompanionScreenCapture]?
-                if screenHighlightGesture == nil,
-                   PageTourRequestDetector.isAskingForPageTour(transcript),
+                let isAskingForPageTour = screenHighlightGesture == nil
+                    && PageTourRequestDetector.isAskingForPageTour(transcript)
+                print(isAskingForPageTour
+                      ? "📜 Page tour: \"\(transcript)\" is about the whole page, looking for a browser page to read"
+                      : "📜 Page tour: not started, \"\(transcript)\" isn't a question about the whole page")
+                if isAskingForPageTour,
                    let foundPageTour = await PageTourController.makeForFrontBrowserWindow(in: screenContextSnapshot) {
                     guard !Task.isCancelled else { return }
                     // Scrolling by the user during the read ahead stops it too.
