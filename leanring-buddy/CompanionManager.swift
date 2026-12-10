@@ -787,6 +787,14 @@ final class CompanionManager: ObservableObject {
         activePageTour = nil
     }
 
+    /// Spoken while the page is read ahead (several seconds with nothing
+    /// else happening). The answer's own voice replaces it.
+    private func speakPageTourReadingNotice() {
+        let noticeSpeechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: {})
+        noticeSpeechStream.pushText("one sec, i'm scrolling through the whole page first.")
+        noticeSpeechStream.finishInput()
+    }
+
     /// The user scrolled during a page tour: the marks would no longer sit
     /// on what they point at, so the tour stops (like pressing the hotkey).
     private func stopPageTourBecauseUserScrolled() {
@@ -1254,16 +1262,44 @@ final class CompanionManager: ObservableObject {
                         self?.stopPageTourBecauseUserScrolled()
                     }
                     foundPageTour.startWatchingForUserScrolls()
-                    let capturedPageScreens = try await foundPageTour.readAheadThroughPage()
+                    // Reading the page takes several seconds of silence, so
+                    // say what's happening (otherwise it looks stuck and the
+                    // user presses the shortcut again, which cancels it).
+                    speakPageTourReadingNotice()
+
+                    // The secrets check on each screenshot starts as soon as
+                    // it is taken, while the page keeps scrolling, instead of
+                    // on all of them at the end.
+                    let pageAreaSizeInPoints = foundPageTour.pageAreaInDisplayPointsTopLeftOrigin.size
+                    let isHidingSensitiveInfo = isHidingSensitiveInfoBeforeSending
+                    var sensitiveTextAreaTasksByScreenIndex: [Int: Task<[SensitiveScreenArea], Never>] = [:]
+                    let capturedPageScreens = try await foundPageTour.readAheadThroughPage(onScreenCaptured: { screenIndex, pageAreaImage in
+                        guard isHidingSensitiveInfo else { return }
+                        let recognitionInput = SensitiveTextRecognitionInput(
+                            displayIndex: screenIndex,
+                            displayImage: pageAreaImage,
+                            displaySizeInPoints: pageAreaSizeInPoints
+                        )
+                        sensitiveTextAreaTasksByScreenIndex[screenIndex] = Task.detached(priority: .userInitiated) {
+                            await SensitiveScreenAreaDetector.findSensitiveTextAreas(in: [recognitionInput])
+                        }
+                    })
                     guard !Task.isCancelled else { return }
                     if !capturedPageScreens.isEmpty {
                         pageTour = foundPageTour
-                        pageTourScreenCaptures = await Self.makePageTourScreenCaptures(
+                        let secretsWaitStartDate = Date()
+                        var pageSensitiveTextAreas: [SensitiveScreenArea] = []
+                        for (screenIndex, sensitiveTextAreaTask) in sensitiveTextAreaTasksByScreenIndex where screenIndex < capturedPageScreens.count {
+                            pageSensitiveTextAreas += await sensitiveTextAreaTask.value
+                        }
+                        guard !Task.isCancelled else { return }
+                        let preparingStartDate = Date()
+                        pageTourScreenCaptures = Self.makePageTourScreenCaptures(
                             capturedPageScreens,
                             pageTour: foundPageTour,
-                            isHidingSensitiveInfo: isHidingSensitiveInfoBeforeSending
+                            sensitiveTextAreas: pageSensitiveTextAreas
                         )
-                        guard !Task.isCancelled else { return }
+                        print("📜 Page tour: secrets check finished \(Int(preparingStartDate.timeIntervalSince(secretsWaitStartDate) * 1000)) ms after the read, \(pageSensitiveTextAreas.count) area(s) covered; images ready in \(Int(Date().timeIntervalSince(preparingStartDate) * 1000)) ms")
                     } else {
                         foundPageTour.stopWatchingForUserScrolls()
                         activePageTour = nil
@@ -2149,7 +2185,14 @@ final class CompanionManager: ObservableObject {
         activeScreenDrawingConductor = screenDrawingConductor
 
         let replyTextArrivalTracker = ReplyTextArrivalTracker()
+        let requestStartDate = Date()
+        let totalImageKilobytes = screenCaptures.reduce(0) { kilobytesSoFar, screenCapture in kilobytesSoFar + screenCapture.imageData.count / 1024 }
+        print("📤 Sending the question with \(screenCaptures.count) image(s), \(totalImageKilobytes) KB")
         let handleAccumulatedReplyText: @MainActor @Sendable (String) -> Void = { accumulatedReplyText in
+            if !replyTextArrivalTracker.hasReceivedAnyText {
+                // Long silences (a page tour sends up to 8 images) show up here.
+                print("📥 First reply text after \(String(format: "%.1f", Date().timeIntervalSince(requestStartDate))) s")
+            }
             replyTextArrivalTracker.hasReceivedAnyText = true
             // No streaming text display, but the voice (and any drawing)
             // follows the stream
@@ -2167,6 +2210,7 @@ final class CompanionManager: ObservableObject {
                 onTextChunk: handleAccumulatedReplyText
             )
             fullResponseText = streamedReply.text
+            print("📥 Reply finished after \(String(format: "%.1f", Date().timeIntervalSince(requestStartDate))) s, \(fullResponseText.count) characters")
         } catch {
             // Web search depends on the model, the plan or the account
             // (for example a ChatGPT workspace may not allow it). If the
@@ -2278,35 +2322,21 @@ final class CompanionManager: ObservableObject {
     private static func makePageTourScreenCaptures(
         _ capturedPageScreens: [PageTourCapturedScreen],
         pageTour: PageTourController,
-        isHidingSensitiveInfo: Bool
-    ) async -> [CompanionScreenCapture] {
+        sensitiveTextAreas: [SensitiveScreenArea]
+    ) -> [CompanionScreenCapture] {
         let pageAreaInDisplayPoints = pageTour.pageAreaInDisplayPointsTopLeftOrigin
         let pageAreaInImagePoints = CGRect(origin: .zero, size: pageAreaInDisplayPoints.size)
 
-        // Each page image is read as if it were a small display the size
-        // of the page area, so the areas come back in page-area points.
+        // Each page image was read as if it were a small display the size
+        // of the page area, so the areas are in page-area points and their
+        // display index is the screen index.
         var automaticallyHiddenAreasByScreenIndex: [Int: [CGRect]] = [:]
-        if isHidingSensitiveInfo {
-            let recognitionInputs = capturedPageScreens.enumerated().map { screenIndex, capturedPageScreen in
-                SensitiveTextRecognitionInput(
-                    displayIndex: screenIndex,
-                    displayImage: capturedPageScreen.pageAreaImage,
-                    displaySizeInPoints: pageAreaInDisplayPoints.size
-                )
-            }
-            let sensitiveTextAreas = await Task.detached(priority: .userInitiated) {
-                await SensitiveScreenAreaDetector.findSensitiveTextAreas(in: recognitionInputs)
-            }.value
-            for sensitiveTextArea in sensitiveTextAreas {
-                if let normalizedArea = SensitiveScreenAreaHiding.normalizedArea(
-                    of: sensitiveTextArea.frameInDisplayPointsTopLeftOrigin,
-                    withinSourceRegionInDisplayPoints: pageAreaInImagePoints
-                ) {
-                    automaticallyHiddenAreasByScreenIndex[sensitiveTextArea.displayIndex, default: []].append(normalizedArea)
-                }
-            }
-            if !sensitiveTextAreas.isEmpty {
-                print("🔒 Auto-hide: covered \(sensitiveTextAreas.count) area(s) on the page tour screenshots")
+        for sensitiveTextArea in sensitiveTextAreas {
+            if let normalizedArea = SensitiveScreenAreaHiding.normalizedArea(
+                of: sensitiveTextArea.frameInDisplayPointsTopLeftOrigin,
+                withinSourceRegionInDisplayPoints: pageAreaInImagePoints
+            ) {
+                automaticallyHiddenAreasByScreenIndex[sensitiveTextArea.displayIndex, default: []].append(normalizedArea)
             }
         }
 

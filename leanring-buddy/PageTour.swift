@@ -459,7 +459,13 @@ final class PageTourController {
     /// Scrolls to the top, then down the page one step at a time, taking a
     /// screenshot of the page area at each step, until the end of the page
     /// or `maximumScreenCount`. Leaves the page back at the top.
-    func readAheadThroughPage() async throws -> [PageTourCapturedScreen] {
+    /// `onScreenCaptured` is called with each screenshot as soon as it is
+    /// taken (screen index, page area image), so slow work on it (the
+    /// secrets check) can run while the page keeps scrolling. Index 0 can
+    /// come twice if the read has to start over from the real top.
+    func readAheadThroughPage(
+        onScreenCaptured: (_ screenIndex: Int, _ pageAreaImage: CGImage) -> Void = { _, _ in }
+    ) async throws -> [PageTourCapturedScreen] {
         let readAheadStartDate = Date()
         defer { movePointerBackIfMoved() }
         let pageAreaHeight = pageAreaFrameInCoreGraphicsCoordinates.height
@@ -477,11 +483,13 @@ final class PageTourController {
             pageAreaImage: topOfPageImage,
             scrollPosition: PageTourScrollPosition(pageOffsetFromTopInPoints: 0, pageAreaFingerprint: currentFingerprint)
         ))
+        onScreenCaptured(0, topOfPageImage)
 
         while capturedScreens.count < Self.maximumScreenCount {
             try Task.checkCancellation()
             postScroll(pointsDown: scrollStepInPoints)
-            try await Task.sleep(nanoseconds: 350_000_000)
+            // Short: the settle check below waits for the page to stop.
+            try await Task.sleep(nanoseconds: 200_000_000)
             let nextImage = try await captureSettledPageArea()
             guard let nextFingerprint = PageScrollShiftEstimator.makeFingerprint(of: nextImage, pageAreaHeightInPoints: pageAreaHeight) else { break }
             let measuredShift = PageScrollShiftEstimator.estimatedScrollShiftInPoints(
@@ -507,6 +515,7 @@ final class PageTourController {
                     scrollPosition: PageTourScrollPosition(pageOffsetFromTopInPoints: 0, pageAreaFingerprint: realTopFingerprint)
                 )]
                 currentFingerprint = realTopFingerprint
+                onScreenCaptured(0, realTopOfPageImage)
                 continue
             }
 
@@ -535,6 +544,7 @@ final class PageTourController {
                 pageAreaImage: nextImage,
                 scrollPosition: PageTourScrollPosition(pageOffsetFromTopInPoints: pageOffsetFromTop, pageAreaFingerprint: nextFingerprint)
             ))
+            onScreenCaptured(capturedScreens.count - 1, nextImage)
             currentFingerprint = nextFingerprint
         }
         currentPageOffsetFromTopInPoints = pageOffsetFromTop
