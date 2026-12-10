@@ -52,6 +52,10 @@ protocol BuddySpeechSynthesisProvider: AnyObject {
     /// provider needs, so the first spoken reply doesn't wait on it.
     func prepareInBackground()
 
+    /// True once the provider can speak without waiting for a download or
+    /// a model load (the onboarding tour shows this while it downloads).
+    var isReadyToSpeak: Bool { get }
+
     /// Starts a new spoken reply, stopping any reply that is still playing.
     /// `onFirstAudioStarted` is called on the main actor when the first
     /// sentence starts playing.

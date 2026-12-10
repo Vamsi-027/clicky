@@ -40,6 +40,9 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
     /// second one. Cleared on failure so the next reply retries.
     private var modelLoadingTask: Task<Void, Error>?
 
+    /// Set once the model has downloaded and loaded.
+    private(set) var isReadyToSpeak = false
+
     // MARK: - Playback
 
     /// Kokoro outputs 24 kHz mono Float32 samples. The engine's mixer
@@ -141,6 +144,7 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
 
         do {
             try await newModelLoadingTask.value
+            isReadyToSpeak = true
         } catch {
             modelLoadingTask = nil
             throw error

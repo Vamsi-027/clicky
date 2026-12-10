@@ -1,0 +1,477 @@
+//
+//  OnboardingTour.swift
+//  leanring-buddy
+//
+//  The first-run tour. One light card floats over the user's real desktop
+//  (the same white and blue style as the menu bar panel) and walks through:
+//
+//    1. Welcome
+//    2. Where answers come from (Sign in with ChatGPT, or an API key)
+//    3. Permissions, one at a time, with "Quit and reopen" for Screen
+//       Recording that comes back to the same step
+//    4. Privacy: what Clicky sends and when
+//    5. Show off: Clicky performs on the real screen (voice + drawing)
+//    6. Practice: say hi, circle and ask, an optional page tour
+//    7. Finale: Clicky rings its own menu bar icon
+//
+//  HeyClicky's onboarding works the same way (a centered tour card with the
+//  demos happening on the desktop around it); see
+//  docs/research/heyclicky-onboarding.md. The plan and mockups are in
+//  docs/architecture/onboarding-redesign-plan.md.
+//
+//  The step is saved in UserDefaults so the tour picks up where it left off
+//  after the Screen Recording relaunch (or if the user quits half way).
+//
+
+import AppKit
+import Combine
+import SwiftUI
+
+enum OnboardingTourStep: String, CaseIterable {
+    case welcome
+    case answers
+    case permissions
+    case privacy
+    case showOff
+    case practiceSayHi
+    case practiceCircleAndAsk
+    case practicePageTour
+    case finale
+
+    /// The three setup steps after the welcome, shown as dots on the card.
+    static let setupStepsWithDots: [OnboardingTourStep] = [.answers, .permissions, .privacy]
+
+    /// The hands-on steps, shown as dots on the practice card.
+    static let practiceStepsWithDots: [OnboardingTourStep] = [.practiceSayHi, .practiceCircleAndAsk, .practicePageTour]
+
+    var isSetupStep: Bool {
+        self == .welcome || Self.setupStepsWithDots.contains(self)
+    }
+
+    var isPracticeStep: Bool {
+        Self.practiceStepsWithDots.contains(self)
+    }
+}
+
+@MainActor
+final class OnboardingTourController: ObservableObject {
+
+    /// The show-off step first waits for the user's "Show me" (so no
+    /// screenshot is ever taken without them asking), then performs.
+    enum ShowOffPhase {
+        case waitingForUser
+        case performing
+    }
+
+    @Published private(set) var currentStep: OnboardingTourStep = .welcome
+    @Published private(set) var isTourRunning = false
+    @Published private(set) var showOffPhase: ShowOffPhase = .waitingForUser
+    /// True between a practice question's answer starting and the step
+    /// moving on (after the voice finishes), so the card can say "Nice".
+    @Published private(set) var isCurrentPracticeStepDone = false
+
+    private unowned let companionManager: CompanionManager
+    private let cardPanelManager = OnboardingTourCardPanelManager()
+    private var showOffTask: Task<Void, Never>?
+    private var practiceAdvanceTask: Task<Void, Never>?
+    private var finaleTask: Task<Void, Never>?
+
+    private static let savedStepUserDefaultsKey = "onboardingTourSavedStep"
+
+    init(companionManager: CompanionManager) {
+        self.companionManager = companionManager
+    }
+
+    /// Push-to-talk is held back while the user is reading setup pages or
+    /// watching the show-off, so a stray press can't interrupt them.
+    /// Practice steps are exactly where it should work.
+    var isBlockingPushToTalk: Bool {
+        guard isTourRunning else { return false }
+        return currentStep.isSetupStep || currentStep == .showOff || currentStep == .finale
+    }
+
+    // MARK: - Starting
+
+    /// Called at launch when onboarding isn't finished: opens the card on
+    /// the saved step (after the Screen Recording relaunch, that is the
+    /// permissions step), or on the welcome.
+    func startOrResume() {
+        // Already open (for example "Continue setup" in the panel while the
+        // card is up): bring the card back without restarting the step.
+        if isTourRunning {
+            updateCard()
+            return
+        }
+
+        let savedStep = UserDefaults.standard.string(forKey: Self.savedStepUserDefaultsKey)
+            .flatMap { OnboardingTourStep(rawValue: $0) }
+        var stepToOpen = savedStep ?? .welcome
+
+        // Never resume past a step whose requirements went missing.
+        let stepsAfterAnswers: [OnboardingTourStep] = [.permissions, .privacy, .showOff, .practiceSayHi, .practiceCircleAndAsk, .practicePageTour, .finale]
+        if stepsAfterAnswers.contains(stepToOpen) && !companionManager.isSelectedChatProviderReady {
+            stepToOpen = .answers
+        }
+        let stepsAfterPermissions: [OnboardingTourStep] = [.privacy, .showOff, .practiceSayHi, .practiceCircleAndAsk, .practicePageTour, .finale]
+        if stepsAfterPermissions.contains(stepToOpen) && !companionManager.allPermissionsGranted {
+            stepToOpen = .permissions
+        }
+        // The finale only makes sense right after the practice.
+        if stepToOpen == .finale {
+            stepToOpen = .practicePageTour
+        }
+
+        if savedStep == nil {
+            ClickyAnalytics.trackOnboardingStarted()
+        }
+        print("🎓 Onboarding tour: opening on \(stepToOpen.rawValue)")
+        isTourRunning = true
+        go(to: stepToOpen)
+    }
+
+    /// "Replay intro" in the panel: the whole tour from the welcome. Steps
+    /// already done (signed in, permissions granted) show as done.
+    func replayFromStart() {
+        ClickyAnalytics.trackOnboardingReplayed()
+        UserDefaults.standard.removeObject(forKey: Self.savedStepUserDefaultsKey)
+        cancelRunningTasks()
+        isTourRunning = true
+        go(to: .welcome)
+    }
+
+    // MARK: - Moving Between Steps
+
+    func continueToNextStep() {
+        switch currentStep {
+        case .welcome:
+            go(to: .answers)
+        case .answers:
+            go(to: .permissions)
+        case .permissions:
+            go(to: .privacy)
+        case .privacy:
+            go(to: .showOff)
+        case .showOff:
+            go(to: .practiceSayHi)
+        case .practiceSayHi:
+            go(to: .practiceCircleAndAsk)
+        case .practiceCircleAndAsk:
+            go(to: .practicePageTour)
+        case .practicePageTour:
+            startFinale()
+        case .finale:
+            break
+        }
+    }
+
+    func goBack() {
+        switch currentStep {
+        case .answers:
+            go(to: .welcome)
+        case .permissions:
+            go(to: .answers)
+        case .privacy:
+            go(to: .permissions)
+        default:
+            break
+        }
+    }
+
+    /// "Skip" on the show-off card or a practice card.
+    func skipCurrentStep() {
+        practiceAdvanceTask?.cancel()
+        continueToNextStep()
+    }
+
+    /// Called when every permission has just been granted while the card
+    /// shows the permissions step: moves on by itself, like HeyClicky.
+    func permissionsBecameGranted() {
+        guard isTourRunning, currentStep == .permissions else { return }
+        Task { @MainActor [weak self] in
+            // A moment to see the last check mark turn blue.
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            guard let self, self.currentStep == .permissions, self.companionManager.allPermissionsGranted else { return }
+            self.continueToNextStep()
+        }
+    }
+
+    private func go(to newStep: OnboardingTourStep) {
+        currentStep = newStep
+        isCurrentPracticeStepDone = false
+        if newStep == .showOff {
+            showOffPhase = .waitingForUser
+        }
+        UserDefaults.standard.set(newStep.rawValue, forKey: Self.savedStepUserDefaultsKey)
+
+        // From the show-off on, the blue cursor is part of the tour.
+        if !newStep.isSetupStep {
+            companionManager.showCursorOverlayForOnboarding()
+        }
+        updateCard()
+    }
+
+    private func updateCard() {
+        guard isTourRunning else {
+            cardPanelManager.hideCard()
+            return
+        }
+        let isCardHiddenForPerformance = (currentStep == .showOff && showOffPhase == .performing) || currentStep == .finale
+        if isCardHiddenForPerformance {
+            cardPanelManager.hideCard()
+            return
+        }
+
+        let cardPlacement: OnboardingTourCardPanelManager.CardPlacement
+        if currentStep == .permissions {
+            // System Settings opens in the middle of the screen, so the card
+            // moves to the right where it doesn't cover the switches.
+            cardPlacement = .rightSide
+        } else if currentStep.isPracticeStep {
+            // Out of the way of the answer, and of the strip of sent images
+            // at the bottom middle.
+            cardPlacement = .bottomRightCorner
+        } else {
+            cardPlacement = .center
+        }
+        cardPanelManager.showCard(
+            rootView: OnboardingTourCardView(onboardingTour: self, companionManager: companionManager),
+            placement: cardPlacement
+        )
+    }
+
+    // MARK: - Screen Recording Relaunch
+
+    /// macOS applies the Screen Recording switch only after the app
+    /// restarts. Saves the step, starts a fresh copy of Clicky a moment
+    /// after this one quits, and quits. The new copy reopens the card on
+    /// the permissions step.
+    func quitAndReopenToApplyScreenRecording() {
+        UserDefaults.standard.set(OnboardingTourStep.permissions.rawValue, forKey: Self.savedStepUserDefaultsKey)
+        let applicationBundlePath = Bundle.main.bundlePath
+        let relaunchProcess = Process()
+        relaunchProcess.executableURL = URL(fileURLWithPath: "/bin/sh")
+        // `open -n` starts a new copy even while this one is still quitting.
+        relaunchProcess.arguments = ["-c", "sleep 1; /usr/bin/open -n \"$0\"", applicationBundlePath]
+        do {
+            try relaunchProcess.run()
+            print("🎓 Onboarding tour: quitting and reopening so Screen Recording applies")
+            NSApp.terminate(nil)
+        } catch {
+            print("⚠️ Onboarding tour: couldn't schedule the relaunch: \(error)")
+        }
+    }
+
+    // MARK: - Show Off
+
+    /// "Show me": the card steps aside and Clicky performs on the screen
+    /// the user is on (see CompanionManager.performOnboardingShowOff), then
+    /// the practice card appears.
+    func startShowOff() {
+        guard currentStep == .showOff, showOffPhase == .waitingForUser else { return }
+        showOffPhase = .performing
+        updateCard()
+        showOffTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.companionManager.performOnboardingShowOff()
+            guard !Task.isCancelled, self.currentStep == .showOff else { return }
+            self.go(to: .practiceSayHi)
+        }
+    }
+
+    // MARK: - Practice
+
+    /// Called by CompanionManager when the answer to a question has started
+    /// playing. Completes the practice step it fits, then moves on once
+    /// the voice is done (so the answer isn't cut off by the next card).
+    func companionQuestionWasAnswered(wasHighlightQuestion: Bool, wasPageTour: Bool) {
+        guard isTourRunning, currentStep.isPracticeStep, !isCurrentPracticeStepDone else { return }
+
+        let completesCurrentStep: Bool
+        switch currentStep {
+        case .practiceSayHi:
+            completesCurrentStep = true
+        case .practiceCircleAndAsk:
+            completesCurrentStep = wasHighlightQuestion
+        case .practicePageTour:
+            completesCurrentStep = wasPageTour
+        default:
+            completesCurrentStep = false
+        }
+        guard completesCurrentStep else { return }
+
+        print("🎓 Onboarding tour: \(currentStep.rawValue) done")
+        isCurrentPracticeStepDone = true
+        let stepThatWasDone = currentStep
+        practiceAdvanceTask?.cancel()
+        practiceAdvanceTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.companionManager.waitUntilVoiceFinishesSpeaking()
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard !Task.isCancelled, self.currentStep == stepThatWasDone else { return }
+            self.continueToNextStep()
+        }
+    }
+
+    // MARK: - Finale
+
+    private func startFinale() {
+        go(to: .finale)
+        companionManager.hasCompletedOnboarding = true
+        finaleTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.companionManager.performOnboardingFinale()
+            guard !Task.isCancelled else { return }
+            self.endTour()
+        }
+    }
+
+    private func endTour() {
+        print("🎓 Onboarding tour: finished")
+        UserDefaults.standard.removeObject(forKey: Self.savedStepUserDefaultsKey)
+        isTourRunning = false
+        cardPanelManager.hideCard()
+    }
+
+    private func cancelRunningTasks() {
+        showOffTask?.cancel()
+        practiceAdvanceTask?.cancel()
+        finaleTask?.cancel()
+    }
+}
+
+// MARK: - Card Window
+
+/// The floating card window. A borderless, non-activating panel (it can
+/// still take keyboard focus for the API key field) that the user can drag
+/// by its background. It sits above normal windows; the blue cursor
+/// overlay (screen saver level) draws above it.
+@MainActor
+final class OnboardingTourCardPanelManager {
+
+    enum CardPlacement {
+        case center
+        case rightSide
+        case bottomRightCorner
+    }
+
+    private var cardPanel: NSPanel?
+    private var cardHostingView: NSHostingView<AnyView>?
+    private var currentPlacement: CardPlacement = .center
+    /// The screen the tour started on, so the card doesn't jump between
+    /// displays as the mouse moves.
+    private var tourScreen: NSScreen?
+    private let edgeMarginInPoints: CGFloat = 40
+
+    func showCard<CardContent: View>(rootView: CardContent, placement: CardPlacement) {
+        if tourScreen == nil {
+            tourScreen = Self.screenUnderMouse()
+        }
+        currentPlacement = placement
+
+        let sizeReportingRootView = AnyView(
+            rootView
+                .fixedSize()
+                .background(
+                    GeometryReader { geometryProxy in
+                        Color.clear.preference(key: OnboardingTourCardSizePreferenceKey.self, value: geometryProxy.size)
+                    }
+                )
+                .onPreferenceChange(OnboardingTourCardSizePreferenceKey.self) { [weak self] newCardSize in
+                    Task { @MainActor in
+                        self?.placeCard(sized: newCardSize)
+                    }
+                }
+        )
+
+        if let cardHostingView {
+            cardHostingView.rootView = sizeReportingRootView
+        } else {
+            createCardPanel(rootView: sizeReportingRootView)
+        }
+
+        if let cardHostingView {
+            placeCard(sized: cardHostingView.fittingSize)
+        }
+        cardPanel?.alphaValue = 1
+        cardPanel?.orderFrontRegardless()
+    }
+
+    func hideCard() {
+        cardPanel?.orderOut(nil)
+    }
+
+    private func createCardPanel(rootView: AnyView) {
+        let hostingView = NSHostingView(rootView: rootView)
+        hostingView.wantsLayer = true
+        hostingView.layer?.backgroundColor = .clear
+
+        let panel = OnboardingTourCardPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 300),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.appearance = NSAppearance(named: .aqua)
+        panel.hidesOnDeactivate = false
+        panel.isExcludedFromWindowsMenu = true
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        // The user can move the card if it covers something they need.
+        panel.isMovableByWindowBackground = true
+        panel.contentView = hostingView
+
+        cardPanel = panel
+        cardHostingView = hostingView
+    }
+
+    private func placeCard(sized cardSize: CGSize) {
+        guard let cardPanel, cardSize.width > 0, cardSize.height > 0 else { return }
+        let visibleFrame = (tourScreen ?? NSScreen.main)?.visibleFrame ?? .zero
+
+        let cardOrigin: CGPoint
+        switch currentPlacement {
+        case .center:
+            cardOrigin = CGPoint(
+                x: visibleFrame.midX - cardSize.width / 2,
+                y: visibleFrame.midY - cardSize.height / 2
+            )
+        case .rightSide:
+            cardOrigin = CGPoint(
+                x: visibleFrame.maxX - cardSize.width - edgeMarginInPoints,
+                y: visibleFrame.midY - cardSize.height / 2
+            )
+        case .bottomRightCorner:
+            cardOrigin = CGPoint(
+                x: visibleFrame.maxX - cardSize.width - edgeMarginInPoints,
+                y: visibleFrame.minY + edgeMarginInPoints
+            )
+        }
+
+        cardPanel.setFrame(NSRect(origin: cardOrigin, size: cardSize), display: true)
+        // Recompute the shadow for the new size once SwiftUI has drawn it.
+        DispatchQueue.main.async {
+            cardPanel.invalidateShadow()
+        }
+    }
+
+    private static func screenUnderMouse() -> NSScreen? {
+        let mouseLocation = NSEvent.mouseLocation
+        return NSScreen.screens.first(where: { $0.frame.contains(mouseLocation) }) ?? NSScreen.main
+    }
+}
+
+/// Can become key (for the API key field) even though it is non-activating.
+private final class OnboardingTourCardPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
+private struct OnboardingTourCardSizePreferenceKey: PreferenceKey {
+    static var defaultValue: CGSize = .zero
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        value = nextValue()
+    }
+}
