@@ -262,6 +262,32 @@ final class ScreenDrawingCanvas: ObservableObject {
         }
     }
 
+    /// Fades out the marks already drawn (or being drawn), keeping the ones
+    /// scheduled to start later. Used when a page tour scrolls on: the old
+    /// marks belong to the part of the page scrolling away, the queued ones
+    /// to the part arriving.
+    func eraseMarksAlreadyStarted() {
+        let eraseStartDate = Date()
+        var didFindMark = false
+        for markIndex in marks.indices where marks[markIndex].drawStartDate <= eraseStartDate
+            && marks[markIndex].individualErasingStartDate == nil {
+            marks[markIndex].individualErasingStartDate = eraseStartDate
+            didFindMark = true
+        }
+        guard didFindMark else { return }
+        animateUntil(max(
+            eraseStartDate.addingTimeInterval(Self.eraseDurationInSeconds),
+            marks.map(\.revealEndDate).max() ?? eraseStartDate
+        ))
+
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.eraseDurationInSeconds * 1_000_000_000))
+            self?.marks.removeAll { mark in
+                mark.individualErasingStartDate == eraseStartDate
+            }
+        }
+    }
+
     /// Fades out the marks the model named `markIdentifier`. Returns false
     /// when there is no such mark on screen.
     @discardableResult

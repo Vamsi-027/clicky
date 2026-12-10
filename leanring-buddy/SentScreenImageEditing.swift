@@ -127,6 +127,7 @@ enum SentScreenImageEditing {
         editedScreenCapture.sourceImageForEditing = sourceImageForEditing
         editedScreenCapture.sourceImageRegionInDisplayPointsTopLeftOrigin = screenCapture.sourceImageRegionInDisplayPointsTopLeftOrigin
         editedScreenCapture.userEdits = userEdits
+        editedScreenCapture.pageTourScrollPosition = screenCapture.pageTourScrollPosition
         return editedScreenCapture
     }
 
