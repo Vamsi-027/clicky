@@ -24,7 +24,7 @@ async function pointDownloadButtonsAtLatestDmg() {
     if (releaseMetaLine) {
       const dmgSizeInMegabytes = Math.max(1, Math.round(dmgAsset.size / 1_000_000));
       const versionName = (latestRelease.tag_name || '').replace(/^v/i, '');
-      releaseMetaLine.textContent = `psst, it’s free. Version ${versionName} (${dmgSizeInMegabytes}\u00a0MB), for macOS 14.2 or later.`;
+      releaseMetaLine.textContent = `Version ${versionName}, ${dmgSizeInMegabytes}\u00a0MB. Free and open source. macOS 14.2 or later.`;
     }
   } catch {
     // Offline or rate limited: the release page link stays.
@@ -59,9 +59,9 @@ function setTryKeysHeld(shouldBeHeld) {
   tryKeysButton.classList.toggle('is-held', shouldBeHeld);
   if (shouldBeHeld) {
     hasTriedTheKeysOnce = true;
-    tryStatusLine.innerHTML = '<b>Listening.</b> Well, Clicky would be. This is a web page, it can’t hear you.';
+    tryStatusLine.textContent = 'Listening. Well, Clicky would be. This page can’t hear you.';
   } else if (hasTriedTheKeysOnce) {
-    tryStatusLine.textContent = 'Let go, and on your Mac Clicky looks at your screen, answers out loud and points at the spot.';
+    tryStatusLine.textContent = 'Let go, and on your Mac Clicky would look, answer and point.';
   } else {
     tryStatusLine.textContent = idleTryStatusText;
   }
@@ -91,6 +91,30 @@ if (tryKeysButton) {
     if (keyboardEvent.key === ' ' || keyboardEvent.key === 'Enter') setTryKeysHeld(false);
   });
 }
+
+// ── Switcher: Point / Draw / Tour a page ─────────────────────────────────────
+// Tabs move with the arrow keys. Without script every pane shows in order.
+document.querySelectorAll('[data-switch]').forEach((switchArea) => {
+  const switchTabs = [...switchArea.querySelectorAll('[role="tab"]')];
+  function selectSwitchTab(tabToSelect, shouldMoveFocus) {
+    switchTabs.forEach((switchTab) => {
+      const isSelected = switchTab === tabToSelect;
+      switchTab.setAttribute('aria-selected', String(isSelected));
+      switchTab.tabIndex = isSelected ? 0 : -1;
+      document.getElementById(switchTab.getAttribute('aria-controls')).hidden = !isSelected;
+    });
+    if (shouldMoveFocus) tabToSelect.focus();
+  }
+  switchTabs.forEach((switchTab, switchTabIndex) => {
+    switchTab.addEventListener('click', () => selectSwitchTab(switchTab, false));
+    switchTab.addEventListener('keydown', (keyboardEvent) => {
+      const stepByKey = { ArrowRight: 1, ArrowLeft: -1 }[keyboardEvent.key];
+      if (!stepByKey) return;
+      keyboardEvent.preventDefault();
+      selectSwitchTab(switchTabs[(switchTabIndex + stepByKey + switchTabs.length) % switchTabs.length], true);
+    });
+  });
+});
 
 // ── One reveal: the marks draw themselves in as each item scrolls in ────────
 if ('IntersectionObserver' in window) {
