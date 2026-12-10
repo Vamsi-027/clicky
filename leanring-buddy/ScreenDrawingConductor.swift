@@ -88,7 +88,9 @@ final class ScreenDrawingConductor {
     /// Sends the blue cursor to a spot (AppKit global) on a display.
     typealias CursorPointer = (_ targetInAppKitCoordinates: CGPoint, _ displayFrame: CGRect, _ label: String?) -> Void
     /// Page tour: scrolls the page back to where a screenshot was taken.
-    typealias PageScroller = (_ pageTourScrollPosition: PageTourScrollPosition) async -> Void
+    /// Returns how far the page still sits from its screenshot once it
+    /// settled (points; positive = page further down).
+    typealias PageScroller = (_ pageTourScrollPosition: PageTourScrollPosition) async -> CGFloat
 
     /// How long marks wait after a scrollTo(n) starts, so they appear once
     /// the page has arrived (scrolling plus a check takes about this long).
@@ -123,6 +125,10 @@ final class ScreenDrawingConductor {
         var pageScrollPositionAtStart: PageTourScrollPosition? = nil
         /// The marks after this step wait this long (a scroll in progress).
         var holdsFollowingMarksForSeconds: TimeInterval = 0
+        /// Drawn on a page tour screenshot: placed only once the page has
+        /// scrolled there (moved by where it really landed, then snapped
+        /// to the real control, which is on screen by then).
+        var isOnPageTourScreen = false
     }
 
     private let speechStream: any BuddySpeechStream
@@ -146,6 +152,9 @@ final class ScreenDrawingConductor {
     /// Cursor flights, sounds and erase/recolor changes waiting for their
     /// moment in the voice.
     private var scheduledStepTasks: [Task<Void, Never>] = []
+    /// The latest page tour scroll; its result says how far the page
+    /// landed from its screenshot. Page tour marks wait for it.
+    private var pageScrollTaskInFlight: Task<CGFloat, Never>?
 
     private var selectedScreenNumber: Int?
     private var spokenLineBeats: [SpokenLineBeat] = []
@@ -256,6 +265,8 @@ final class ScreenDrawingConductor {
             scheduledStepTask.cancel()
         }
         scheduledStepTasks.removeAll()
+        pageScrollTaskInFlight?.cancel()
+        pageScrollTaskInFlight = nil
     }
 
     /// What was said, plus a short note of what was drawn, so a follow-up
@@ -332,6 +343,10 @@ final class ScreenDrawingConductor {
         default:
             guard var placedMark = await placeMark(for: command, screenNumberForThisMark: markOptions.screenNumber) else { return }
             guard !Task.isCancelled, let placedShape = placedMark.shape else { return }
+            placedMark.isOnPageTourScreen = ScreenshotCoordinateMapper.screenCapture(
+                forScreenNumber: markOptions.screenNumber ?? selectedScreenNumber,
+                among: screenCaptures
+            )?.pageTourScrollPosition != nil
             placedMark.inkColor = markOptions.inkColor ?? Self.defaultInkColor(for: placedShape)
             placedMark.markIdentifier = markOptions.markIdentifier
             markDescriptionsForModel.append(placedShape.descriptionForModel)
@@ -432,11 +447,17 @@ final class ScreenDrawingConductor {
                 if let pageScrollPositionAtStart = placedMark.pageScrollPositionAtStart,
                    let scrollPageToPosition = self.scrollPageToPosition {
                     runStep(at: markStartDate) {
-                        let pageScrollTask = Task { @MainActor in
+                        self.pageScrollTaskInFlight = Task { @MainActor in
                             await scrollPageToPosition(pageScrollPositionAtStart)
                         }
-                        self.scheduledStepTasks.append(pageScrollTask)
                     }
+                }
+                continue
+            }
+
+            if placedMark.isOnPageTourScreen {
+                runAsyncStep(at: markStartDate) {
+                    await self.drawPageTourMark(placedMark, markShape: markShape)
                 }
                 continue
             }
@@ -479,6 +500,70 @@ final class ScreenDrawingConductor {
             step()
         }
         scheduledStepTasks.append(scheduledStepTask)
+    }
+
+    /// Like `runStep`, for a step that awaits (the page scroll, snapping).
+    private func runAsyncStep(at stepStartDate: Date, _ step: @escaping () async -> Void) {
+        let scheduledStepTask = Task { @MainActor in
+            let secondsUntilStart = stepStartDate.timeIntervalSinceNow
+            if secondsUntilStart > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(secondsUntilStart * 1_000_000_000))
+            }
+            guard !Task.isCancelled else { return }
+            await step()
+        }
+        scheduledStepTasks.append(scheduledStepTask)
+    }
+
+    /// Draws a mark from a page tour screenshot once its part of the page is
+    /// really on screen: waits for the scroll to settle, moves the mark by
+    /// however far the page landed from where the screenshot was taken, and
+    /// then snaps point/ring onto the real link or button like any other
+    /// drawing (not possible earlier, when that part wasn't on screen).
+    private func drawPageTourMark(_ placedMark: PlacedMark, markShape: ScreenDrawingMarkShape) async {
+        let pageLandedOffByInPoints = await pageScrollTaskInFlight?.value ?? 0
+        guard !Task.isCancelled else { return }
+
+        // The page sits further down than in its screenshot, so its content
+        // is higher on screen; AppKit's y grows upward.
+        var adjustedShape = markShape
+        var cursorTarget = placedMark.cursorTarget
+        if abs(pageLandedOffByInPoints) > 1 {
+            adjustedShape = markShape.offsetBy(dx: 0, dy: pageLandedOffByInPoints)
+            cursorTarget = cursorTarget.map { CGPoint(x: $0.x, y: $0.y + pageLandedOffByInPoints) }
+        }
+
+        switch adjustedShape {
+        case .pointRing(let center):
+            let snappedCenter = await snapPointToControl(center, placedMark.cursorLabel)
+            adjustedShape = .pointRing(center: snappedCenter)
+            cursorTarget = snappedCenter
+        case .ring(let rect, let label):
+            let snappedRect = await snapRectToControl(rect, label)
+            adjustedShape = .ring(rect: snappedRect, label: label)
+        default:
+            break
+        }
+        guard !Task.isCancelled else { return }
+
+        var penStartDate = Date()
+        if let cursorTarget {
+            pointCursor(cursorTarget, placedMark.displayFrame, placedMark.cursorLabel)
+            penStartDate = penStartDate.addingTimeInterval(0.6)
+        }
+        screenDrawingCanvas.addMark(
+            shape: adjustedShape,
+            drawStartDate: penStartDate,
+            revealDurationInSeconds: Self.revealDuration(for: adjustedShape),
+            inkColor: placedMark.inkColor,
+            markIdentifier: placedMark.markIdentifier
+        )
+        let shouldPlayPenSounds = self.shouldPlayPenSounds
+        runStep(at: penStartDate) {
+            if shouldPlayPenSounds() {
+                ScreenDrawingPenSound.play(for: adjustedShape)
+            }
+        }
     }
 
     /// How long the pen takes on each kind of mark.
@@ -540,7 +625,8 @@ final class ScreenDrawingConductor {
 
         // A page tour screenshot shows a part of the page that may not be on
         // screen yet (it scrolls there later), so Accessibility can't be
-        // asked about it now: use the model's spot as is.
+        // asked about it now: snapping waits for the scroll
+        // (`drawPageTourMark`).
         let isPageTourScreen = screenCapture.pageTourScrollPosition != nil
 
         switch command {

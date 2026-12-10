@@ -2142,7 +2142,7 @@ final class CompanionManager: ObservableObject {
             },
             scrollPageToPosition: screenCaptures.contains(where: { $0.pageTourScrollPosition != nil })
                 ? { [weak self] pageTourScrollPosition in
-                    await self?.activePageTour?.scrollPage(to: pageTourScrollPosition)
+                    await self?.activePageTour?.scrollPage(to: pageTourScrollPosition) ?? 0
                 }
                 : nil
         )
@@ -2269,7 +2269,7 @@ final class CompanionManager: ObservableObject {
 
 
     page tour (scroll and explain):
-    the user asked about the whole web page open in their browser. clicky scrolled through it and took a screenshot of the page area at each step, top to bottom: screen 1 is the top of the page, the last screen is the furthest down it read. neighbouring screens overlap a little, so don't describe the same thing twice. answer with a ```draw block that walks through the page in order, part by part, like a person scrolling and talking. before the say line about something in screen n, write scrollTo(n) on its own line: clicky scrolls the page back to where screen n was taken and fades the earlier marks, and the marks after it use screen n's own pixel coordinates. start with scrollTo(1). use 1 to 3 say lines per part and skip parts with nothing worth saying; about 12 say lines in total at most. mark what you talk about (ring, underline, arrow, sticky with a concrete suggestion), and end on the most important takeaway.
+    the user asked about the whole web page open in their browser. clicky scrolled through it and took a screenshot of the page area at each step, top to bottom: screen 1 is the top of the page, the last screen is the furthest down it read. neighbouring screens overlap a little, so don't describe the same thing twice. answer with a ```draw block that walks through the page in order, part by part, like a person scrolling and talking. before the say line about something in screen n, write scrollTo(n) on its own line: clicky scrolls the page back to where screen n was taken and fades the earlier marks, and the marks after it use screen n's own pixel coordinates. start with scrollTo(1). use 1 to 3 say lines per part and skip parts with nothing worth saying; about 12 say lines in total at most. mark what you talk about (ring, underline, arrow, sticky with a concrete suggestion), and end on the most important takeaway. coordinates are pixels in screen n's image (its size is in its label), measured from that image's top-left corner, not the whole display. give point and ring the exact words shown on the thing (a heading, link or button text) as their label, so clicky can find it on the page and land on it exactly.
     """
 
     /// Turns the read-ahead screenshots into images to send: the page area

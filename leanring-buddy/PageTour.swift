@@ -502,8 +502,13 @@ final class PageTourController {
 
     /// Scrolls the page to where a screenshot was taken, then checks the
     /// page area against that screenshot and nudges it if it landed a bit
-    /// off (smooth scrolling, a lazy image that loaded since).
-    func scrollPage(to scrollPosition: PageTourScrollPosition) async {
+    /// off (smooth scrolling, a lazy image that loaded since). Returns how
+    /// far the page still sits from that screenshot once it has settled, in
+    /// points (positive: the page is further down, so its content is that
+    /// much higher on screen than in the screenshot), so the marks can
+    /// follow it. 0 when it couldn't be measured.
+    @discardableResult
+    func scrollPage(to scrollPosition: PageTourScrollPosition) async -> CGFloat {
         let scrollDistance = scrollPosition.pageOffsetFromTopInPoints - currentPageOffsetFromTopInPoints
         if abs(scrollDistance) >= 1 {
             postScroll(pointsDown: scrollDistance)
@@ -511,18 +516,30 @@ final class PageTourController {
         currentPageOffsetFromTopInPoints = scrollPosition.pageOffsetFromTopInPoints
 
         let pageAreaHeight = pageAreaFrameInCoreGraphicsCoordinates.height
-        for correctionAttempt in 1...2 {
-            try? await Task.sleep(nanoseconds: correctionAttempt == 1 ? 380_000_000 : 300_000_000)
+        let maximumCorrectionCount = 2
+        var correctionCount = 0
+        while true {
+            // Smooth scrolling animates, so wait for the page to stop.
+            try? await Task.sleep(nanoseconds: 200_000_000)
             guard !Task.isCancelled,
-                  let landedImage = try? await capturePageArea(),
+                  let landedImage = try? await captureSettledPageArea(),
                   let landedFingerprint = PageScrollShiftEstimator.makeFingerprint(of: landedImage, pageAreaHeightInPoints: pageAreaHeight),
                   let landedOffBy = PageScrollShiftEstimator.estimatedScrollShiftInPoints(
                     from: scrollPosition.pageAreaFingerprint,
                     to: landedFingerprint,
                     expectedShiftInPoints: 0,
                     maximumShiftInPoints: pageAreaHeight * 0.5
-                  ) else { return }
-            guard abs(landedOffBy) > 3 else { return }
+                  ) else {
+                print("📜 Page tour: couldn't check where the page landed; marks use the screenshot as is")
+                return 0
+            }
+            if abs(landedOffBy) <= 3 || correctionCount >= maximumCorrectionCount {
+                if abs(landedOffBy) > 3 {
+                    print("📜 Page tour: page still \(Int(landedOffBy)) pt off after \(correctionCount) correction(s); moving the marks with it")
+                }
+                return landedOffBy
+            }
+            correctionCount += 1
             print("📜 Page tour: landed \(Int(landedOffBy)) pt off; correcting")
             postScroll(pointsDown: -landedOffBy)
         }

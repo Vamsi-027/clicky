@@ -101,4 +101,14 @@ struct PageTourTests {
             from: stored, to: landed, expectedShiftInPoints: 0, maximumShiftInPoints: 300
         ) == -12)
     }
+
+    // MARK: - Marks follow the page
+
+    @Test func marksMoveWithThePageWhenItLandsOff() {
+        let ring = ScreenDrawingMarkShape.ring(rect: CGRect(x: 100, y: 200, width: 80, height: 30), label: "Contact")
+        #expect(ring.offsetBy(dx: 0, dy: 12) == .ring(rect: CGRect(x: 100, y: 212, width: 80, height: 30), label: "Contact"))
+
+        let trace = ScreenDrawingMarkShape.trace(points: [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 5)], label: nil)
+        #expect(trace.offsetBy(dx: 0, dy: -4) == .trace(points: [CGPoint(x: 0, y: -4), CGPoint(x: 10, y: 1)], label: nil))
+    }
 }
