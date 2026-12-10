@@ -342,7 +342,7 @@ final class PageTourController {
     /// global monitor shortly after are Clicky's own (posted through the
     /// event stream they can arrive without the tag), not the user's.
     private var lastOwnScrollPostDate = Date.distantPast
-    private static let ownScrollEchoWindowInSeconds: TimeInterval = 0.8
+    private static let ownScrollEchoWindowInSeconds: TimeInterval = 1.5
     /// Where the user's pointer was before Clicky moved it over the page
     /// (scrolling through the event stream reaches only the window under
     /// the pointer). Nil when the pointer wasn't moved.
@@ -597,9 +597,11 @@ final class PageTourController {
         defer { movePointerBackIfMoved() }
         let scrollDistance = scrollPosition.pageOffsetFromTopInPoints - currentPageOffsetFromTopInPoints
         if scrollPosition.pageOffsetFromTopInPoints == 0 {
-            // The top of the page: one long push up always gets there,
-            // whatever happened to the page since.
-            postScroll(pointsDown: -30_000)
+            // The top of the page: a push up well past where the page
+            // should be always gets there, whatever happened to it since
+            // (not a huge one: a long burst of events keeps arriving after
+            // Clicky has moved on).
+            postScroll(pointsDown: -(currentPageOffsetFromTopInPoints + pageAreaFrameInCoreGraphicsCoordinates.height * 2).rounded())
         } else if abs(scrollDistance) >= 1 {
             postScroll(pointsDown: scrollDistance)
         }
@@ -642,9 +644,15 @@ final class PageTourController {
     func startWatchingForUserScrolls() {
         guard userScrollMonitor == nil else { return }
         userScrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] scrollEvent in
-            // Clicky's own scrolling.
-            if scrollEvent.cgEvent?.getIntegerValueField(.eventSourceUserData) == Self.scrollEventSourceTag {
-                return
+            // Clicky's own scrolling: tagged, or posted by this process (the
+            // tag doesn't always survive the event stream, seen in Brave).
+            if let scrollCGEvent = scrollEvent.cgEvent {
+                if scrollCGEvent.getIntegerValueField(.eventSourceUserData) == Self.scrollEventSourceTag {
+                    return
+                }
+                if scrollCGEvent.getIntegerValueField(.eventSourceUnixProcessID) == Int64(ProcessInfo.processInfo.processIdentifier) {
+                    return
+                }
             }
             // Momentum from a flick the user made before asking.
             guard scrollEvent.momentumPhase.isEmpty else { return }
