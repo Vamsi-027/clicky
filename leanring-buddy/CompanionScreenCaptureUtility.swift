@@ -39,6 +39,10 @@ struct CompanionScreenCapture {
     /// The crop and hidden areas the user applied in the editor, relative
     /// to `sourceImageForEditing`. Kept so reopening the editor shows them.
     var userEdits = SentScreenImageEdits()
+    /// For a page tour screenshot: where on the page it was taken, so the
+    /// drawing's scrollTo(n) can bring that part of the page back. Nil for
+    /// every other image.
+    var pageTourScrollPosition: PageTourScrollPosition? = nil
 }
 
 @MainActor

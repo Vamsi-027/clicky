@@ -70,10 +70,13 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
     case recolorMark(markIdentifier: String, inkColor: ScreenDrawingInkColor)
     /// Erase everything drawn so far.
     case clearDrawing
+    /// Page tour: scroll the page back to where screenshot N was taken,
+    /// erase earlier marks, and draw the following marks on screenshot N.
+    case scrollToPageScreen(screenNumber: Int)
 
     var isMark: Bool {
         switch self {
-        case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark:
+        case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen:
             return false
         case .point, .ring, .highlight, .underline, .arrow, .label, .stepNumber,
              .frame, .trace, .write, .sticky, .check, .cross, .spotlight:
@@ -388,6 +391,13 @@ nonisolated enum ScreenDrawingLineParser {
             // Written as onScreen(screen: 2).
             guard let screenNumberFromOption = markOptions.screenNumber else { return nil }
             return .onScreen(screenNumber: screenNumberFromOption)
+
+        case "scrollto", "scroll", "scrolltoscreen", "gotoscreen":
+            if let screenNumber = number(at: 0), screenNumber >= 1 {
+                return .scrollToPageScreen(screenNumber: Int(screenNumber))
+            }
+            guard let screenNumberFromOption = markOptions.screenNumber else { return nil }
+            return .scrollToPageScreen(screenNumber: screenNumberFromOption)
 
         case "point", "pointat":
             guard let x = number(at: 0), let y = number(at: 1) else { return nil }

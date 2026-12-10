@@ -338,6 +338,9 @@ final class CompanionManager: ObservableObject {
 
     /// Plays the drawing script of the reply being spoken, if any.
     private var activeScreenDrawingConductor: ScreenDrawingConductor?
+    /// The page tour of the current answer, if it is one: scrolls the page
+    /// for scrollTo(n), and stops the answer if the user scrolls.
+    private var activePageTour: PageTourController?
 
     private static let playDrawingSoundsUserDefaultsKey = "playDrawingSounds"
 
@@ -780,6 +783,28 @@ final class CompanionManager: ObservableObject {
         activeScreenDrawingConductor?.cancel()
         activeScreenDrawingConductor = nil
         screenDrawingCanvas.eraseAllMarks()
+        activePageTour?.stopWatchingForUserScrolls()
+        activePageTour = nil
+    }
+
+    /// Spoken while the page is read ahead (several seconds with nothing
+    /// else happening). The answer's own voice replaces it.
+    private func speakPageTourReadingNotice() {
+        let noticeSpeechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: {})
+        noticeSpeechStream.pushText("one sec, i'm scrolling through the whole page first.")
+        noticeSpeechStream.finishInput()
+    }
+
+    /// The user scrolled during a page tour: the marks would no longer sit
+    /// on what they point at, so the tour stops (like pressing the hotkey).
+    private func stopPageTourBecauseUserScrolled() {
+        print("📜 Page tour: you scrolled, so the tour stopped")
+        currentResponseTask?.cancel()
+        speechSynthesisProvider.stopPlayback()
+        clearDetectedElementLocation()
+        stopScreenDrawingAndEraseMarks()
+        voiceState = .idle
+        scheduleTransientHideIfNeeded()
     }
 
     func clearDetectedElementLocation() {
@@ -1218,6 +1243,69 @@ final class CompanionManager: ObservableObject {
 
                 guard !Task.isCancelled else { return }
 
+                // Scroll and explain: a question about the whole page in
+                // the browser reads the page top to bottom first and sends
+                // every part of it (see PageTour.swift).
+                var pageTour: PageTourController?
+                var pageTourScreenCaptures: [CompanionScreenCapture]?
+                let isAskingForPageTour = screenHighlightGesture == nil
+                    && PageTourRequestDetector.isAskingForPageTour(transcript)
+                print(isAskingForPageTour
+                      ? "📜 Page tour: \"\(transcript)\" is about the whole page, looking for a browser page to read"
+                      : "📜 Page tour: not started, \"\(transcript)\" isn't a question about the whole page")
+                if isAskingForPageTour,
+                   let foundPageTour = await PageTourController.makeForFrontBrowserWindow(in: screenContextSnapshot) {
+                    guard !Task.isCancelled else { return }
+                    // Scrolling by the user during the read ahead stops it too.
+                    activePageTour = foundPageTour
+                    foundPageTour.onUserScrolled = { [weak self] in
+                        self?.stopPageTourBecauseUserScrolled()
+                    }
+                    foundPageTour.startWatchingForUserScrolls()
+                    // Reading the page takes several seconds of silence, so
+                    // say what's happening (otherwise it looks stuck and the
+                    // user presses the shortcut again, which cancels it).
+                    speakPageTourReadingNotice()
+
+                    // The secrets check on each screenshot starts as soon as
+                    // it is taken, while the page keeps scrolling, instead of
+                    // on all of them at the end.
+                    let pageAreaSizeInPoints = foundPageTour.pageAreaInDisplayPointsTopLeftOrigin.size
+                    let isHidingSensitiveInfo = isHidingSensitiveInfoBeforeSending
+                    var sensitiveTextAreaTasksByScreenIndex: [Int: Task<[SensitiveScreenArea], Never>] = [:]
+                    let capturedPageScreens = try await foundPageTour.readAheadThroughPage(onScreenCaptured: { screenIndex, pageAreaImage in
+                        guard isHidingSensitiveInfo else { return }
+                        let recognitionInput = SensitiveTextRecognitionInput(
+                            displayIndex: screenIndex,
+                            displayImage: pageAreaImage,
+                            displaySizeInPoints: pageAreaSizeInPoints
+                        )
+                        sensitiveTextAreaTasksByScreenIndex[screenIndex] = Task.detached(priority: .userInitiated) {
+                            await SensitiveScreenAreaDetector.findSensitiveTextAreas(in: [recognitionInput])
+                        }
+                    })
+                    guard !Task.isCancelled else { return }
+                    if !capturedPageScreens.isEmpty {
+                        pageTour = foundPageTour
+                        let secretsWaitStartDate = Date()
+                        var pageSensitiveTextAreas: [SensitiveScreenArea] = []
+                        for (screenIndex, sensitiveTextAreaTask) in sensitiveTextAreaTasksByScreenIndex where screenIndex < capturedPageScreens.count {
+                            pageSensitiveTextAreas += await sensitiveTextAreaTask.value
+                        }
+                        guard !Task.isCancelled else { return }
+                        let preparingStartDate = Date()
+                        pageTourScreenCaptures = Self.makePageTourScreenCaptures(
+                            capturedPageScreens,
+                            pageTour: foundPageTour,
+                            sensitiveTextAreas: pageSensitiveTextAreas
+                        )
+                        print("📜 Page tour: secrets check finished \(Int(preparingStartDate.timeIntervalSince(secretsWaitStartDate) * 1000)) ms after the read, \(pageSensitiveTextAreas.count) area(s) covered; images ready in \(Int(Date().timeIntervalSince(preparingStartDate) * 1000)) ms")
+                    } else {
+                        foundPageTour.stopWatchingForUserScrolls()
+                        activePageTour = nil
+                    }
+                }
+
                 // Decide what part of the screen this question needs.
                 let decisionStartDate = Date()
                 let screenContextDecision: ScreenContextDecision
@@ -1231,7 +1319,14 @@ final class CompanionManager: ObservableObject {
                     )
                 }
                 let isHighlightQuestion = highlightDecision != nil
-                if let highlightDecision {
+                if let pageTourScreenCaptures {
+                    // The page screenshots are made already.
+                    screenContextDecision = ScreenContextDecision(
+                        targets: [],
+                        sendsLessThanEveryFullDisplay: false,
+                        reasonForLogs: "page tour: \(pageTourScreenCaptures.count) part(s) of the page read top to bottom"
+                    )
+                } else if let highlightDecision {
                     screenContextDecision = highlightDecision
                 } else if isAlwaysSendingAllScreens {
                     screenContextDecision = ScreenContextDecider.everyFullDisplayDecision(
@@ -1265,7 +1360,7 @@ final class CompanionManager: ObservableObject {
                 }
                 guard !Task.isCancelled else { return }
 
-                let screenCaptures = SensitiveScreenAreaHiding.coveringSensitiveAreas(
+                let screenCaptures = pageTourScreenCaptures ?? SensitiveScreenAreaHiding.coveringSensitiveAreas(
                     sensitiveScreenAreas,
                     in: ScreenContextImageBuilder.makeImagesToSend(
                         for: screenContextDecision.targets,
@@ -1322,6 +1417,8 @@ final class CompanionManager: ObservableObject {
                     transcript: transcript,
                     questionForModel: questionForModel,
                     highlightNoteForSystemPrompt: highlightNoteForSystemPrompt,
+                    pageTourNoteForSystemPrompt: pageTour == nil ? "" : Self.pageTourNoteForSystemPrompt,
+                    pageTour: pageTour,
                     isHighlightQuestion: isHighlightQuestion,
                     historyForAPI: historyForAPI,
                     chatProvider: chatProvider,
@@ -1389,6 +1486,11 @@ final class CompanionManager: ObservableObject {
         let transcript: String
         let questionForModel: String
         let highlightNoteForSystemPrompt: String
+        /// Explains scrollTo(n) when the images are a page tour; else empty.
+        let pageTourNoteForSystemPrompt: String
+        /// The page tour that took the images, if any. It scrolls the page
+        /// while the answer plays.
+        let pageTour: PageTourController?
         let isHighlightQuestion: Bool
         let historyForAPI: [(userPlaceholder: String, assistantResponse: String)]
         let chatProvider: any BuddyChatProvider
@@ -1409,10 +1511,18 @@ final class CompanionManager: ObservableObject {
     /// exchange to the conversation history.
     private func answerPreparedCompanionQuestion(_ preparedCompanionQuestion: PreparedCompanionQuestion) async throws {
         var screenCaptures = preparedCompanionQuestion.screenCaptures
+        if let pageTour = preparedCompanionQuestion.pageTour {
+            activePageTour = pageTour
+            pageTour.onUserScrolled = { [weak self] in
+                self?.stopPageTourBecauseUserScrolled()
+            }
+            pageTour.startWatchingForUserScrolls()
+        }
         var spokenReplyAttempt = try await streamSpokenReply(
             screenCaptures: screenCaptures,
             systemPrompt: Self.companionVoiceResponseSystemPrompt
                 + preparedCompanionQuestion.highlightNoteForSystemPrompt
+                + preparedCompanionQuestion.pageTourNoteForSystemPrompt
                 + Self.screenContextNoteForSystemPrompt(
                     sentScreenCaptures: screenCaptures,
                     sendsLessThanEveryFullDisplay: preparedCompanionQuestion.sendsLessThanEveryFullDisplay,
@@ -1469,6 +1579,7 @@ final class CompanionManager: ObservableObject {
                 screenCaptures: screenCaptures,
                 systemPrompt: Self.companionVoiceResponseSystemPrompt
                     + preparedCompanionQuestion.highlightNoteForSystemPrompt
+                    + preparedCompanionQuestion.pageTourNoteForSystemPrompt
                     + Self.screenContextNoteForSystemPrompt(
                         sentScreenCaptures: screenCaptures,
                         sendsLessThanEveryFullDisplay: everyFullDisplayQuestion.sendsLessThanEveryFullDisplay,
@@ -2064,12 +2175,24 @@ final class CompanionManager: ObservableObject {
             },
             shouldPlayPenSounds: { [weak self] in
                 self?.isPlayingDrawingSounds ?? false
-            }
+            },
+            scrollPageToPosition: screenCaptures.contains(where: { $0.pageTourScrollPosition != nil })
+                ? { [weak self] pageTourScrollPosition in
+                    await self?.activePageTour?.scrollPage(to: pageTourScrollPosition) ?? 0
+                }
+                : nil
         )
         activeScreenDrawingConductor = screenDrawingConductor
 
         let replyTextArrivalTracker = ReplyTextArrivalTracker()
+        let requestStartDate = Date()
+        let totalImageKilobytes = screenCaptures.reduce(0) { kilobytesSoFar, screenCapture in kilobytesSoFar + screenCapture.imageData.count / 1024 }
+        print("📤 Sending the question with \(screenCaptures.count) image(s), \(totalImageKilobytes) KB")
         let handleAccumulatedReplyText: @MainActor @Sendable (String) -> Void = { accumulatedReplyText in
+            if !replyTextArrivalTracker.hasReceivedAnyText {
+                // Long silences (a page tour sends up to 8 images) show up here.
+                print("📥 First reply text after \(String(format: "%.1f", Date().timeIntervalSince(requestStartDate))) s")
+            }
             replyTextArrivalTracker.hasReceivedAnyText = true
             // No streaming text display, but the voice (and any drawing)
             // follows the stream
@@ -2087,6 +2210,7 @@ final class CompanionManager: ObservableObject {
                 onTextChunk: handleAccumulatedReplyText
             )
             fullResponseText = streamedReply.text
+            print("📥 Reply finished after \(String(format: "%.1f", Date().timeIntervalSince(requestStartDate))) s, \(fullResponseText.count) characters")
         } catch {
             // Web search depends on the model, the plan or the account
             // (for example a ChatGPT workspace may not allow it). If the
@@ -2185,6 +2309,79 @@ final class CompanionManager: ObservableObject {
     }
 
     /// Explains a highlight question to the model.
+    private static let pageTourNoteForSystemPrompt = """
+
+
+    page tour (scroll and explain):
+    the user asked about the whole web page open in their browser. clicky scrolled through it and took a screenshot of the page area at each step, top to bottom: screen 1 is the top of the page, the last screen is the furthest down it read. neighbouring screens overlap a little, so don't describe the same thing twice. answer with a ```draw block that walks through the page in order, part by part, like a person scrolling and talking. before the say line about something in screen n, write scrollTo(n) on its own line: clicky scrolls the page back to where screen n was taken and fades the earlier marks, and the marks after it use screen n's own pixel coordinates. start with scrollTo(1) and visit every screen in order, all the way to the last one: the user wants the whole page explained, so never stop after the first few parts. if two neighbouring screens show the same section, cover it once and go on. use 1 or 2 say lines per part. the usual limit of about six marks doesn't apply here: use one or two marks per part. mark what you talk about (ring, underline, arrow, sticky with a concrete suggestion). after the last screen, end with one say line on the most important takeaway. coordinates are pixels in screen n's image (its size is in its label), measured from that image's top-left corner, not the whole display. give point and ring the exact words shown on the thing (a heading, link or button text) as their label, so clicky can find it on the page and land on it exactly.
+    """
+
+    /// Turns the read-ahead screenshots into images to send: the page area
+    /// only, each knowing where on the page it was taken, with secrets
+    /// covered like any other image.
+    private static func makePageTourScreenCaptures(
+        _ capturedPageScreens: [PageTourCapturedScreen],
+        pageTour: PageTourController,
+        sensitiveTextAreas: [SensitiveScreenArea]
+    ) -> [CompanionScreenCapture] {
+        let pageAreaInDisplayPoints = pageTour.pageAreaInDisplayPointsTopLeftOrigin
+        let pageAreaInImagePoints = CGRect(origin: .zero, size: pageAreaInDisplayPoints.size)
+
+        // Each page image was read as if it were a small display the size
+        // of the page area, so the areas are in page-area points and their
+        // display index is the screen index.
+        var automaticallyHiddenAreasByScreenIndex: [Int: [CGRect]] = [:]
+        for sensitiveTextArea in sensitiveTextAreas {
+            if let normalizedArea = SensitiveScreenAreaHiding.normalizedArea(
+                of: sensitiveTextArea.frameInDisplayPointsTopLeftOrigin,
+                withinSourceRegionInDisplayPoints: pageAreaInImagePoints
+            ) {
+                automaticallyHiddenAreasByScreenIndex[sensitiveTextArea.displayIndex, default: []].append(normalizedArea)
+            }
+        }
+
+        let screenCount = capturedPageScreens.count
+        var pageTourScreenCaptures: [CompanionScreenCapture] = []
+        for (screenIndex, capturedPageScreen) in capturedPageScreens.enumerated() {
+            guard let encodedImage = ScreenContextImageBuilder.makeResizedJPEG(
+                from: capturedPageScreen.pageAreaImage,
+                maximumLongEdgeInPixels: ScreenContextImageBuilder.maximumSentLongEdgeInPixels
+            ) else { continue }
+
+            let placeOnPage: String
+            if screenIndex == 0 {
+                placeOnPage = "the top of the page"
+            } else if screenIndex == screenCount - 1 {
+                placeOnPage = "the furthest down clicky read"
+            } else {
+                placeOnPage = "further down the page"
+            }
+            var pageTourScreenCapture = CompanionScreenCapture(
+                imageData: encodedImage.jpegData,
+                label: "screen \(screenIndex + 1) of \(screenCount) — the web page in \(pageTour.browserApplicationName), part \(screenIndex + 1) of \(screenCount) from the top (\(placeOnPage)), only the page area cropped from the screen; draw on it after scrollTo(\(screenIndex + 1))",
+                isCursorScreen: pageTour.isOnCursorScreen,
+                displayWidthInPoints: Int(pageTour.displayFrameInAppKitCoordinates.width),
+                displayHeightInPoints: Int(pageTour.displayFrameInAppKitCoordinates.height),
+                displayFrame: pageTour.displayFrameInAppKitCoordinates,
+                screenshotWidthInPixels: encodedImage.widthInPixels,
+                screenshotHeightInPixels: encodedImage.heightInPixels
+            )
+            pageTourScreenCapture.capturedRegionInDisplayPointsTopLeftOrigin = pageAreaInDisplayPoints
+            pageTourScreenCapture.descriptionForUser = "Page, part \(screenIndex + 1)"
+            pageTourScreenCapture.sourceImageForEditing = capturedPageScreen.pageAreaImage
+            pageTourScreenCapture.sourceImageRegionInDisplayPointsTopLeftOrigin = pageAreaInDisplayPoints
+            pageTourScreenCapture.pageTourScrollPosition = capturedPageScreen.scrollPosition
+
+            if let automaticallyHiddenAreas = automaticallyHiddenAreasByScreenIndex[screenIndex], !automaticallyHiddenAreas.isEmpty {
+                var userEditsWithAutomaticAreas = pageTourScreenCapture.userEdits
+                userEditsWithAutomaticAreas.automaticallyHiddenAreasInNormalizedImageCoordinates = automaticallyHiddenAreas
+                pageTourScreenCapture = SentScreenImageEditing.applying(userEditsWithAutomaticAreas, to: pageTourScreenCapture) ?? pageTourScreenCapture
+            }
+            pageTourScreenCaptures.append(pageTourScreenCapture)
+        }
+        return pageTourScreenCaptures
+    }
+
     private static let highlightNoteForSystemPrompt = """
 
 

@@ -87,6 +87,48 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
         }
     }
 
+    /// The same shape moved by an offset (AppKit coordinates). Used when a
+    /// page tour's page landed a little above or below where its
+    /// screenshot was taken, so the mark follows the page.
+    func offsetBy(dx: CGFloat, dy: CGFloat) -> ScreenDrawingMarkShape {
+        func movedPoint(_ point: CGPoint) -> CGPoint {
+            CGPoint(x: point.x + dx, y: point.y + dy)
+        }
+        func movedRect(_ rect: CGRect) -> CGRect {
+            rect.offsetBy(dx: dx, dy: dy)
+        }
+        switch self {
+        case .pointRing(let center):
+            return .pointRing(center: movedPoint(center))
+        case .ring(let rect, let label):
+            return .ring(rect: movedRect(rect), label: label)
+        case .highlight(let rect):
+            return .highlight(rect: movedRect(rect))
+        case .underline(let start, let width):
+            return .underline(start: movedPoint(start), width: width)
+        case .arrow(let from, let to, let label):
+            return .arrow(from: movedPoint(from), to: movedPoint(to), label: label)
+        case .label(let topLeft, let text):
+            return .label(topLeft: movedPoint(topLeft), text: text)
+        case .stepNumber(let center, let number):
+            return .stepNumber(center: movedPoint(center), number: number)
+        case .frame(let rect, let label):
+            return .frame(rect: movedRect(rect), label: label)
+        case .trace(let points, let label):
+            return .trace(points: points.map(movedPoint), label: label)
+        case .write(let topLeft, let text):
+            return .write(topLeft: movedPoint(topLeft), text: text)
+        case .sticky(let topLeft, let text):
+            return .sticky(topLeft: movedPoint(topLeft), text: text)
+        case .check(let center):
+            return .check(center: movedPoint(center))
+        case .cross(let center):
+            return .cross(center: movedPoint(center))
+        case .spotlight(let rect):
+            return .spotlight(rect: movedRect(rect))
+        }
+    }
+
     /// A short note for the conversation history, so a follow-up like
     /// "what's the circled thing?" makes sense to the model.
     var descriptionForModel: String {
@@ -259,6 +301,32 @@ final class ScreenDrawingCanvas: ObservableObject {
             try? await Task.sleep(nanoseconds: UInt64(Self.eraseDurationInSeconds * 1_000_000_000))
             guard !Task.isCancelled, let self, self.erasingStartDate == eraseStartDate else { return }
             self.removeAllMarksNow()
+        }
+    }
+
+    /// Fades out the marks already drawn (or being drawn), keeping the ones
+    /// scheduled to start later. Used when a page tour scrolls on: the old
+    /// marks belong to the part of the page scrolling away, the queued ones
+    /// to the part arriving.
+    func eraseMarksAlreadyStarted() {
+        let eraseStartDate = Date()
+        var didFindMark = false
+        for markIndex in marks.indices where marks[markIndex].drawStartDate <= eraseStartDate
+            && marks[markIndex].individualErasingStartDate == nil {
+            marks[markIndex].individualErasingStartDate = eraseStartDate
+            didFindMark = true
+        }
+        guard didFindMark else { return }
+        animateUntil(max(
+            eraseStartDate.addingTimeInterval(Self.eraseDurationInSeconds),
+            marks.map(\.revealEndDate).max() ?? eraseStartDate
+        ))
+
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.eraseDurationInSeconds * 1_000_000_000))
+            self?.marks.removeAll { mark in
+                mark.individualErasingStartDate == eraseStartDate
+            }
         }
     }
 

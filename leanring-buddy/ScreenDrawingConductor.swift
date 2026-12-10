@@ -87,6 +87,14 @@ final class ScreenDrawingConductor {
     typealias RectSnapper = (_ modelRectInAppKitCoordinates: CGRect, _ modelLabel: String?) async -> CGRect
     /// Sends the blue cursor to a spot (AppKit global) on a display.
     typealias CursorPointer = (_ targetInAppKitCoordinates: CGPoint, _ displayFrame: CGRect, _ label: String?) -> Void
+    /// Page tour: scrolls the page back to where a screenshot was taken.
+    /// Returns how far the page still sits from its screenshot once it
+    /// settled (points; positive = page further down).
+    typealias PageScroller = (_ pageTourScrollPosition: PageTourScrollPosition) async -> CGFloat
+
+    /// How long marks wait after a scrollTo(n) starts, so they appear once
+    /// the page has arrived (scrolling plus a check takes about this long).
+    static let marksWaitAfterPageScrollInSeconds: TimeInterval = 0.9
 
     /// One say(...) line and the marks drawn while it is spoken.
     private final class SpokenLineBeat {
@@ -112,6 +120,15 @@ final class ScreenDrawingConductor {
         /// For erase("id") and color("id", "red"): runs on the canvas when
         /// this step's turn comes.
         var canvasActionAtStart: ((ScreenDrawingCanvas) -> Void)? = nil
+        /// For scrollTo(n): the part of the page to bring back when this
+        /// step's turn comes.
+        var pageScrollPositionAtStart: PageTourScrollPosition? = nil
+        /// The marks after this step wait this long (a scroll in progress).
+        var holdsFollowingMarksForSeconds: TimeInterval = 0
+        /// Drawn on a page tour screenshot: placed only once the page has
+        /// scrolled there (moved by where it really landed, then snapped
+        /// to the real control, which is on screen by then).
+        var isOnPageTourScreen = false
     }
 
     private let speechStream: any BuddySpeechStream
@@ -123,6 +140,8 @@ final class ScreenDrawingConductor {
     /// Read when each mark starts, so flipping the panel switch mid-answer
     /// takes effect right away.
     private let shouldPlayPenSounds: () -> Bool
+    /// Nil unless this answer is a page tour.
+    private let scrollPageToPosition: PageScroller?
 
     /// Plain replies (no drawing block) are spoken through this, as before.
     let streamedReplySpeechFeeder: StreamedReplySpeechFeeder
@@ -133,10 +152,18 @@ final class ScreenDrawingConductor {
     /// Cursor flights, sounds and erase/recolor changes waiting for their
     /// moment in the voice.
     private var scheduledStepTasks: [Task<Void, Never>] = []
+    /// The latest page tour scroll; its result says how far the page
+    /// landed from its screenshot. Page tour marks wait for it.
+    private var pageScrollTaskInFlight: Task<CGFloat, Never>?
 
     private var selectedScreenNumber: Int?
     private var spokenLineBeats: [SpokenLineBeat] = []
     private var marksBeforeFirstSpokenLine: [PlacedMark] = []
+    /// After a scrollTo(n), the scroll and the marks of that part of the
+    /// page wait for the next say line, so they play with the words about
+    /// it instead of during the previous line.
+    private var isNewPageSectionWaitingForSpokenLine = false
+    private var marksWaitingForNewPageSectionLine: [PlacedMark] = []
     private var spokenLines: [String] = []
     private var markDescriptionsForModel: [String] = []
 
@@ -152,7 +179,8 @@ final class ScreenDrawingConductor {
         snapPointToControl: @escaping PointSnapper,
         snapRectToControl: @escaping RectSnapper,
         pointCursor: @escaping CursorPointer,
-        shouldPlayPenSounds: @escaping () -> Bool
+        shouldPlayPenSounds: @escaping () -> Bool,
+        scrollPageToPosition: PageScroller? = nil
     ) {
         self.speechStream = speechStream
         self.screenCaptures = screenCaptures
@@ -161,6 +189,7 @@ final class ScreenDrawingConductor {
         self.snapRectToControl = snapRectToControl
         self.pointCursor = pointCursor
         self.shouldPlayPenSounds = shouldPlayPenSounds
+        self.scrollPageToPosition = scrollPageToPosition
         self.streamedReplySpeechFeeder = StreamedReplySpeechFeeder(speechStream: speechStream)
 
         // Lines are handled one at a time, in order, because placing a mark
@@ -209,6 +238,15 @@ final class ScreenDrawingConductor {
             scheduleMarks(marksBeforeFirstSpokenLine, startingAt: Date(), spacingInSeconds: 0.45)
             marksBeforeFirstSpokenLine.removeAll()
         }
+        // A last scrollTo(n) with no words after it: play it after the voice.
+        if !marksWaitingForNewPageSectionLine.isEmpty {
+            let lastSpokenLineEndDate = spokenLineBeats.last.flatMap { spokenLineBeat in
+                spokenLineBeat.playbackStartDate?.addingTimeInterval(spokenLineBeat.playbackDurationInSeconds)
+            } ?? Date()
+            scheduleMarks(marksWaitingForNewPageSectionLine, startingAt: max(Date(), lastSpokenLineEndDate), spacingInSeconds: 0.45)
+            marksWaitingForNewPageSectionLine.removeAll()
+            isNewPageSectionWaitingForSpokenLine = false
+        }
 
         // Anything said before the block was already pushed; this speaks
         // any part of it that was held back and closes the voice stream.
@@ -227,6 +265,8 @@ final class ScreenDrawingConductor {
             scheduledStepTask.cancel()
         }
         scheduledStepTasks.removeAll()
+        pageScrollTaskInFlight?.cancel()
+        pageScrollTaskInFlight = nil
     }
 
     /// What was said, plus a short note of what was drawn, so a follow-up
@@ -260,6 +300,26 @@ final class ScreenDrawingConductor {
             startSpokenLine(spokenText)
         case .onScreen(let screenNumber):
             selectedScreenNumber = screenNumber
+        case .scrollToPageScreen(let screenNumber):
+            // The marks after it are drawn on that screenshot either way.
+            selectedScreenNumber = screenNumber
+            guard scrollPageToPosition != nil,
+                  screenCaptures.indices.contains(screenNumber - 1),
+                  let pageTourScrollPosition = screenCaptures[screenNumber - 1].pageTourScrollPosition else {
+                print("✏️ Screen drawing: scrollTo(\(screenNumber)) has no page position to scroll to; treated as onScreen")
+                return
+            }
+            isNewPageSectionWaitingForSpokenLine = true
+            addPlacedMark(PlacedMark(
+                shape: nil, displayFrame: .zero, cursorTarget: nil, cursorLabel: nil,
+                canvasActionAtStart: { screenDrawingCanvas in
+                    // The earlier marks belong to the part of the page that
+                    // is scrolling away.
+                    screenDrawingCanvas.eraseMarksAlreadyStarted()
+                },
+                pageScrollPositionAtStart: pageTourScrollPosition,
+                holdsFollowingMarksForSeconds: Self.marksWaitAfterPageScrollInSeconds
+            ))
         case .clearDrawing:
             screenDrawingCanvas.eraseAllMarks()
         case .eraseMark(let markIdentifier):
@@ -283,6 +343,10 @@ final class ScreenDrawingConductor {
         default:
             guard var placedMark = await placeMark(for: command, screenNumberForThisMark: markOptions.screenNumber) else { return }
             guard !Task.isCancelled, let placedShape = placedMark.shape else { return }
+            placedMark.isOnPageTourScreen = ScreenshotCoordinateMapper.screenCapture(
+                forScreenNumber: markOptions.screenNumber ?? selectedScreenNumber,
+                among: screenCaptures
+            )?.pageTourScrollPosition != nil
             placedMark.inkColor = markOptions.inkColor ?? Self.defaultInkColor(for: placedShape)
             placedMark.markIdentifier = markOptions.markIdentifier
             markDescriptionsForModel.append(placedShape.descriptionForModel)
@@ -309,6 +373,11 @@ final class ScreenDrawingConductor {
             spokenLineBeat.marksWaitingForPlayback = marksBeforeFirstSpokenLine
             marksBeforeFirstSpokenLine.removeAll()
         }
+        if isNewPageSectionWaitingForSpokenLine {
+            spokenLineBeat.marksWaitingForPlayback += marksWaitingForNewPageSectionLine
+            marksWaitingForNewPageSectionLine.removeAll()
+            isNewPageSectionWaitingForSpokenLine = false
+        }
         spokenLineBeats.append(spokenLineBeat)
         spokenLines.append(spokenText)
 
@@ -319,6 +388,10 @@ final class ScreenDrawingConductor {
     }
 
     private func addPlacedMark(_ placedMark: PlacedMark) {
+        if isNewPageSectionWaitingForSpokenLine {
+            marksWaitingForNewPageSectionLine.append(placedMark)
+            return
+        }
         guard let currentSpokenLineBeat = spokenLineBeats.last else {
             marksBeforeFirstSpokenLine.append(placedMark)
             return
@@ -330,7 +403,7 @@ final class ScreenDrawingConductor {
         // Its line is already being spoken: draw it now, after the previous
         // mark of that line.
         let lateMarkStartDate = max(Date(), currentSpokenLineBeat.nextLateMarkStartDate)
-        currentSpokenLineBeat.nextLateMarkStartDate = lateMarkStartDate.addingTimeInterval(0.4)
+        currentSpokenLineBeat.nextLateMarkStartDate = lateMarkStartDate.addingTimeInterval(0.4 + placedMark.holdsFollowingMarksForSeconds)
         scheduleMarks([placedMark], startingAt: lateMarkStartDate, spacingInSeconds: 0)
     }
 
@@ -343,7 +416,8 @@ final class ScreenDrawingConductor {
         spokenLineBeat.marksWaitingForPlayback.removeAll()
         let markSpacingInSeconds = Self.markSpacing(forMarkCount: waitingMarks.count, spokenLineDurationInSeconds: playbackDurationInSeconds)
         scheduleMarks(waitingMarks, startingAt: playbackStartDate, spacingInSeconds: markSpacingInSeconds)
-        spokenLineBeat.nextLateMarkStartDate = playbackStartDate.addingTimeInterval(markSpacingInSeconds * Double(waitingMarks.count))
+        let totalHoldInSeconds = waitingMarks.reduce(0) { holdSoFar, waitingMark in holdSoFar + waitingMark.holdsFollowingMarksForSeconds }
+        spokenLineBeat.nextLateMarkStartDate = playbackStartDate.addingTimeInterval(markSpacingInSeconds * Double(waitingMarks.count) + totalHoldInSeconds)
     }
 
     /// Marks of one line are spread over most of it, but never so tight
@@ -355,16 +429,35 @@ final class ScreenDrawingConductor {
     }
 
     private func scheduleMarks(_ placedMarks: [PlacedMark], startingAt firstStartDate: Date, spacingInSeconds: TimeInterval) {
+        // Time added by scrolls earlier in this list (marks after a scroll
+        // wait for the page to arrive).
+        var heldTimeInSeconds: TimeInterval = 0
         for (markIndex, placedMark) in placedMarks.enumerated() {
-            let markStartDate = firstStartDate.addingTimeInterval(spacingInSeconds * Double(markIndex))
+            let markStartDate = firstStartDate.addingTimeInterval(spacingInSeconds * Double(markIndex) + heldTimeInSeconds)
+            heldTimeInSeconds += placedMark.holdsFollowingMarksForSeconds
 
-            // An erase or recolor of a mark already drawn.
+            // An erase or recolor of a mark already drawn, or a page scroll.
             guard let markShape = placedMark.shape else {
                 if let canvasActionAtStart = placedMark.canvasActionAtStart {
                     let screenDrawingCanvas = self.screenDrawingCanvas
                     runStep(at: markStartDate) {
                         canvasActionAtStart(screenDrawingCanvas)
                     }
+                }
+                if let pageScrollPositionAtStart = placedMark.pageScrollPositionAtStart,
+                   let scrollPageToPosition = self.scrollPageToPosition {
+                    runStep(at: markStartDate) {
+                        self.pageScrollTaskInFlight = Task { @MainActor in
+                            await scrollPageToPosition(pageScrollPositionAtStart)
+                        }
+                    }
+                }
+                continue
+            }
+
+            if placedMark.isOnPageTourScreen {
+                runAsyncStep(at: markStartDate) {
+                    await self.drawPageTourMark(placedMark, markShape: markShape)
                 }
                 continue
             }
@@ -407,6 +500,70 @@ final class ScreenDrawingConductor {
             step()
         }
         scheduledStepTasks.append(scheduledStepTask)
+    }
+
+    /// Like `runStep`, for a step that awaits (the page scroll, snapping).
+    private func runAsyncStep(at stepStartDate: Date, _ step: @escaping () async -> Void) {
+        let scheduledStepTask = Task { @MainActor in
+            let secondsUntilStart = stepStartDate.timeIntervalSinceNow
+            if secondsUntilStart > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(secondsUntilStart * 1_000_000_000))
+            }
+            guard !Task.isCancelled else { return }
+            await step()
+        }
+        scheduledStepTasks.append(scheduledStepTask)
+    }
+
+    /// Draws a mark from a page tour screenshot once its part of the page is
+    /// really on screen: waits for the scroll to settle, moves the mark by
+    /// however far the page landed from where the screenshot was taken, and
+    /// then snaps point/ring onto the real link or button like any other
+    /// drawing (not possible earlier, when that part wasn't on screen).
+    private func drawPageTourMark(_ placedMark: PlacedMark, markShape: ScreenDrawingMarkShape) async {
+        let pageLandedOffByInPoints = await pageScrollTaskInFlight?.value ?? 0
+        guard !Task.isCancelled else { return }
+
+        // The page sits further down than in its screenshot, so its content
+        // is higher on screen; AppKit's y grows upward.
+        var adjustedShape = markShape
+        var cursorTarget = placedMark.cursorTarget
+        if abs(pageLandedOffByInPoints) > 1 {
+            adjustedShape = markShape.offsetBy(dx: 0, dy: pageLandedOffByInPoints)
+            cursorTarget = cursorTarget.map { CGPoint(x: $0.x, y: $0.y + pageLandedOffByInPoints) }
+        }
+
+        switch adjustedShape {
+        case .pointRing(let center):
+            let snappedCenter = await snapPointToControl(center, placedMark.cursorLabel)
+            adjustedShape = .pointRing(center: snappedCenter)
+            cursorTarget = snappedCenter
+        case .ring(let rect, let label):
+            let snappedRect = await snapRectToControl(rect, label)
+            adjustedShape = .ring(rect: snappedRect, label: label)
+        default:
+            break
+        }
+        guard !Task.isCancelled else { return }
+
+        var penStartDate = Date()
+        if let cursorTarget {
+            pointCursor(cursorTarget, placedMark.displayFrame, placedMark.cursorLabel)
+            penStartDate = penStartDate.addingTimeInterval(0.6)
+        }
+        screenDrawingCanvas.addMark(
+            shape: adjustedShape,
+            drawStartDate: penStartDate,
+            revealDurationInSeconds: Self.revealDuration(for: adjustedShape),
+            inkColor: placedMark.inkColor,
+            markIdentifier: placedMark.markIdentifier
+        )
+        let shouldPlayPenSounds = self.shouldPlayPenSounds
+        runStep(at: penStartDate) {
+            if shouldPlayPenSounds() {
+                ScreenDrawingPenSound.play(for: adjustedShape)
+            }
+        }
     }
 
     /// How long the pen takes on each kind of mark.
@@ -466,13 +623,29 @@ final class ScreenDrawingConductor {
             ScreenshotCoordinateMapper.appKitGlobalRect(forScreenshotPixelRect: CGRect(x: x, y: y, width: width, height: height), in: screenCapture)
         }
 
+        // A page tour screenshot shows a part of the page that may not be on
+        // screen yet (it scrolls there later), so Accessibility can't be
+        // asked about it now: snapping waits for the scroll
+        // (`drawPageTourMark`).
+        let isPageTourScreen = screenCapture.pageTourScrollPosition != nil
+
         switch command {
         case .point(let x, let y, let label):
-            let snappedPoint = await snapPointToControl(mappedPoint(x, y), label)
+            let snappedPoint: CGPoint
+            if isPageTourScreen {
+                snappedPoint = mappedPoint(x, y)
+            } else {
+                snappedPoint = await snapPointToControl(mappedPoint(x, y), label)
+            }
             return PlacedMark(shape: .pointRing(center: snappedPoint), displayFrame: displayFrame, cursorTarget: snappedPoint, cursorLabel: label)
 
         case .ring(let x, let y, let width, let height, let label):
-            let snappedRect = await snapRectToControl(mappedRect(x, y, width, height), label)
+            let snappedRect: CGRect
+            if isPageTourScreen {
+                snappedRect = mappedRect(x, y, width, height)
+            } else {
+                snappedRect = await snapRectToControl(mappedRect(x, y, width, height), label)
+            }
             return PlacedMark(shape: .ring(rect: snappedRect, label: label), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
 
         case .highlight(let x, let y, let width, let height):
@@ -514,7 +687,7 @@ final class ScreenDrawingConductor {
         case .spotlight(let x, let y, let width, let height):
             return PlacedMark(shape: .spotlight(rect: mappedRect(x, y, width, height)), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
 
-        case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark:
+        case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen:
             return nil
         }
     }
