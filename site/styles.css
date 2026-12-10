@@ -1,168 +1,198 @@
-/* Hallmark · shape: annotated page · genre: modern-minimal · theme: custom · job: try · idea: "Clicky marks up its own download page the way it marks up your screen" · vibe: "light, calm, blue cursor, a little cheeky"
- * paper: oklch(98.6% 0.004 258) · accent: oklch(54% 0.2 259) · display: SF Pro Display (system) · body: SF Pro Text (system) · hero: head and download on the left, the demo clip on the right, the cursor circling the button · nav: wordmark, three links, a quiet download · footer: wordmark, credit line, three links · imagery: the product (demo clip slot) · signature: the blue cursor ringing the download button with a "start here" label, in the app's own ink
- * axes: light/grotesk-system/chromatic-blue · posture: Restrained · contrast: pass · fold: pass · v2.0.0 */
-/* Hallmark · pre-emit critique: P4 H4 E4 S4 R3 V4 · weakest: R, the feature list is the closest to a template, so each item carries one of the app's real marks instead of an icon */
-/* Hallmark · waive 39b · the keys button is two big keycaps you press and hold · a toy control/option keyboard, not a call to action */
-/* Hallmark · waive 79 · the dotted try band starts right under the hero and peeks above the fold · the gap is the band's own padding around the Clicky keycaps */
-/* Hallmark · waive 81 · the demo figure is a dotted slot until the clip exists · Vamsi recorded the Clicky demo clip and it drops into media/clicky-demo.mp4 */
+/* Hallmark · shape: field and bento · genre: playful · theme: custom · job: try · idea: "Clicky marks up its own download page the way it marks up your screen" · vibe: "blue cursor, sticky notes, cheeky, hands-on"
+ * paper: oklch(98.4% 0.006 258) · accent: oklch(54% 0.2 259) · display: SF Pro Rounded (system) · body: SF Pro Text (system) · outlier: Noteworthy (sticky notes, as in the app) · hero: blue dotted field, head and download left, the demo clip right with a sticky note, the cursor ringing the button · nav: wordmark and three links on the field · footer: blue field again, one last download, credit and links · imagery: the product (demo clip slot) and the app's own marks · signature: the blue cursor ringing the download button with a "start here" pill, then every trick tile marked up in the app's ink
+ * axes: light/rounded-heavy/chromatic-blue · posture: Committed (the cursor blue carries the hero and footer fields) · contrast: pass · fold: pass · v2.0.0 */
+/* Hallmark · pre-emit critique: P4 H4 E4 S4 R4 V4 · weakest: R, a bento grid is a common move, so every tile shows one of Clicky's real marks (ring, arrow, sticky, hidden box, scribble, check) instead of an icon */
 /* Hallmark · waive 28b · the video has no file yet, a dotted slot shows instead · the Clicky demo clip and its poster frame arrive together from Vamsi */
-
+/* Hallmark · waive 81 · the demo figure is a dotted slot until the clip exists · Vamsi recorded the Clicky demo clip and it drops into media/clicky-demo.mp4 */
+/* Hallmark · waive 59 · sections sit 100 to 140px apart on purpose · Vamsi asked for the Clicky page to lose its white space */
+/* Hallmark · waive 39b · the keys button is two big keycaps you press and hold · a toy control/option keyboard, not a call to action */
 @import url("./tokens.css");
 @import url("./base.css");
 
 /* ── Controls ─────────────────────────────────────────── */
-.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-xs); min-height: 48px; padding: 0 var(--space-lg); border: 1px solid var(--color-accent); border-radius: var(--radius-control); background: var(--color-accent); color: var(--color-accent-ink); font: 600 var(--text-md)/1 var(--font-body); white-space: nowrap; text-decoration: none; cursor: pointer; transition: background-color var(--dur-short) var(--ease-out), border-color var(--dur-short) var(--ease-out), transform var(--dur-micro) var(--ease-out); }
-.btn:hover { background: var(--color-accent-hover); border-color: var(--color-accent-hover); }
-.btn:active { transform: translateY(1px); }
-.btn:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 3px; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-xs); min-height: 52px; padding: 0 var(--space-lg); border: 2px solid var(--color-ink); border-radius: var(--radius-control); background: var(--color-accent); color: var(--color-accent-ink); font: 700 var(--text-md)/1 var(--font-display); white-space: nowrap; text-decoration: none; cursor: pointer; box-shadow: var(--shadow-offset-s); transition: transform var(--dur-micro) var(--ease-out), box-shadow var(--dur-micro) var(--ease-out), background-color var(--dur-short) var(--ease-out); }
+.btn:hover { transform: translate(-1px, -1px); box-shadow: var(--shadow-offset); }
+.btn:active { transform: translate(2px, 2px); box-shadow: none; }
+.btn:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 3px; }
 .btn[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; transform: none; }
 .btn[aria-busy="true"] { cursor: progress; }
-.btn--quiet { min-height: 44px; padding: 0 var(--space-md); background: var(--color-paper); color: var(--color-ink); border-color: var(--color-rule); font-weight: 400; }
-.btn--quiet:hover { background: var(--color-paper-2); border-color: var(--color-rule); }
+.btn--on-field { background: var(--color-white); color: var(--color-ink); font-size: var(--text-lg); min-height: 56px; padding: 0 var(--space-xl); }
+.btn--on-field:focus-visible { outline-color: var(--color-focus-on-field); }
 
-.link { color: var(--color-ink-2); font-weight: 400; text-decoration: underline; text-decoration-color: var(--color-rule); text-underline-offset: 0.22em; transition: color var(--dur-short) var(--ease-out), text-decoration-color var(--dur-short) var(--ease-out); }
-.link:hover { color: var(--color-accent); text-decoration-color: var(--color-accent); }
-.link:active { color: var(--color-accent-hover); }
-.link:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 3px; border-radius: 2px; }
+.link-on-field { color: var(--color-on-field); font-weight: 700; text-decoration: underline; text-decoration-thickness: 2px; text-decoration-color: var(--color-field-dot); text-underline-offset: 0.25em; transition: text-decoration-color var(--dur-short) var(--ease-out); }
+.link-on-field:hover { text-decoration-color: var(--color-on-field); }
+.link-on-field:active { color: var(--color-on-field-2); }
+.link-on-field:focus-visible { outline: 3px solid var(--color-focus-on-field); outline-offset: 3px; border-radius: 2px; }
 
 .skip { position: absolute; left: var(--space-md); top: calc(-1 * var(--space-3xl)); z-index: var(--z-toast); padding: var(--space-xs) var(--space-md); border-radius: var(--radius-control); background: var(--color-ink); color: var(--color-paper); }
 .skip:focus-visible { top: var(--space-md); }
 
-/* The app's blue cursor: an equilateral triangle tipped left, as in the menu bar panel. */
 .cursor-mark { width: 18px; height: 18px; flex-shrink: 0; fill: var(--color-cursor); transform: rotate(-35deg); }
 
-/* The app's label pill: solid cursor blue, white rounded semibold text. */
-.pill { display: inline-block; padding: var(--space-2xs) var(--space-sm); border: 1.5px solid var(--color-white); border-radius: var(--radius-pill); background: var(--color-accent); color: var(--color-white); font: 600 var(--text-sm)/1.2 var(--font-outlier); white-space: nowrap; box-shadow: var(--shadow-soft); }
+/* The app's label pill: solid blue, white rounded text, a thin white edge. */
+.pill { display: inline-block; padding: var(--space-2xs) var(--space-sm); border: 2px solid var(--color-white); border-radius: var(--radius-pill); background: var(--color-accent); color: var(--color-white); font: 700 var(--text-sm)/1.2 var(--font-display); white-space: nowrap; box-shadow: var(--shadow-soft); }
+.pill--white { border-color: var(--color-ink); background: var(--color-white); color: var(--color-accent); }
 
-kbd.key { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-3xs); border: 1px solid var(--color-rule); border-bottom-width: 3px; border-radius: var(--radius-key); background: var(--color-white); color: var(--color-ink); font-family: var(--font-body); }
-kbd.key--inline { min-width: 1.9em; padding: 0 var(--space-2xs); border-bottom-width: 2px; border-radius: 6px; font-size: 0.95em; line-height: 1.5; vertical-align: 0.05em; }
+/* The app's sticky note: Noteworthy on yellow. */
+.sticky { display: block; margin: 0; padding: var(--space-sm) var(--space-md); background: var(--color-sticky); color: var(--color-sticky-ink); font: 400 var(--text-lg)/1.25 var(--font-outlier); box-shadow: var(--shadow-offset-s); }
 
-/* ── Nav ──────────────────────────────────────────────── */
+kbd.key { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-3xs); border: 2px solid var(--color-ink); border-bottom-width: 5px; border-radius: var(--radius-key); background: var(--color-white); color: var(--color-ink); font-family: var(--font-body); }
+kbd.key--inline { min-width: 1.9em; padding: 0 var(--space-2xs); border-width: 1.5px; border-bottom-width: 3px; border-radius: 7px; font-size: 0.9em; line-height: 1.45; vertical-align: 0.05em; }
+
+/* ── The blue field (hero and footer) ─────────────────── */
+.field { background-color: var(--color-field); background-image: radial-gradient(var(--color-field-dot) 1px, transparent 1.2px); background-size: 16px 16px; color: var(--color-on-field); }
+.field .cursor-mark { fill: var(--color-white); }
+
 .nav { display: flex; align-items: center; gap: var(--space-xl); min-height: 72px; }
-.wordmark { display: inline-flex; align-items: center; gap: var(--space-xs); color: var(--color-ink); font: 600 var(--text-lg)/1 var(--font-display); letter-spacing: -0.02em; text-decoration: none; border-radius: 6px; }
-.wordmark:hover .cursor-mark { transform: rotate(-17deg); }
-.wordmark .cursor-mark { transition: transform var(--dur-short) var(--ease-out); }
+.wordmark { display: inline-flex; align-items: center; gap: var(--space-xs); color: inherit; font: 800 var(--text-xl)/1 var(--font-display); letter-spacing: -0.02em; text-decoration: none; border-radius: 6px; }
+.wordmark .cursor-mark { width: 20px; height: 20px; transition: transform var(--dur-short) var(--ease-out); }
+.wordmark:hover .cursor-mark { transform: rotate(-17deg) translateY(-2px); }
+.wordmark:focus-visible { outline-color: var(--color-focus-on-field); }
 .nav nav { margin-left: auto; }
-.nav__links { display: flex; gap: var(--space-lg); margin: 0; padding: 0; list-style: none; }
-.nav__links a { color: var(--color-ink-2); font-size: var(--text-sm); font-weight: 400; text-decoration: none; transition: color var(--dur-short) var(--ease-out); }
-.nav__links a:hover { color: var(--color-accent); }
-.nav__links a:active { color: var(--color-accent-hover); }
-.nav__links a:focus-visible { border-radius: 2px; }
+.nav__links { display: flex; gap: var(--space-xs); margin: 0; padding: 0; list-style: none; }
+.nav__links a { display: inline-flex; align-items: center; min-height: 40px; padding: 0 var(--space-md); border-radius: var(--radius-pill); color: var(--color-on-field); font-weight: 700; text-decoration: none; transition: background-color var(--dur-short) var(--ease-out); }
+.nav__links a:hover { background: var(--color-field-2); }
+.nav__links a:active { background: var(--color-ink); }
+.nav__links a:focus-visible { outline-color: var(--color-focus-on-field); }
 
-/* ── Hero ─────────────────────────────────────────────── */
-.hero { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 6fr); gap: var(--space-2xl); align-items: center; padding-top: var(--space-2xl); padding-bottom: var(--space-2xl); }
-.hero h1 { max-width: 14ch; font-size: var(--text-display); font-weight: 700; line-height: 1.02; letter-spacing: var(--tracking-display); color: var(--color-ink); }
-.hero__lead { max-width: 30ch; margin-top: var(--space-lg); font-size: var(--text-lead); line-height: 1.45; color: var(--color-ink-2); }
+.hero { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: var(--space-2xl); align-items: center; padding-block: var(--space-xl) var(--space-3xl); }
+.hero h1 { max-width: 11ch; font-size: clamp(3rem, 5.4vw + 0.5rem, 5.5rem); font-weight: 800; line-height: 0.98; letter-spacing: -0.035em; color: var(--color-on-field); }
+.hero__lead { max-width: 28ch; margin-top: var(--space-lg); font-size: var(--text-lead); line-height: 1.4; color: var(--color-on-field); }
 .hero__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xl); margin-top: var(--space-2xl); }
-.hero__meta { margin-top: var(--space-xl); font-size: var(--text-sm); color: var(--color-muted); }
 
-/* A mark drawn around or under the thing it marks. */
-.marked { position: relative; display: inline-block; }
-.mark { position: absolute; overflow: visible; pointer-events: none; fill: none; stroke: var(--color-cursor); stroke-width: 3.5; stroke-linecap: round; stroke-linejoin: round; }
-.mark path { vector-effect: non-scaling-stroke; stroke-dasharray: 1; stroke-dashoffset: 0; }
-.mark--ring { inset: -22px -30px -24px -26px; width: calc(100% + 56px); height: calc(100% + 46px); }
-.mark-cursor { position: absolute; right: -40px; top: -36px; width: 26px; height: 26px; fill: var(--color-cursor); transform: rotate(-35deg); }
-.mark-pill { position: absolute; left: calc(100% + 34px); top: -52px; }
-
-.demo { margin: 0; aspect-ratio: 16 / 10; border: 1px solid var(--color-rule); border-radius: var(--radius-card); background-color: var(--color-paper-2); background-image: radial-gradient(var(--color-dot) 0.8px, transparent 1px); background-size: 14px 14px; }
+.hero__visual { position: relative; }
+.demo { margin: 0; aspect-ratio: 16 / 10; border: 2px solid var(--color-ink); border-radius: var(--radius-card); background-color: var(--color-paper); background-image: radial-gradient(var(--color-dot) 1px, transparent 1.2px); background-size: 14px 14px; box-shadow: 8px 8px 0 var(--color-ink); transform: rotate(1.2deg); }
 .demo video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; background: var(--color-ink); }
 .demo.is-empty video { display: none; }
-.demo__empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: var(--space-xs); color: var(--color-muted); font-size: var(--text-sm); }
+.demo__empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: var(--space-xs); color: var(--color-muted); font-weight: 700; }
+.demo__empty .cursor-mark { fill: var(--color-cursor); }
+.hero-sticky { position: absolute; left: calc(-1 * var(--space-xl)); bottom: calc(-1 * var(--space-xl)); max-width: 17ch; font-size: var(--text-md); z-index: var(--z-raised); transform: rotate(-6deg); }
+
+/* A mark drawn around or under the thing it marks, in the app's pen. */
+.marked { position: relative; display: inline-block; }
+.mark { position: absolute; overflow: visible; pointer-events: none; fill: none; stroke: var(--color-cursor); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+.mark path { vector-effect: non-scaling-stroke; stroke-dasharray: 1; stroke-dashoffset: 0; }
+.mark--ring { inset: -22px -30px -24px -26px; width: calc(100% + 56px); height: calc(100% + 46px); stroke: var(--color-white); }
+.hero-cursor { position: absolute; right: -40px; top: -38px; width: 30px; height: 30px; fill: var(--color-white); transform: rotate(-35deg); }
+.hero-pill { position: absolute; left: calc(100% + 30px); top: -58px; transform: rotate(-3deg); }
 
 /* ── Try the keys ─────────────────────────────────────── */
-.try { background-color: var(--color-paper-2); background-image: radial-gradient(var(--color-dot) 0.8px, transparent 1px); background-size: 14px 14px; border-block: 1px solid var(--color-rule); }
-.try__inner { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "text keys" "text hint"; column-gap: var(--space-2xl); row-gap: var(--space-sm); align-items: center; padding-block: var(--section-gap-s); }
-.try__text { grid-area: text; }
-.try h2 { max-width: 16ch; font-size: var(--text-section); font-weight: 700; line-height: 1.05; letter-spacing: var(--tracking-display); }
-.try__status { max-width: 40ch; min-height: 3lh; margin-top: var(--space-lg); font-size: var(--text-lead); color: var(--color-ink-2); }
-.try__status b { color: var(--color-accent); font-weight: 600; }
-.keys { grid-area: keys; display: flex; gap: var(--space-md); padding: var(--space-xs); border: 0; border-radius: var(--radius-card); background: transparent; cursor: pointer; touch-action: none; -webkit-user-select: none; user-select: none; }
-.keys:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 4px; }
-.keys .key { width: 132px; height: 132px; border-bottom-width: 6px; border-radius: 22px; box-shadow: var(--shadow-soft); transition: transform var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), background-color var(--dur-micro) var(--ease-out); }
-.keys:hover .key { border-color: var(--color-key-hover-edge); }
+.try { border-bottom: 2px solid var(--color-ink); background: var(--color-sticky); color: var(--color-sticky-ink); }
+.try__inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-lg) var(--space-2xl); padding-block: var(--space-xl); }
+.try h2 { font-size: var(--text-2xl); font-weight: 800; line-height: 1.1; letter-spacing: -0.02em; color: var(--color-ink); }
+.try__status { max-width: 46ch; min-height: 2lh; margin-top: var(--space-xs); font-size: var(--text-md); color: var(--color-ink-2); }
+.try__status b { color: var(--color-accent); font-weight: 700; }
+.keys { display: flex; gap: var(--space-sm); padding: var(--space-xs); border: 0; border-radius: var(--radius-card); background: transparent; cursor: pointer; touch-action: none; -webkit-user-select: none; user-select: none; }
+.keys:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 3px; }
+.keys .key { width: 92px; height: 92px; border-radius: 18px; transition: transform var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), background-color var(--dur-micro) var(--ease-out); }
+.keys:hover .key { transform: translateY(-2px); }
 .keys:active .key { transform: translateY(3px); }
-.key__glyph { font-size: 2.75rem; line-height: 1; font-weight: 400; }
-.key__name { font-size: var(--text-sm); color: var(--color-muted); }
-.keys.is-held .key { transform: translateY(4px); border-color: var(--color-cursor); background: var(--color-key-held); }
-.try__hint { grid-area: hint; justify-self: center; font-size: var(--text-sm); color: var(--color-muted); }
+.key__glyph { font-size: 2.25rem; line-height: 1; font-weight: 400; }
+.key__name { font-size: var(--text-xs); color: var(--color-muted); }
+.keys.is-held .key { transform: translateY(4px); border-bottom-width: 2px; border-color: var(--color-accent); background: var(--color-key-held); }
 
-/* ── It draws ─────────────────────────────────────────── */
-.draws { padding-block: var(--section-gap-s) var(--section-gap-l); }
-.draws h2, .local h2, .install h2 { max-width: 20ch; font-size: var(--text-section); font-weight: 700; line-height: 1.05; letter-spacing: var(--tracking-display); }
-.draws__list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3xl) var(--space-2xl); margin: var(--space-3xl) 0 0; padding: 0; list-style: none; }
-.draw h3 { font-size: var(--text-xl); font-weight: 600; line-height: 1.2; letter-spacing: -0.015em; }
-.draw p { max-width: 42ch; margin-top: var(--space-md); color: var(--color-ink-2); font-size: var(--text-md); }
-.mark--ring-s { inset: -16px -22px -16px -18px; width: calc(100% + 40px); height: calc(100% + 32px); }
-.mark--under { left: -4px; right: -4px; bottom: -14px; width: calc(100% + 8px); height: 14px; }
-.mark--check { right: -50px; top: -6px; width: 38px; height: 30px; stroke: var(--color-success); }
-.pill--note { position: absolute; left: calc(100% + var(--space-sm)); top: -18px; transform: rotate(-4deg); }
+/* ── Tricks: one tile per trick, each with its real mark ─ */
+.tricks { padding-block: var(--space-2xl) var(--space-2xl); }
+.tricks h2, .install h2 { font-size: var(--text-section); font-weight: 800; line-height: 1.02; letter-spacing: -0.03em; }
+.bento { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-areas: "point point draw figure" "tour secret search search" "plan plan local local"; gap: var(--space-md); margin: var(--space-xl) 0 0; padding: 0; list-style: none; }
+.tile { position: relative; display: flex; flex-direction: column; justify-content: flex-end; min-width: 0; padding: var(--space-lg); border: 2px solid var(--color-ink); border-radius: var(--radius-card); background: var(--color-white); box-shadow: var(--shadow-offset); }
+.tile h3 { font-size: var(--text-xl); font-weight: 800; line-height: 1.12; letter-spacing: -0.02em; }
+.tile p { margin-top: var(--space-xs); color: var(--color-ink-2); }
+.tile__stage { display: flex; align-items: center; justify-content: center; flex: 1; min-height: 150px; margin-bottom: var(--space-lg); }
 
-/* ── Privacy ──────────────────────────────────────────── */
-.privacy { background: var(--color-paper-2); border-block: 1px solid var(--color-rule); }
-.privacy__inner { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--space-2xl); padding-block: var(--section-gap-s); }
-.privacy h2 { font-size: var(--text-section); font-weight: 700; line-height: 1.05; letter-spacing: var(--tracking-display); }
-.privacy__figure { display: grid; gap: var(--space-sm); max-width: 30ch; margin-top: var(--space-2xl); color: var(--color-ink-2); }
-.privacy__figure b { color: var(--color-accent); font: 700 clamp(4rem, 8vw, 6.5rem)/0.95 var(--font-display); letter-spacing: -0.04em; }
-.privacy__list { display: grid; align-content: center; margin: 0; padding: 0; list-style: none; }
-.privacy__list li { padding-block: var(--space-lg); border-top: 1px solid var(--color-rule); font-size: var(--text-xl); font-weight: 600; line-height: 1.3; letter-spacing: -0.015em; }
-.privacy__list li:last-child { border-bottom: 1px solid var(--color-rule); }
+.tile--point { grid-area: point; background-color: var(--color-paper-2); background-image: radial-gradient(var(--color-dot) 1px, transparent 1.2px); background-size: 14px 14px; }
+.fake-control { display: inline-flex; align-items: center; min-height: 40px; padding: 0 var(--space-lg); border: 1.5px solid var(--color-rule); border-radius: 9px; background: var(--color-white); color: var(--color-ink); font-weight: 700; box-shadow: var(--shadow-soft); }
+.mark--ring-tile { inset: -18px -24px -18px -22px; width: calc(100% + 46px); height: calc(100% + 36px); }
+.tile-cursor { position: absolute; right: -40px; bottom: -34px; width: 26px; height: 26px; fill: var(--color-cursor); transform: rotate(-35deg); }
+.tile-pill { position: absolute; left: calc(100% + 18px); bottom: -46px; }
 
-/* ── Local ────────────────────────────────────────────── */
-.local { padding-block: var(--section-gap-s) var(--space-3xl); }
-.local__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2xl); margin-top: var(--space-2xl); }
-.local__grid > div { padding-top: var(--space-lg); border-top: 2px solid var(--color-ink); }
-.local h3 { font-size: var(--text-xl); font-weight: 600; line-height: 1.2; letter-spacing: -0.015em; }
-.local p { margin-top: var(--space-sm); color: var(--color-ink-2); }
+.tile--draw { grid-area: draw; }
+.tile--draw .tile__stage { position: relative; justify-content: flex-start; align-items: flex-start; }
+.sticky--tile { max-width: 13ch; font-size: var(--text-md); transform: rotate(-4deg); }
+.mark--arrow { right: 0; bottom: 6px; width: 100px; height: 52px; }
 
-/* ── Install ──────────────────────────────────────────── */
-.install { padding-block: var(--space-3xl) var(--section-gap); }
-.steps { counter-reset: step; display: grid; gap: 0; max-width: 52rem; margin: var(--space-2xl) 0 0; padding: 0; list-style: none; }
-.steps li { counter-increment: step; display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; align-items: center; gap: var(--space-lg); padding-block: var(--space-lg); border-top: 1px solid var(--color-rule); font-size: var(--text-lg); line-height: 1.45; }
-.steps li::before { content: counter(step); display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: var(--radius-pill); background: var(--color-accent); color: var(--color-white); font: 600 var(--text-sm)/1 var(--font-outlier); }
-.steps li:last-child { border-bottom: 1px solid var(--color-rule); }
-.steps b { font-weight: 600; }
+.tile--figure { grid-area: figure; border-color: var(--color-ink); background: var(--color-field); color: var(--color-on-field); }
+.tile--figure .figure { margin-bottom: auto; font: 800 clamp(4rem, 7vw, 6rem)/0.9 var(--font-display); letter-spacing: -0.05em; }
+.tile--figure h3 { color: var(--color-on-field); }
 
-/* ── Footer ───────────────────────────────────────────── */
-.foot { border-top: 1px solid var(--color-rule); }
-.foot__inner { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-md) var(--space-xl); padding-block: var(--space-xl); }
-.foot__note { color: var(--color-ink-2); font-size: var(--text-sm); }
-.foot__note a { text-underline-offset: 0.2em; transition: color var(--dur-short) var(--ease-out); }
-.foot__note a:hover, .foot__links a:hover { color: var(--color-accent); }
+.tile--tour { grid-area: tour; }
+.tour-steps { display: grid; gap: var(--space-xs); margin: 0 0 auto; padding: 0 0 var(--space-lg); list-style: none; counter-reset: tour; }
+.tour-steps li { counter-increment: tour; display: flex; align-items: center; gap: var(--space-sm); font-weight: 700; color: var(--color-ink-2); }
+.tour-steps li::before { content: counter(tour); display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-pill); background: var(--color-accent); color: var(--color-white); font: 800 var(--text-sm)/1 var(--font-display); }
+
+.tile--secret { grid-area: secret; background: var(--color-paper-3); }
+.secret { flex-direction: column; align-items: stretch; gap: var(--space-sm); }
+.secret__row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); padding: var(--space-xs) var(--space-sm); border-radius: 9px; background: var(--color-white); color: var(--color-muted); font-size: var(--text-sm); }
+.secret__row b { color: var(--color-ink); font-family: ui-monospace, monospace; font-weight: 700; }
+.secret__box.secret__box { padding: var(--space-3xs) var(--space-sm); border: 2px solid var(--color-hidden-edge); border-radius: 6px; background: var(--color-hidden); color: var(--color-hidden-edge); font: 800 var(--text-xs)/1.3 var(--font-display); }
+
+.tile--search { grid-area: search; }
+.scribbled { font: 800 clamp(1.75rem, 3vw, 2.5rem)/1 var(--font-display); letter-spacing: -0.02em; color: var(--color-ink); }
+.mark--scribble { inset: -10px -12px; width: calc(100% + 24px); height: calc(100% + 20px); stroke-width: 10; stroke: var(--color-cursor); opacity: 0.45; }
+
+.tile--plan { grid-area: plan; background: var(--color-sticky); }
+.tile--plan p { color: var(--color-sticky-ink); }
+.tile--local { grid-area: local; }
+.mark--check { position: relative; display: inline-block; width: 34px; height: 26px; vertical-align: -0.1em; stroke: var(--color-check); }
+
+/* ── Install: four sticky notes ───────────────────────── */
+.install { padding-block: var(--space-xl) var(--space-3xl); }
+.notes { counter-reset: note; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-lg); margin: var(--space-xl) 0 0; padding: 0; list-style: none; }
+.note { counter-increment: note; position: relative; min-height: 180px; padding: var(--space-2xl) var(--space-lg) var(--space-lg); background: var(--color-sticky); color: var(--color-sticky-ink); font: 400 var(--text-lg)/1.35 var(--font-outlier); box-shadow: var(--shadow-offset); }
+.note:nth-child(odd) { transform: rotate(-1.5deg); }
+.note:nth-child(even) { transform: rotate(1.2deg); }
+.note::before { content: counter(note); position: absolute; left: var(--space-lg); top: var(--space-md); display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: var(--radius-pill); background: var(--color-accent); color: var(--color-white); font: 800 var(--text-sm)/1 var(--font-display); }
+.note b { font-weight: 700; color: var(--color-ink); }
+
+/* ── Footer on the blue field ─────────────────────────── */
+.foot { border-top: 2px solid var(--color-ink); }
+.foot__inner { display: grid; gap: var(--space-2xl); padding-block: var(--space-3xl) var(--space-xl); }
+.foot__cta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-lg); }
+.foot__title { font: 800 var(--text-section)/1.02 var(--font-display); letter-spacing: -0.03em; }
+.foot__base { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-md) var(--space-xl); padding-top: var(--space-lg); border-top: 1px solid var(--color-field-dot); }
+.foot__note { color: var(--color-on-field); font-size: var(--text-sm); }
+.foot a:not(.btn) { color: var(--color-on-field); }
+.foot__note a { text-decoration-color: var(--color-on-field-2); }
 .foot__links { display: flex; flex-wrap: wrap; gap: var(--space-lg); margin: 0 0 0 auto; padding: 0; list-style: none; }
-.foot__links a { color: var(--color-ink-2); font-size: var(--text-sm); text-decoration: none; transition: color var(--dur-short) var(--ease-out); }
+.foot__links a { font-size: var(--text-sm); font-weight: 700; text-decoration: none; }
+.foot__links a:hover, .foot__note a:hover { text-decoration: underline; }
+.foot__links a:active, .foot__note a:active { color: var(--color-on-field-2); }
+.foot a:focus-visible { outline-color: var(--color-focus-on-field); }
 
-/* ── Motion: the pen reveal, like the app's marks ─────── */
-.js .hero .mark path { stroke-dashoffset: 1; animation: draw-on 0.7s var(--ease-out) 0.35s forwards; }
-.js .hero .mark-cursor, .js .hero .mark-pill { opacity: 0; animation: fade-in var(--dur-long) var(--ease-out) 0.9s forwards; }
+/* ── Motion: the cursor flies in, the pen draws ───────── */
+.js .hero .mark path { stroke-dashoffset: 1; animation: draw-on 0.6s var(--ease-out) 0.75s forwards; }
+.js .hero-cursor { opacity: 0; animation: fly-in 0.7s var(--ease-out) 0.1s forwards; }
+.js .hero-pill { opacity: 0; animation: fade-in var(--dur-long) var(--ease-out) 1.2s forwards; }
 .js [data-reveal] .mark path { stroke-dashoffset: 1; }
-.js [data-reveal].is-in .mark path { animation: draw-on 0.6s var(--ease-out) calc(0.15s + var(--i, 0) * 60ms) forwards; }
-.js [data-reveal] .pill--note { opacity: 0; transition: opacity var(--dur-long) var(--ease-out) 0.3s; }
-.js [data-reveal].is-in .pill--note { opacity: 1; }
+.js [data-reveal].is-in .mark path { animation: draw-on 0.6s var(--ease-out) calc(0.2s + var(--i, 0) * 60ms) forwards; }
+.js [data-reveal] .tile-pill { opacity: 0; transition: opacity var(--dur-long) var(--ease-out) 0.6s; }
+.js [data-reveal].is-in .tile-pill { opacity: 1; }
 @keyframes draw-on { to { stroke-dashoffset: 0; } }
 @keyframes fade-in { to { opacity: 1; } }
+@keyframes fly-in { from { opacity: 0; transform: translate(220px, -120px) rotate(-35deg); } to { opacity: 1; transform: translate(0, 0) rotate(-35deg); } }
 @media (prefers-reduced-motion: reduce) {
   .js .hero .mark path, .js [data-reveal] .mark path { stroke-dashoffset: 0; animation: none; }
-  .js .hero .mark-cursor, .js .hero .mark-pill, .js [data-reveal] .pill--note { opacity: 1; animation: none; }
+  .js .hero-cursor, .js .hero-pill, .js [data-reveal] .tile-pill { opacity: 1; animation: none; transition: none; }
 }
 
 /* ── Smaller screens ──────────────────────────────────── */
+@media (max-width: 64rem) {
+  .bento { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-areas: "point point" "draw figure" "tour secret" "search search" "plan local"; }
+  .notes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 60rem) {
-  .nav__links { display: none; }
-  .nav nav { display: none; }
-  .nav__action { margin-left: auto; }
-  .hero, .privacy__inner { grid-template-columns: minmax(0, 1fr); }
-  .hero { padding-top: var(--space-xl); }
-  .try__inner { grid-template-columns: minmax(0, 1fr); grid-template-areas: "text" "keys" "hint"; }
-  .keys { justify-self: start; }
-  .try__hint { justify-self: start; }
-  .draws__list, .local__grid { grid-template-columns: minmax(0, 1fr); gap: var(--space-2xl); }
-  .steps li { grid-template-columns: 40px minmax(0, 1fr); }
-  .steps .btn { grid-column: 2; justify-self: start; }
+  .hero { grid-template-columns: minmax(0, 1fr); padding-bottom: var(--space-3xl); }
+  .hero__visual { margin-inline: var(--space-sm); }
 }
 @media (max-width: 40rem) {
-  .privacy__list { grid-template-columns: minmax(0, 1fr); }
-  .keys .key { width: 104px; height: 104px; }
-  .mark--check { position: relative; right: auto; top: var(--space-2xs); display: inline-block; margin-left: var(--space-xs); width: 28px; height: 22px; }
-  .pill--note { position: static; display: block; width: fit-content; margin-top: var(--space-sm); }
-  .foot__links { margin-left: 0; }
+  .nav__links a { padding: 0 var(--space-sm); }
+  .nav__links li:last-child { display: none; }
+  .bento { grid-template-columns: minmax(0, 1fr); grid-template-areas: "point" "draw" "figure" "tour" "secret" "search" "plan" "local"; }
+  .notes { grid-template-columns: minmax(0, 1fr); }
+  .note { min-height: 0; }
+  .tile__stage { min-height: 110px; }
+  .hero-pill { left: auto; right: -12px; top: -62px; }
+  .hero-sticky { left: calc(-1 * var(--space-xs)); }
+  .tile-pill { left: auto; right: -8px; bottom: -48px; }
+  .tile-cursor { right: 64px; }
 }

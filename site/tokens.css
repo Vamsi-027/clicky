@@ -6,13 +6,17 @@
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --ease-in: cubic-bezier(0.7, 0, 0.84, 0); --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   --dur-micro: 120ms; --dur-short: 220ms; --dur-long: 420ms;
   --color-error: oklch(52% 0.19 27); --color-success: oklch(50% 0.12 150);
-  --container: 1240px; --gutter: 64px; --gap-columns: 32px; --section-gap-s: 120px; --section-gap: 144px; --section-gap-l: 176px;
+  --container: 1200px; --gutter: 64px; --gap-columns: 32px; --section-gap-s: 120px; --section-gap: 144px; --section-gap-l: 176px;
   --z-base: 1; --z-raised: 10; --z-dropdown: 100; --z-sticky: 200; --z-sticky-nav: 300; --z-modal: 400; --z-toast: 500; --z-tooltip: 600;
-  --color-paper: oklch(98.6% 0.004 258); --color-paper-2: oklch(96.4% 0.009 258); --color-paper-3: oklch(93.6% 0.014 258);
-  --color-ink: oklch(21% 0.016 262); --color-ink-2: oklch(37% 0.016 262); --color-muted: oklch(50% 0.016 262);
-  --color-rule: oklch(89.5% 0.012 258); --color-dot: oklch(62% 0.2 258 / 0.16); --color-white: oklch(100% 0 0); --color-key-hover-edge: oklch(82% 0.04 258); --color-key-held: oklch(96% 0.025 258); --shadow-soft: 0 1px 2px oklch(20% 0.02 258 / 0.1);
-  --color-accent: oklch(54% 0.2 259); --color-accent-ink: oklch(100% 0 0); --color-accent-hover: oklch(48.5% 0.19 259); --color-cursor: oklch(63% 0.2 258); --color-focus: oklch(57% 0.21 259);
-  --font-display: "SF Pro Display", -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", sans-serif; --font-body: "SF Pro Text", -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", sans-serif; --font-outlier: ui-rounded, "SF Pro Rounded", -apple-system, system-ui, sans-serif;
-  --radius-card: 14px; --radius-control: 10px; --radius-key: 9px; --radius-pill: 999px; --rule-hair: 1px; --shadow-card: none;
+  --color-paper: oklch(98.4% 0.006 258); --color-paper-2: oklch(95.8% 0.014 258); --color-paper-3: oklch(92.5% 0.022 258);
+  --color-ink: oklch(22% 0.04 262); --color-ink-2: oklch(38% 0.035 262); --color-muted: oklch(50% 0.03 262);
+  --color-rule: oklch(88% 0.02 258); --color-dot: oklch(62% 0.2 258 / 0.18); --color-white: oklch(99.6% 0.004 258);
+  --color-field: oklch(51% 0.2 260); --color-field-2: oklch(45% 0.19 261); --color-field-dot: oklch(100% 0 0 / 0.16); --color-on-field: oklch(99.6% 0.004 258); --color-on-field-2: oklch(93% 0.04 258);
+  --color-accent: oklch(54% 0.2 259); --color-accent-ink: oklch(99.6% 0.004 258); --color-accent-hover: oklch(48.5% 0.19 259); --color-cursor: oklch(63% 0.2 258); --color-focus: oklch(57% 0.21 259); --color-focus-on-field: oklch(92% 0.13 98);
+  --color-sticky: oklch(92% 0.13 98); --color-sticky-ink: oklch(32% 0.06 80); --color-hidden: oklch(28% 0.03 262); --color-hidden-edge: oklch(76% 0.16 70); --color-check: oklch(58% 0.16 150);
+  --color-key-hover-edge: oklch(82% 0.04 258); --color-key-held: oklch(96% 0.025 258);
+  --shadow-soft: 0 1px 2px oklch(20% 0.02 258 / 0.1); --shadow-offset: 4px 4px 0 oklch(22% 0.04 262 / 0.9); --shadow-offset-s: 3px 3px 0 oklch(22% 0.04 262 / 0.9);
+  --font-display: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, system-ui, sans-serif; --font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", sans-serif; --font-outlier: "Noteworthy", "Marker Felt", "Bradley Hand", cursive;
+  --radius-card: 18px; --radius-control: 12px; --radius-key: 9px; --radius-pill: 999px; --rule-hair: 1px; --shadow-card: none;
   --tracking-display: -0.03em;
 }
