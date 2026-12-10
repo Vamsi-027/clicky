@@ -123,6 +123,8 @@ open leanring-buddy.xcodeproj
 
 Clicky ships as a DMG from the web, not the Mac App Store (the sandbox would block reading other apps through Accessibility). Bundle ID `com.vamsi027.companion`. Archive in Xcode, Distribute App > Direct Distribution (Developer ID + notarization), then `./scripts/release.sh path/to/Clicky.app [--publish] [--unsigned]` checks the signature, makes the DMG, signs, notarizes (`notarytool` Keychain profile `clicky-notary`) and staples it, and can publish a GitHub Release on `Vamsi-027/clicky`. The script never runs `xcodebuild`. Sparkle is linked but off, with no feed or key set; add your own `SUFeedURL` and `SUPublicEDKey` before turning it on. See `scripts/README.md`.
 
+**Download page**: `site/` is a static page (no build step) with the Download for Mac button, in the app's light blue-and-white look (built with the Hallmark design skill; every colour and font is a token in `site/tokens.css`). Its buttons find the newest release's `.dmg` through GitHub's API, so publishing a release needs no page edit. Demo clip slot: `site/media/clicky-demo.mp4`. `.github/workflows/pages.yml` deploys it to GitHub Pages on pushes to `main` that touch `site/`. See `site/README.md`.
+
 ## Cloudflare Worker
 
 ```bash

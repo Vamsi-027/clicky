@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clicky: hold two keys and ask about your screen</title>
+<meta name="description" content="Clicky is a free, open source Mac menu bar helper. Hold control and option, ask out loud, and a blue cursor talks, points and draws you to the answer.">
+<meta property="og:title" content="Clicky for Mac">
+<meta property="og:description" content="Hold control and option, ask out loud, and a blue cursor talks, points and draws you to the answer.">
+<meta name="theme-color" content="#FAFBFE">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+<script>document.documentElement.classList.add('js');</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav container">
+  <a class="wordmark" href="#top" aria-label="Clicky, back to the top">
+    <svg class="cursor-mark" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5 18 16.5H2Z"/></svg>
+    <span>Clicky</span>
+  </a>
+  <nav aria-label="Main">
+    <ul class="nav__links">
+      <li><a href="#how">How it works</a></li>
+      <li><a href="#privacy">Privacy</a></li>
+      <li><a href="https://github.com/Vamsi-027/clicky">GitHub</a></li>
+    </ul>
+  </nav>
+  <a class="btn btn--quiet nav__action" href="#install">Download</a>
+</header>
+
+<main id="main">
+
+  <section class="hero container" id="top">
+    <div class="hero__text">
+      <h1>Hold two keys and ask your screen</h1>
+      <p class="hero__lead">Clicky looks, then talks, points and draws you to the answer.</p>
+      <div class="hero__actions">
+        <span class="marked">
+          <a class="btn" data-download href="https://github.com/Vamsi-027/clicky/releases/latest">Download for Mac</a>
+          <svg class="mark mark--ring" viewBox="0 0 260 96" preserveAspectRatio="none" aria-hidden="true"><path pathLength="1" d="M58 14C112 2 214 4 244 30C266 52 232 86 140 89C58 92 10 76 12 50C14 30 44 16 104 10"/></svg>
+          <svg class="mark-cursor" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5 18 16.5H2Z"/></svg>
+          <span class="pill mark-pill" aria-hidden="true">start here</span>
+        </span>
+        <a class="link" href="https://github.com/Vamsi-027/clicky">Read the code</a>
+      </div>
+      <p class="hero__meta" data-release-meta>Free and open source, for macOS 14.2 or later.</p>
+    </div>
+    <figure class="demo" data-slot="demo" data-alt="Clicky answering a question out loud while it circles a button on screen">
+      <video data-demo-video controls muted playsinline preload="metadata" src="media/clicky-demo.mp4"></video>
+      <figcaption class="demo__empty" data-keep>
+        <svg class="cursor-mark" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5 18 16.5H2Z"/></svg>
+        <span>The demo clip goes here.</span>
+      </figcaption>
+    </figure>
+  </section>
+
+  <section class="try" id="how" aria-labelledby="try-title">
+    <div class="container try__inner">
+      <div class="try__text">
+        <h2 id="try-title">Go on, hold control and option</h2>
+        <p class="try__status" role="status" data-try-status>Right here, on this page. Your Mac’s keyboard will do.</p>
+      </div>
+      <button class="keys" type="button" data-try-keys aria-describedby="try-hint">
+        <kbd class="key"><span class="key__glyph">⌃</span><span class="key__name">control</span></kbd>
+        <kbd class="key"><span class="key__glyph">⌥</span><span class="key__name">option</span></kbd>
+        <span class="visually-hidden">Press and hold to try it</span>
+      </button>
+      <p class="try__hint" id="try-hint">No keyboard? Press and hold the keys.</p>
+    </div>
+  </section>
+
+  <section class="draws container" aria-labelledby="draws-title">
+    <h2 id="draws-title">It draws on your screen, like this</h2>
+    <ul class="draws__list">
+      <li class="draw" data-reveal style="--i:0">
+        <h3><span class="marked">Lands on the real button<svg class="mark mark--ring-s" viewBox="0 0 260 70" preserveAspectRatio="none" aria-hidden="true"><path pathLength="1" d="M40 10C110 0 230 2 250 26C266 50 220 66 130 66C50 66 6 56 8 36C10 20 40 10 96 7"/></svg></span></h3>
+        <p>On the button, not somewhere near it.</p>
+      </li>
+      <li class="draw" data-reveal style="--i:1">
+        <h3><span class="marked">Draws while it talks<svg class="mark mark--under" viewBox="0 0 260 20" preserveAspectRatio="none" aria-hidden="true"><path pathLength="1" d="M4 12C30 4 52 18 78 10S126 4 152 12S204 18 256 8"/></svg></span></h3>
+        <p>Rings, arrows and notes, in time with its voice.</p>
+      </li>
+      <li class="draw" data-reveal style="--i:2">
+        <h3><span class="marked">Tours a whole web page<span class="pill pill--note" aria-hidden="true">scrolls for you</span></span></h3>
+        <p>Say “walk me through this page.” It scrolls and explains.</p>
+      </li>
+      <li class="draw" data-reveal style="--i:3">
+        <h3><span class="marked">Searches what you scribble on<svg class="mark mark--check" viewBox="0 0 40 32" aria-hidden="true"><path pathLength="1" d="M5 17L15 26L35 5"/></svg></span></h3>
+        <p>Wave the mouse over anything. It looks it up.</p>
+      </li>
+    </ul>
+  </section>
+
+  <section class="privacy" id="privacy" aria-labelledby="privacy-title">
+    <div class="container privacy__inner">
+      <div class="privacy__head">
+        <h2 id="privacy-title">Nosy, but polite</h2>
+        <p class="privacy__figure"><b class="figure">0 KB</b><span>of screenshot sent for “Who is Virat Kohli?”</span></p>
+      </div>
+      <ul class="privacy__list">
+        <li>Only while you hold the keys</li>
+        <li>Only the screen the question needs</li>
+        <li>Passwords and codes covered on your Mac first</li>
+        <li>Password managers and banks never get sent</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="local container" aria-labelledby="local-title">
+    <h2 id="local-title">No Clicky account, no extra bill</h2>
+    <div class="local__grid">
+      <div>
+        <h3>Answers from the plan you already pay for</h3>
+        <p>Sign in with ChatGPT, or paste an OpenAI, Claude or Gemini key.</p>
+      </div>
+      <div>
+        <h3>Hears and speaks on your Mac</h3>
+        <p>Speech recognition and the voice both run locally.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="install container" id="install" aria-labelledby="install-title">
+    <h2 id="install-title">Install it in about a minute</h2>
+    <ol class="steps">
+      <li><span>Download the DMG and drag Clicky into Applications.</span>
+        <a class="btn btn--quiet" data-download href="https://github.com/Vamsi-027/clicky/releases/latest">Download Clicky</a></li>
+      <li><span>Open it. macOS blocks it once, since this free build isn’t signed by Apple yet.</span></li>
+      <li><span>In System Settings, Privacy &amp; Security, click <b>Open Anyway</b>.</span></li>
+      <li><span>Allow the mic, accessibility and screen recording. Then hold <kbd class="key key--inline">⌃</kbd> <kbd class="key key--inline">⌥</kbd> and ask.</span></li>
+    </ol>
+  </section>
+
+</main>
+
+<footer class="foot">
+  <div class="container foot__inner">
+    <a class="wordmark" href="#top" aria-label="Clicky, back to the top">
+      <svg class="cursor-mark" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5 18 16.5H2Z"/></svg>
+      <span>Clicky</span>
+    </a>
+    <p class="foot__note">Open source under the MIT license. It started as <a href="https://github.com/farzaa/clicky">Farza’s clicky</a>.</p>
+    <ul class="foot__links">
+      <li><a href="https://github.com/Vamsi-027/clicky">Source on GitHub</a></li>
+      <li><a href="https://github.com/Vamsi-027/clicky/issues">Report a problem</a></li>
+      <li><a href="https://github.com/Vamsi-027/clicky/releases">All releases</a></li>
+    </ul>
+  </div>
+</footer>
+
+<script src="site.js" defer></script>
+</body>
+</html>

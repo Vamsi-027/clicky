@@ -1,0 +1,168 @@
+/* Hallmark · shape: annotated page · genre: modern-minimal · theme: custom · job: try · idea: "Clicky marks up its own download page the way it marks up your screen" · vibe: "light, calm, blue cursor, a little cheeky"
+ * paper: oklch(98.6% 0.004 258) · accent: oklch(54% 0.2 259) · display: SF Pro Display (system) · body: SF Pro Text (system) · hero: head and download on the left, the demo clip on the right, the cursor circling the button · nav: wordmark, three links, a quiet download · footer: wordmark, credit line, three links · imagery: the product (demo clip slot) · signature: the blue cursor ringing the download button with a "start here" label, in the app's own ink
+ * axes: light/grotesk-system/chromatic-blue · posture: Restrained · contrast: pass · fold: pass · v2.0.0 */
+/* Hallmark · pre-emit critique: P4 H4 E4 S4 R3 V4 · weakest: R, the feature list is the closest to a template, so each item carries one of the app's real marks instead of an icon */
+/* Hallmark · waive 39b · the keys button is two big keycaps you press and hold · a toy control/option keyboard, not a call to action */
+/* Hallmark · waive 79 · the dotted try band starts right under the hero and peeks above the fold · the gap is the band's own padding around the Clicky keycaps */
+/* Hallmark · waive 81 · the demo figure is a dotted slot until the clip exists · Vamsi recorded the Clicky demo clip and it drops into media/clicky-demo.mp4 */
+/* Hallmark · waive 28b · the video has no file yet, a dotted slot shows instead · the Clicky demo clip and its poster frame arrive together from Vamsi */
+
+@import url("./tokens.css");
+@import url("./base.css");
+
+/* ── Controls ─────────────────────────────────────────── */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-xs); min-height: 48px; padding: 0 var(--space-lg); border: 1px solid var(--color-accent); border-radius: var(--radius-control); background: var(--color-accent); color: var(--color-accent-ink); font: 600 var(--text-md)/1 var(--font-body); white-space: nowrap; text-decoration: none; cursor: pointer; transition: background-color var(--dur-short) var(--ease-out), border-color var(--dur-short) var(--ease-out), transform var(--dur-micro) var(--ease-out); }
+.btn:hover { background: var(--color-accent-hover); border-color: var(--color-accent-hover); }
+.btn:active { transform: translateY(1px); }
+.btn:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 3px; }
+.btn[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; transform: none; }
+.btn[aria-busy="true"] { cursor: progress; }
+.btn--quiet { min-height: 44px; padding: 0 var(--space-md); background: var(--color-paper); color: var(--color-ink); border-color: var(--color-rule); font-weight: 400; }
+.btn--quiet:hover { background: var(--color-paper-2); border-color: var(--color-rule); }
+
+.link { color: var(--color-ink-2); font-weight: 400; text-decoration: underline; text-decoration-color: var(--color-rule); text-underline-offset: 0.22em; transition: color var(--dur-short) var(--ease-out), text-decoration-color var(--dur-short) var(--ease-out); }
+.link:hover { color: var(--color-accent); text-decoration-color: var(--color-accent); }
+.link:active { color: var(--color-accent-hover); }
+.link:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 3px; border-radius: 2px; }
+
+.skip { position: absolute; left: var(--space-md); top: calc(-1 * var(--space-3xl)); z-index: var(--z-toast); padding: var(--space-xs) var(--space-md); border-radius: var(--radius-control); background: var(--color-ink); color: var(--color-paper); }
+.skip:focus-visible { top: var(--space-md); }
+
+/* The app's blue cursor: an equilateral triangle tipped left, as in the menu bar panel. */
+.cursor-mark { width: 18px; height: 18px; flex-shrink: 0; fill: var(--color-cursor); transform: rotate(-35deg); }
+
+/* The app's label pill: solid cursor blue, white rounded semibold text. */
+.pill { display: inline-block; padding: var(--space-2xs) var(--space-sm); border: 1.5px solid var(--color-white); border-radius: var(--radius-pill); background: var(--color-accent); color: var(--color-white); font: 600 var(--text-sm)/1.2 var(--font-outlier); white-space: nowrap; box-shadow: var(--shadow-soft); }
+
+kbd.key { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-3xs); border: 1px solid var(--color-rule); border-bottom-width: 3px; border-radius: var(--radius-key); background: var(--color-white); color: var(--color-ink); font-family: var(--font-body); }
+kbd.key--inline { min-width: 1.9em; padding: 0 var(--space-2xs); border-bottom-width: 2px; border-radius: 6px; font-size: 0.95em; line-height: 1.5; vertical-align: 0.05em; }
+
+/* ── Nav ──────────────────────────────────────────────── */
+.nav { display: flex; align-items: center; gap: var(--space-xl); min-height: 72px; }
+.wordmark { display: inline-flex; align-items: center; gap: var(--space-xs); color: var(--color-ink); font: 600 var(--text-lg)/1 var(--font-display); letter-spacing: -0.02em; text-decoration: none; border-radius: 6px; }
+.wordmark:hover .cursor-mark { transform: rotate(-17deg); }
+.wordmark .cursor-mark { transition: transform var(--dur-short) var(--ease-out); }
+.nav nav { margin-left: auto; }
+.nav__links { display: flex; gap: var(--space-lg); margin: 0; padding: 0; list-style: none; }
+.nav__links a { color: var(--color-ink-2); font-size: var(--text-sm); font-weight: 400; text-decoration: none; transition: color var(--dur-short) var(--ease-out); }
+.nav__links a:hover { color: var(--color-accent); }
+.nav__links a:active { color: var(--color-accent-hover); }
+.nav__links a:focus-visible { border-radius: 2px; }
+
+/* ── Hero ─────────────────────────────────────────────── */
+.hero { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 6fr); gap: var(--space-2xl); align-items: center; padding-top: var(--space-2xl); padding-bottom: var(--space-2xl); }
+.hero h1 { max-width: 14ch; font-size: var(--text-display); font-weight: 700; line-height: 1.02; letter-spacing: var(--tracking-display); color: var(--color-ink); }
+.hero__lead { max-width: 30ch; margin-top: var(--space-lg); font-size: var(--text-lead); line-height: 1.45; color: var(--color-ink-2); }
+.hero__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xl); margin-top: var(--space-2xl); }
+.hero__meta { margin-top: var(--space-xl); font-size: var(--text-sm); color: var(--color-muted); }
+
+/* A mark drawn around or under the thing it marks. */
+.marked { position: relative; display: inline-block; }
+.mark { position: absolute; overflow: visible; pointer-events: none; fill: none; stroke: var(--color-cursor); stroke-width: 3.5; stroke-linecap: round; stroke-linejoin: round; }
+.mark path { vector-effect: non-scaling-stroke; stroke-dasharray: 1; stroke-dashoffset: 0; }
+.mark--ring { inset: -22px -30px -24px -26px; width: calc(100% + 56px); height: calc(100% + 46px); }
+.mark-cursor { position: absolute; right: -40px; top: -36px; width: 26px; height: 26px; fill: var(--color-cursor); transform: rotate(-35deg); }
+.mark-pill { position: absolute; left: calc(100% + 34px); top: -52px; }
+
+.demo { margin: 0; aspect-ratio: 16 / 10; border: 1px solid var(--color-rule); border-radius: var(--radius-card); background-color: var(--color-paper-2); background-image: radial-gradient(var(--color-dot) 0.8px, transparent 1px); background-size: 14px 14px; }
+.demo video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; background: var(--color-ink); }
+.demo.is-empty video { display: none; }
+.demo__empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: var(--space-xs); color: var(--color-muted); font-size: var(--text-sm); }
+
+/* ── Try the keys ─────────────────────────────────────── */
+.try { background-color: var(--color-paper-2); background-image: radial-gradient(var(--color-dot) 0.8px, transparent 1px); background-size: 14px 14px; border-block: 1px solid var(--color-rule); }
+.try__inner { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "text keys" "text hint"; column-gap: var(--space-2xl); row-gap: var(--space-sm); align-items: center; padding-block: var(--section-gap-s); }
+.try__text { grid-area: text; }
+.try h2 { max-width: 16ch; font-size: var(--text-section); font-weight: 700; line-height: 1.05; letter-spacing: var(--tracking-display); }
+.try__status { max-width: 40ch; min-height: 3lh; margin-top: var(--space-lg); font-size: var(--text-lead); color: var(--color-ink-2); }
+.try__status b { color: var(--color-accent); font-weight: 600; }
+.keys { grid-area: keys; display: flex; gap: var(--space-md); padding: var(--space-xs); border: 0; border-radius: var(--radius-card); background: transparent; cursor: pointer; touch-action: none; -webkit-user-select: none; user-select: none; }
+.keys:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 4px; }
+.keys .key { width: 132px; height: 132px; border-bottom-width: 6px; border-radius: 22px; box-shadow: var(--shadow-soft); transition: transform var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), background-color var(--dur-micro) var(--ease-out); }
+.keys:hover .key { border-color: var(--color-key-hover-edge); }
+.keys:active .key { transform: translateY(3px); }
+.key__glyph { font-size: 2.75rem; line-height: 1; font-weight: 400; }
+.key__name { font-size: var(--text-sm); color: var(--color-muted); }
+.keys.is-held .key { transform: translateY(4px); border-color: var(--color-cursor); background: var(--color-key-held); }
+.try__hint { grid-area: hint; justify-self: center; font-size: var(--text-sm); color: var(--color-muted); }
+
+/* ── It draws ─────────────────────────────────────────── */
+.draws { padding-block: var(--section-gap-s) var(--section-gap-l); }
+.draws h2, .local h2, .install h2 { max-width: 20ch; font-size: var(--text-section); font-weight: 700; line-height: 1.05; letter-spacing: var(--tracking-display); }
+.draws__list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3xl) var(--space-2xl); margin: var(--space-3xl) 0 0; padding: 0; list-style: none; }
+.draw h3 { font-size: var(--text-xl); font-weight: 600; line-height: 1.2; letter-spacing: -0.015em; }
+.draw p { max-width: 42ch; margin-top: var(--space-md); color: var(--color-ink-2); font-size: var(--text-md); }
+.mark--ring-s { inset: -16px -22px -16px -18px; width: calc(100% + 40px); height: calc(100% + 32px); }
+.mark--under { left: -4px; right: -4px; bottom: -14px; width: calc(100% + 8px); height: 14px; }
+.mark--check { right: -50px; top: -6px; width: 38px; height: 30px; stroke: var(--color-success); }
+.pill--note { position: absolute; left: calc(100% + var(--space-sm)); top: -18px; transform: rotate(-4deg); }
+
+/* ── Privacy ──────────────────────────────────────────── */
+.privacy { background: var(--color-paper-2); border-block: 1px solid var(--color-rule); }
+.privacy__inner { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--space-2xl); padding-block: var(--section-gap-s); }
+.privacy h2 { font-size: var(--text-section); font-weight: 700; line-height: 1.05; letter-spacing: var(--tracking-display); }
+.privacy__figure { display: grid; gap: var(--space-sm); max-width: 30ch; margin-top: var(--space-2xl); color: var(--color-ink-2); }
+.privacy__figure b { color: var(--color-accent); font: 700 clamp(4rem, 8vw, 6.5rem)/0.95 var(--font-display); letter-spacing: -0.04em; }
+.privacy__list { display: grid; align-content: center; margin: 0; padding: 0; list-style: none; }
+.privacy__list li { padding-block: var(--space-lg); border-top: 1px solid var(--color-rule); font-size: var(--text-xl); font-weight: 600; line-height: 1.3; letter-spacing: -0.015em; }
+.privacy__list li:last-child { border-bottom: 1px solid var(--color-rule); }
+
+/* ── Local ────────────────────────────────────────────── */
+.local { padding-block: var(--section-gap-s) var(--space-3xl); }
+.local__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2xl); margin-top: var(--space-2xl); }
+.local__grid > div { padding-top: var(--space-lg); border-top: 2px solid var(--color-ink); }
+.local h3 { font-size: var(--text-xl); font-weight: 600; line-height: 1.2; letter-spacing: -0.015em; }
+.local p { margin-top: var(--space-sm); color: var(--color-ink-2); }
+
+/* ── Install ──────────────────────────────────────────── */
+.install { padding-block: var(--space-3xl) var(--section-gap); }
+.steps { counter-reset: step; display: grid; gap: 0; max-width: 52rem; margin: var(--space-2xl) 0 0; padding: 0; list-style: none; }
+.steps li { counter-increment: step; display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; align-items: center; gap: var(--space-lg); padding-block: var(--space-lg); border-top: 1px solid var(--color-rule); font-size: var(--text-lg); line-height: 1.45; }
+.steps li::before { content: counter(step); display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: var(--radius-pill); background: var(--color-accent); color: var(--color-white); font: 600 var(--text-sm)/1 var(--font-outlier); }
+.steps li:last-child { border-bottom: 1px solid var(--color-rule); }
+.steps b { font-weight: 600; }
+
+/* ── Footer ───────────────────────────────────────────── */
+.foot { border-top: 1px solid var(--color-rule); }
+.foot__inner { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-md) var(--space-xl); padding-block: var(--space-xl); }
+.foot__note { color: var(--color-ink-2); font-size: var(--text-sm); }
+.foot__note a { text-underline-offset: 0.2em; transition: color var(--dur-short) var(--ease-out); }
+.foot__note a:hover, .foot__links a:hover { color: var(--color-accent); }
+.foot__links { display: flex; flex-wrap: wrap; gap: var(--space-lg); margin: 0 0 0 auto; padding: 0; list-style: none; }
+.foot__links a { color: var(--color-ink-2); font-size: var(--text-sm); text-decoration: none; transition: color var(--dur-short) var(--ease-out); }
+
+/* ── Motion: the pen reveal, like the app's marks ─────── */
+.js .hero .mark path { stroke-dashoffset: 1; animation: draw-on 0.7s var(--ease-out) 0.35s forwards; }
+.js .hero .mark-cursor, .js .hero .mark-pill { opacity: 0; animation: fade-in var(--dur-long) var(--ease-out) 0.9s forwards; }
+.js [data-reveal] .mark path { stroke-dashoffset: 1; }
+.js [data-reveal].is-in .mark path { animation: draw-on 0.6s var(--ease-out) calc(0.15s + var(--i, 0) * 60ms) forwards; }
+.js [data-reveal] .pill--note { opacity: 0; transition: opacity var(--dur-long) var(--ease-out) 0.3s; }
+.js [data-reveal].is-in .pill--note { opacity: 1; }
+@keyframes draw-on { to { stroke-dashoffset: 0; } }
+@keyframes fade-in { to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .js .hero .mark path, .js [data-reveal] .mark path { stroke-dashoffset: 0; animation: none; }
+  .js .hero .mark-cursor, .js .hero .mark-pill, .js [data-reveal] .pill--note { opacity: 1; animation: none; }
+}
+
+/* ── Smaller screens ──────────────────────────────────── */
+@media (max-width: 60rem) {
+  .nav__links { display: none; }
+  .nav nav { display: none; }
+  .nav__action { margin-left: auto; }
+  .hero, .privacy__inner { grid-template-columns: minmax(0, 1fr); }
+  .hero { padding-top: var(--space-xl); }
+  .try__inner { grid-template-columns: minmax(0, 1fr); grid-template-areas: "text" "keys" "hint"; }
+  .keys { justify-self: start; }
+  .try__hint { justify-self: start; }
+  .draws__list, .local__grid { grid-template-columns: minmax(0, 1fr); gap: var(--space-2xl); }
+  .steps li { grid-template-columns: 40px minmax(0, 1fr); }
+  .steps .btn { grid-column: 2; justify-self: start; }
+}
+@media (max-width: 40rem) {
+  .privacy__list { grid-template-columns: minmax(0, 1fr); }
+  .keys .key { width: 104px; height: 104px; }
+  .mark--check { position: relative; right: auto; top: var(--space-2xs); display: inline-block; margin-left: var(--space-xs); width: 28px; height: 22px; }
+  .pill--note { position: static; display: block; width: fit-content; margin-top: var(--space-sm); }
+  .foot__links { margin-left: 0; }
+}
