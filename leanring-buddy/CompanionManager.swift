@@ -2661,37 +2661,57 @@ final class CompanionManager: ObservableObject {
         showCursorOverlayForOnboarding()
         voiceState = .processing
 
-        // A line to fill the few seconds while the model looks.
-        let lookingNoticeSpeechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: { [weak self] in
-            guard let self, self.voiceState == .processing else { return }
-            self.voiceState = .responding
-        })
-        lookingNoticeSpeechStream.pushText("okay, let me take a look at your screen.")
-        lookingNoticeSpeechStream.finishInput()
+        // A line to fill the few seconds while the model looks (only with
+        // the voice ready: a silent notice would just be a pause).
+        var lookingNoticeSpeechStream: (any BuddySpeechStream)?
+        if speechSynthesisProvider.isReadyToSpeak {
+            let noticeSpeechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: { [weak self] in
+                guard let self, self.voiceState == .processing else { return }
+                self.voiceState = .responding
+            })
+            noticeSpeechStream.pushText("okay, let me take a look at your screen.")
+            noticeSpeechStream.finishInput()
+            lookingNoticeSpeechStream = noticeSpeechStream
+        }
 
         let showOffScreenCapture = await captureCursorScreenForOnboardingShowOff()
         let geometryScreenCapture = showOffScreenCapture ?? Self.makeGeometryOnlyScreenCapture(for: Self.screenUnderMouse())
+        // The other displays, by geometry only (never sent to the model):
+        // Clicky waves on each of them too. They are screens 2, 3, … of the
+        // drawing, so `screen: 2` lands on the first of them.
+        let otherDisplayScreenCaptures = Self.otherDisplaysGeometryOnlyScreenCaptures(excluding: geometryScreenCapture)
 
         var showOffDrawingScript: String?
         if let showOffScreenCapture, isSelectedChatProviderReady {
-            showOffDrawingScript = await askModelForOnboardingShowOffScript(screenCapture: showOffScreenCapture)
+            showOffDrawingScript = await askModelForOnboardingShowOffScript(
+                screenCapture: showOffScreenCapture,
+                otherDisplayScreenCaptures: otherDisplayScreenCaptures
+            )
         }
         if showOffDrawingScript == nil {
             print("🎓 Onboarding show-off: playing the built-in drawing")
-            showOffDrawingScript = Self.builtInOnboardingShowOffScript(for: geometryScreenCapture)
+            showOffDrawingScript = Self.builtInOnboardingShowOffScript(
+                for: geometryScreenCapture,
+                otherDisplayScreenCaptures: otherDisplayScreenCaptures
+            )
         }
 
         // Let the "let me take a look" line finish before the performance
         // (a new voice stream would cut it off).
-        try? await lookingNoticeSpeechStream.waitUntilFirstAudioStarts()
-        await waitUntilVoiceFinishesSpeaking()
+        if let lookingNoticeSpeechStream {
+            try? await lookingNoticeSpeechStream.waitUntilFirstAudioStarts()
+            await waitUntilVoiceFinishesSpeaking()
+        }
         guard !Task.isCancelled, let showOffDrawingScript else {
             voiceState = .idle
             return
         }
 
         voiceState = .processing
-        await playOnboardingDrawingScript(showOffDrawingScript, screenCaptures: [geometryScreenCapture])
+        await playOnboardingDrawingScript(
+            showOffDrawingScript,
+            screenCaptures: [geometryScreenCapture] + otherDisplayScreenCaptures
+        )
     }
 
     /// One screenshot of the display under the mouse, built like a normal
@@ -2725,11 +2745,17 @@ final class CompanionManager: ObservableObject {
 
     /// Asks the model for the show-off drawing. Returns nil when the
     /// request fails, takes too long, or the reply isn't a usable drawing.
-    private func askModelForOnboardingShowOffScript(screenCapture: CompanionScreenCapture) async -> String? {
+    private func askModelForOnboardingShowOffScript(
+        screenCapture: CompanionScreenCapture,
+        otherDisplayScreenCaptures: [CompanionScreenCapture]
+    ) async -> String? {
         guard let chatProvider = try? makeChatProviderForCurrentSelection() else { return nil }
 
         let imageLabel = screenCapture.label + " (image dimensions: \(screenCapture.screenshotWidthInPixels)x\(screenCapture.screenshotHeightInPixels) pixels)"
-        let systemPrompt = Self.onboardingShowOffSystemPrompt(for: screenCapture)
+        let systemPrompt = Self.onboardingShowOffSystemPrompt(
+            for: screenCapture,
+            otherDisplayScreenCaptures: otherDisplayScreenCaptures
+        )
         let requestStartDate = Date()
 
         let modelRequestTask = Task<String, Error> { @MainActor in
@@ -2768,7 +2794,7 @@ final class CompanionManager: ObservableObject {
     static func isUsableOnboardingShowOffScript(_ replyText: String) -> Bool {
         guard replyText.contains("```draw") else { return false }
         let spokenLineCount = replyText.components(separatedBy: "say(").count - 1
-        let markNames = ["ring(", "highlight(", "write(", "spotlight(", "point(", "sticky(", "underline(", "arrow("]
+        let markNames = ["ring(", "highlight(", "write(", "spotlight(", "point(", "sticky(", "underline(", "arrow(", "connect(", "trace(", "frame("]
         let markCount = markNames.reduce(0) { countSoFar, markName in
             countSoFar + replyText.components(separatedBy: markName).count - 1
         }
@@ -2826,67 +2852,254 @@ final class CompanionManager: ObservableObject {
         }.joined(separator: "\n")
     }
 
-    private static func onboardingShowOffSystemPrompt(for screenCapture: CompanionScreenCapture) -> String {
+    private static func onboardingShowOffSystemPrompt(
+        for screenCapture: CompanionScreenCapture,
+        otherDisplayScreenCaptures: [CompanionScreenCapture]
+    ) -> String {
         let screenshotWidth = screenCapture.screenshotWidthInPixels
         let screenshotHeight = screenCapture.screenshotHeightInPixels
+
+        // The other-displays beat is written by Clicky (the model never sees
+        // those displays), so the model copies it as is, or skips it when
+        // there is only one display.
+        let otherDisplaysBeat: String
+        let otherDisplaysDrawingLines = otherDisplaysWaveDrawingLines(for: otherDisplayScreenCaptures)
+        if otherDisplaysDrawingLines.isEmpty {
+            otherDisplaysBeat = "5. (skip this beat: there is only one display.)"
+        } else {
+            otherDisplaysBeat = """
+            5. copy exactly these lines, unchanged:
+            \(otherDisplaysDrawingLines)
+            """
+        }
+
         return """
-        you're clicky, a small blue cursor buddy that lives on the user's mac. they just finished setting you up and pressed "show me". this is your first impression: show off what you can do on their real screen. warm, curious and a little playful, never cringe. your reply is spoken aloud and drawn on their screen at the same time, like a teacher sketching on a whiteboard while talking.
+        you're clicky, a small blue cursor buddy that lives on the user's mac. they just finished setting you up and pressed "show me". this is your big first impression: show off everything you can do on their real screen, so they're amazed. warm, curious and a little playful, never cringe. your reply is spoken aloud and drawn on their screen at the same time, like a teacher sketching on a whiteboard while talking.
 
         reply with one drawing block and nothing else. it starts with ```draw on its own line and ends with ``` on its own line. each line inside is exactly one call. the marks after a say line are drawn while that line is spoken.
 
         follow these beats, in this order:
         1. say one line that names what they're looking at, specifically (the app and the page, document or project). then ring(x, y, width, height, "label") around the window title, tab or heading that shows it, with a one to three word label.
         2. say one line reacting to one specific piece of text you can read. then highlight(x, y, width, height) over that line, and write(x, y, "words") a short friendly note, eight words at most, in empty space right beside it.
-        3. say("and i can point at the exact button you need.") then spotlight(x, y, width, height) around one real clickable control (a button, tab, link or menu), and point(x, y, "label") at its center with a one to three word label.
-        4. clear()
-        5. say("here's what i can do for you.") then exactly these lines, unchanged:
+        3. say one line about how two things on the screen relate (for example a button and what it changes, or a heading and its section). then connect(x1, y1, x2, y2, "label", color: "orange") from the first to the second, with a one to three word label.
+        4. say("and i can point at the exact button you need.") then spotlight(x, y, width, height) around one real clickable control (a button, tab, link or menu), and point(x, y, "label") at its center with a one to three word label.
+        \(otherDisplaysBeat)
+        6. clear()
+        7. say("here's what i can do for you.") then exactly these lines, unchanged:
         \(stickyNoteDrawingLines(for: screenCapture))
-        6. say("your turn. hold control and option, and ask me anything.")
+        8. say("your turn. hold control and option, and ask me anything.")
 
         rules:
         - every say line is all lowercase speech, six to twelve words, no emojis, no markdown.
         - coordinates are integer pixels of the screenshot, which is \(screenshotWidth)x\(screenshotHeight), with (0, 0) at its top-left, x to the right and y down. aim carefully at real things in the image.
-        - ring and spotlight boxes start at their top-left corner. keep beats 1 to 3 on three different things.
+        - ring and spotlight boxes start at their top-left corner. keep beats 1 to 4 on four different things.
         - never read out private details: names or words in messages and emails, numbers, addresses, or anything under a dark box (those were hidden on purpose). if the screen is personal, talk about the app instead of its content.
         - if the screen is mostly empty (a bare desktop), ring something in the menu bar or the dock instead, and keep it short.
         """
     }
 
+    /// For each other display: Clicky flies the cursor over and writes a
+    /// note there, so the user sees it isn't stuck on one screen. Uses
+    /// `screen: N` (2 for the first other display), in that display's
+    /// points, since those captures carry no image.
+    private static func otherDisplaysWaveDrawingLines(for otherDisplayScreenCaptures: [CompanionScreenCapture]) -> String {
+        guard !otherDisplayScreenCaptures.isEmpty else { return "" }
+        var drawingLines = ["say(\"and i'm not stuck on this screen, i can see all of them.\")"]
+        for (otherDisplayIndex, otherDisplayScreenCapture) in otherDisplayScreenCaptures.enumerated() {
+            // Screen 1 is the display the user is on.
+            let screenNumber = otherDisplayIndex + 2
+            let displayWidth = CGFloat(otherDisplayScreenCapture.screenshotWidthInPixels)
+            let displayHeight = CGFloat(otherDisplayScreenCapture.screenshotHeightInPixels)
+            let pointX = Int(displayWidth * 0.5)
+            let pointY = Int(displayHeight * 0.42)
+            let noteLeft = Int(displayWidth * 0.5 - 110)
+            let noteTop = Int(displayHeight * 0.42 + 40)
+            drawingLines.append("point(\(pointX), \(pointY), \"over here too\", screen: \(screenNumber))")
+            drawingLines.append("write(\(noteLeft), \(noteTop), \"hello from screen \(screenNumber)!\", screen: \(screenNumber), color: \"purple\")")
+        }
+        return drawingLines.joined(separator: "\n")
+    }
+
     /// The show-off without a model: a curvy line, a note written letter by
-    /// letter, then the same three sticky notes. Placed in empty-ish parts
-    /// of the screen by proportion, since nothing on it was read.
-    static func builtInOnboardingShowOffScript(for screenCapture: CompanionScreenCapture) -> String {
+    /// letter, an arrow, a pointer, the other displays, then the same three
+    /// sticky notes. Placed in empty-ish parts of the screen by proportion,
+    /// since nothing on it was read.
+    static func builtInOnboardingShowOffScript(
+        for screenCapture: CompanionScreenCapture,
+        otherDisplayScreenCaptures: [CompanionScreenCapture] = []
+    ) -> String {
         let screenshotWidth = CGFloat(screenCapture.screenshotWidthInPixels)
         let screenshotHeight = CGFloat(screenCapture.screenshotHeightInPixels)
         func pixelX(_ fractionOfWidth: CGFloat) -> Int { Int((screenshotWidth * fractionOfWidth).rounded()) }
         func pixelY(_ fractionOfHeight: CGFloat) -> Int { Int((screenshotHeight * fractionOfHeight).rounded()) }
 
+        var drawingLines = [
+            "```draw",
+            "say(\"i can draw right on your screen while we talk.\")",
+            "trace(\(pixelX(0.22)), \(pixelY(0.42)), \(pixelX(0.36)), \(pixelY(0.33)), \(pixelX(0.5)), \(pixelY(0.43)), \(pixelX(0.64)), \(pixelY(0.33)), \(pixelX(0.78)), \(pixelY(0.42)), \"like this\")",
+            "say(\"i can write you little notes, letter by letter.\")",
+            "write(\(pixelX(0.32)), \(pixelY(0.52)), \"nice to meet you!\", id: \"note\")",
+            "say(\"connect the dots between things,\")",
+            "connect(\(pixelX(0.3)), \(pixelY(0.7)), \(pixelX(0.31)), \(pixelY(0.58)), \"from here\", color: \"orange\")",
+            "color(\"note\", \"green\")",
+            "say(\"and point at the exact button you need.\")",
+            "point(\(pixelX(0.66)), \(pixelY(0.62)), \"right here\")"
+        ]
+        let otherDisplaysDrawingLines = otherDisplaysWaveDrawingLines(for: otherDisplayScreenCaptures)
+        if !otherDisplaysDrawingLines.isEmpty {
+            drawingLines.append(otherDisplaysDrawingLines)
+        }
+        drawingLines.append(contentsOf: [
+            "clear()",
+            "say(\"here's what i can do for you.\")",
+            stickyNoteDrawingLines(for: screenCapture),
+            "say(\"your turn. hold control and option, and ask me anything.\")",
+            "```"
+        ])
+        return drawingLines.joined(separator: "\n")
+    }
+
+    // MARK: - Onboarding Tour: Opening
+
+    /// The very first moment of the tour, before any card: the blue cursor
+    /// appears and Clicky waves by handwriting a big "hi" across the screen,
+    /// writes who it is, points, circles its own "hi" and leaves a sticky
+    /// note, then the welcome card appears. Nothing is captured or sent.
+    /// On first launch the voice is usually still downloading, so this
+    /// plays silently on the same timing (the notes carry the words).
+    func performOnboardingOpening() async {
+        prepareForOnboardingPerformance()
+        let openingScreen = Self.screenUnderMouse()
+        let geometryScreenCapture = Self.makeGeometryOnlyScreenCapture(for: openingScreen)
+        voiceState = .processing
+        await playOnboardingDrawingScript(
+            Self.onboardingOpeningScript(for: geometryScreenCapture),
+            screenCaptures: [geometryScreenCapture]
+        )
+    }
+
+    /// The opening drawing, in the display's points (a geometry-only
+    /// capture). The "hi" is three pen strokes (h, the i's stem and its
+    /// dot), scaled to the display's height.
+    static func onboardingOpeningScript(for screenCapture: CompanionScreenCapture) -> String {
+        let displayWidth = CGFloat(screenCapture.screenshotWidthInPixels)
+        let displayHeight = CGFloat(screenCapture.screenshotHeightInPixels)
+        let letterScale = min(1.4, max(0.8, displayHeight / 900))
+
+        // Top-left of the handwritten "hi": a bit left of center, so the
+        // written note fits to its right.
+        let handwritingLeft = displayWidth * 0.5 - 250 * letterScale
+        let handwritingTop = displayHeight * 0.3
+
+        /// One handwriting point, given in the letters' own 0-150 box.
+        func handwritingPoint(_ letterX: CGFloat, _ letterY: CGFloat) -> String {
+            "\(Int(handwritingLeft + letterX * letterScale)), \(Int(handwritingTop + letterY * letterScale))"
+        }
+
+        let letterHStroke = [
+            handwritingPoint(0, 0), handwritingPoint(0, 150), handwritingPoint(0, 96),
+            handwritingPoint(22, 70), handwritingPoint(52, 66), handwritingPoint(74, 90), handwritingPoint(74, 150)
+        ].joined(separator: ", ")
+        let letterIStemStroke = [handwritingPoint(116, 78), handwritingPoint(116, 150)].joined(separator: ", ")
+        let letterIDotStroke = [handwritingPoint(114, 40), handwritingPoint(118, 46)].joined(separator: ", ")
+
+        let noteLeft = Int(handwritingLeft + 170 * letterScale)
+        let noteTop = Int(handwritingTop + 60 * letterScale)
+        let ringLeft = Int(handwritingLeft - 26 * letterScale)
+        let ringTop = Int(handwritingTop - 26 * letterScale)
+        let ringSize = Int(200 * letterScale)
+        let stickyLeft = Int(displayWidth * 0.5 + 40)
+        let stickyTop = Int(handwritingTop + 210 * letterScale)
+        let stickyCheckX = stickyLeft + Int(ScreenDrawingMarkPathBuilder.stickyNoteWidthInPoints) - 22
+        let stickyCheckY = stickyTop + 18
+
         return """
         ```draw
-        say("hi, i'm clicky. i can draw right on your screen while we talk.")
-        trace(\(pixelX(0.22)), \(pixelY(0.42)), \(pixelX(0.36)), \(pixelY(0.33)), \(pixelX(0.5)), \(pixelY(0.43)), \(pixelX(0.64)), \(pixelY(0.33)), \(pixelX(0.78)), \(pixelY(0.42)), "like this")
-        say("i can write you little notes, letter by letter.")
-        write(\(pixelX(0.32)), \(pixelY(0.52)), "nice to meet you!")
-        say("and i can point at the exact button you need.")
-        point(\(pixelX(0.5)), \(pixelY(0.62)), "right here")
-        clear()
-        say("here's what i can do for you.")
-        \(stickyNoteDrawingLines(for: screenCapture))
-        say("your turn. hold control and option, and ask me anything.")
+        say("hi there! it's so nice to meet you.")
+        trace(\(letterHStroke))
+        trace(\(letterIStemStroke))
+        trace(\(letterIDotStroke))
+        say("i'm clicky, and i live right here on your screen.")
+        write(\(noteLeft), \(noteTop), "i'm clicky, your new screen buddy")
+        say("i can point at anything,")
+        point(\(Int(displayWidth * 0.78)), \(Int(displayHeight * 0.24)), "like this")
+        say("circle what matters,")
+        ring(\(ringLeft), \(ringTop), \(ringSize), \(ringSize), "that's me", color: "orange")
+        say("and leave you little notes.")
+        sticky(\(stickyLeft), \(stickyTop), "let's get you set up")
+        check(\(stickyCheckX), \(stickyCheckY))
+        say("let's get you set up. it only takes a minute.")
         ```
         """
     }
 
+    // MARK: - Onboarding Tour: Pointing in System Settings
+
+    /// During the permissions step, once Clicky can read other apps
+    /// (Accessibility is granted): waits for System Settings to show
+    /// Clicky's row, then circles its switch and flies the cursor onto it,
+    /// so the user sees exactly what to flip. Gives up quietly after about
+    /// 20 seconds (for example while macOS's own prompt is still up).
+    func pointAtClickySwitchInSystemSettings(spokenLine: String) async {
+        guard AXIsProcessTrusted() else { return }
+        let clickyAppName = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? "Clicky"
+
+        var switchFrameInCoreGraphicsCoordinates: CGRect?
+        for _ in 0..<40 {
+            // System Settings takes a moment to open and lay out its list.
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if Task.isCancelled { return }
+            switchFrameInCoreGraphicsCoordinates = await Task.detached(priority: .userInitiated) {
+                SystemSettingsAppSwitchFinder.findSwitchFrame(forAppNamed: clickyAppName, timeBudgetInSeconds: 0.6)
+            }.value
+            if switchFrameInCoreGraphicsCoordinates != nil { break }
+        }
+        guard let switchFrameInCoreGraphicsCoordinates, !Task.isCancelled else {
+            print("🎓 Onboarding tour: didn't find Clicky's switch in System Settings")
+            return
+        }
+
+        // Accessibility frames are top-left-origin global points measured
+        // from the primary display; AppKit's grow upward from its bottom.
+        let primaryDisplayHeight = NSScreen.screens.first?.frame.height ?? 0
+        let switchFrameInAppKitCoordinates = CGRect(
+            x: switchFrameInCoreGraphicsCoordinates.minX,
+            y: primaryDisplayHeight - switchFrameInCoreGraphicsCoordinates.maxY,
+            width: switchFrameInCoreGraphicsCoordinates.width,
+            height: switchFrameInCoreGraphicsCoordinates.height
+        )
+        let switchScreen = NSScreen.screens.first(where: { $0.frame.intersects(switchFrameInAppKitCoordinates) }) ?? Self.screenUnderMouse()
+        let geometryScreenCapture = Self.makeGeometryOnlyScreenCapture(for: switchScreen)
+
+        // In that display's points, top-left origin.
+        let switchLeft = switchFrameInAppKitCoordinates.minX - switchScreen.frame.minX
+        let switchTop = switchScreen.frame.maxY - switchFrameInAppKitCoordinates.maxY
+        let switchWidth = switchFrameInAppKitCoordinates.width
+        let switchHeight = switchFrameInAppKitCoordinates.height
+        let ringPadding: CGFloat = 8
+        print("🎓 Onboarding tour: pointing at Clicky's switch in System Settings")
+
+        let pointingDrawingScript = """
+        ```draw
+        say("\(spokenLine)")
+        ring(\(Int(switchLeft - ringPadding)), \(Int(switchTop - ringPadding)), \(Int(switchWidth + ringPadding * 2)), \(Int(switchHeight + ringPadding * 2)), "turn this on", color: "green")
+        point(\(Int(switchLeft + switchWidth / 2)), \(Int(switchTop + switchHeight / 2)), "flip me")
+        ```
+        """
+        prepareForOnboardingPerformance()
+        voiceState = .processing
+        await playOnboardingDrawingScript(pointingDrawingScript, screenCaptures: [geometryScreenCapture])
+    }
+
     // MARK: - Onboarding Tour: Finale
 
-    /// The tour's last beat: Clicky circles its own menu bar icon, flies
-    /// the cursor up to it and says where it lives and how to call it.
+    /// The tour's last beat: Clicky writes "you're all set" with a big
+    /// green check, sweeps a line up to its own menu bar icon, circles it,
+    /// flies the cursor there and says how to call it.
     func performOnboardingFinale() async {
-        currentResponseTask?.cancel()
-        speechSynthesisProvider.stopPlayback()
-        stopScreenDrawingAndEraseMarks()
-        clearDetectedElementLocation()
-        showCursorOverlayForOnboarding()
+        prepareForOnboardingPerformance()
 
         let finaleScreen: NSScreen
         let menuBarIconFrame = menuBarIconFrameProvider?()
@@ -2898,14 +3111,43 @@ final class CompanionManager: ObservableObject {
         }
         // Screenshot pixels are screen points here, since no image is sent.
         let geometryScreenCapture = Self.makeGeometryOnlyScreenCapture(for: finaleScreen)
+        let displayWidth = finaleScreen.frame.width
+        let displayHeight = finaleScreen.frame.height
 
-        var finaleDrawingLines: [String] = ["```draw", "say(\"that's it, you're all set. i live up here in your menu bar.\")"]
+        let noteLeft = displayWidth * 0.5 - 90
+        let noteTop = displayHeight * 0.42
+        // A big hand-drawn check beside the note.
+        let checkLeft = noteLeft + 210
+        let checkTop = noteTop - 30
+        let bigCheckStroke = [
+            "\(Int(checkLeft)), \(Int(checkTop + 40))",
+            "\(Int(checkLeft + 26)), \(Int(checkTop + 68))",
+            "\(Int(checkLeft + 84)), \(Int(checkTop))"
+        ].joined(separator: ", ")
+
+        var finaleDrawingLines: [String] = [
+            "```draw",
+            "say(\"that's it. you're all set!\")",
+            "write(\(Int(noteLeft)), \(Int(noteTop)), \"you're all set!\", color: \"green\")",
+            "trace(\(bigCheckStroke), color: \"green\")",
+            "say(\"you'll find me up here in your menu bar.\")"
+        ]
         if let menuBarIconFrame {
             let iconCenterX = menuBarIconFrame.midX - finaleScreen.frame.minX
             let iconCenterYFromTop = finaleScreen.frame.maxY - menuBarIconFrame.midY
             // A loop a bit bigger than the small icon reads better.
             let ringWidth: CGFloat = 44
             let ringHeight: CGFloat = 30
+            // A sweeping line from the note up to just under the icon.
+            let sweepStartX = noteLeft + 80
+            let sweepStartY = noteTop - 12
+            let sweepEndY = iconCenterYFromTop + ringHeight / 2 + 14
+            let sweepStroke = [
+                "\(Int(sweepStartX)), \(Int(sweepStartY))",
+                "\(Int((sweepStartX + iconCenterX) / 2 - 60)), \(Int((sweepStartY + sweepEndY) / 2))",
+                "\(Int(iconCenterX)), \(Int(sweepEndY))"
+            ].joined(separator: ", ")
+            finaleDrawingLines.append("trace(\(sweepStroke), color: \"purple\")")
             finaleDrawingLines.append("ring(\(Int(iconCenterX - ringWidth / 2)), \(Int(max(1, iconCenterYFromTop - ringHeight / 2))), \(Int(ringWidth)), \(Int(ringHeight)))")
             finaleDrawingLines.append("point(\(Int(iconCenterX)), \(Int(iconCenterYFromTop + ringHeight / 2 + 6)), \"i live up here\")")
         }
@@ -2918,23 +3160,53 @@ final class CompanionManager: ObservableObject {
 
     // MARK: - Onboarding Tour: Helpers
 
+    /// Stops whatever Clicky was saying or drawing and shows the cursor,
+    /// before one of the tour's own performances.
+    private func prepareForOnboardingPerformance() {
+        currentResponseTask?.cancel()
+        speechSynthesisProvider.stopPlayback()
+        stopScreenDrawingAndEraseMarks()
+        clearDetectedElementLocation()
+        showCursorOverlayForOnboarding()
+    }
+
     /// Speaks and draws a complete drawing script, then waits until the
-    /// voice is done and the last marks had a moment on screen.
+    /// voice is done and the last marks had a moment on screen. While the
+    /// voice is still downloading (first launch), it draws on the same
+    /// timing without sound instead of waiting for the download.
     private func playOnboardingDrawingScript(_ drawingScriptText: String, screenCaptures: [CompanionScreenCapture]) async {
-        let speechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: { [weak self] in
-            guard let self, self.voiceState == .processing else { return }
-            self.voiceState = .responding
-        })
+        let speechStream: any BuddySpeechStream
+        var silentTimedSpeechStream: SilentTimedSpeechStream?
+        if speechSynthesisProvider.isReadyToSpeak {
+            speechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: { [weak self] in
+                guard let self, self.voiceState == .processing else { return }
+                self.voiceState = .responding
+            })
+        } else {
+            print("🎓 Onboarding drawing: the voice isn't ready yet, drawing without sound")
+            let silentStream = SilentTimedSpeechStream()
+            silentTimedSpeechStream = silentStream
+            speechStream = silentStream
+            voiceState = .responding
+        }
+
         let screenDrawingConductor = makeScreenDrawingConductor(speechStream: speechStream, screenCaptures: screenCaptures)
         screenDrawingConductor.handleAccumulatedReplyText(drawingScriptText)
         _ = await screenDrawingConductor.finishDrawingReply(fullResponseText: drawingScriptText)
 
-        do {
-            try await speechStream.waitUntilFirstAudioStarts()
-        } catch {
-            print("⚠️ Onboarding drawing: the voice didn't start: \(error)")
+        if let silentTimedSpeechStream {
+            let secondsUntilSilentTimelineEnds = silentTimedSpeechStream.silentTimelineEndDate.timeIntervalSinceNow
+            if secondsUntilSilentTimelineEnds > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(secondsUntilSilentTimelineEnds * 1_000_000_000))
+            }
+        } else {
+            do {
+                try await speechStream.waitUntilFirstAudioStarts()
+            } catch {
+                print("⚠️ Onboarding drawing: the voice didn't start: \(error)")
+            }
+            await waitUntilVoiceFinishesSpeaking()
         }
-        await waitUntilVoiceFinishesSpeaking()
         try? await Task.sleep(nanoseconds: 1_500_000_000)
         if voiceState == .responding || voiceState == .processing {
             voiceState = .idle
@@ -2954,12 +3226,12 @@ final class CompanionManager: ObservableObject {
     /// A screen "capture" with no image, only the display's geometry, for
     /// drawings placed by Clicky itself rather than by the model. Its pixels
     /// are the display's points.
-    private static func makeGeometryOnlyScreenCapture(for screen: NSScreen) -> CompanionScreenCapture {
+    static func makeGeometryOnlyScreenCapture(for screen: NSScreen, isCursorScreen: Bool = true) -> CompanionScreenCapture {
         let displayFrame = screen.frame
         return CompanionScreenCapture(
             imageData: Data(),
             label: "",
-            isCursorScreen: true,
+            isCursorScreen: isCursorScreen,
             displayWidthInPoints: Int(displayFrame.width),
             displayHeightInPoints: Int(displayFrame.height),
             displayFrame: displayFrame,
@@ -2968,10 +3240,100 @@ final class CompanionManager: ObservableObject {
         )
     }
 
+    /// Geometry-only captures of every display except the one in
+    /// `screenCapture` (matched by frame).
+    private static func otherDisplaysGeometryOnlyScreenCaptures(excluding screenCapture: CompanionScreenCapture) -> [CompanionScreenCapture] {
+        NSScreen.screens
+            .filter { $0.frame != screenCapture.displayFrame }
+            .map { otherScreen in makeGeometryOnlyScreenCapture(for: otherScreen, isCursorScreen: false) }
+    }
+
     private static func screenUnderMouse() -> NSScreen {
         let mouseLocation = NSEvent.mouseLocation
         return NSScreen.screens.first(where: { $0.frame.contains(mouseLocation) })
             ?? NSScreen.main
             ?? NSScreen.screens[0]
+    }
+}
+
+// MARK: - System Settings Switch Finder
+
+/// Finds the on/off switch next to an app's name in System Settings
+/// (Privacy & Security lists such as Screen & System Audio Recording)
+/// through Accessibility. Works off the main thread, with a time budget.
+nonisolated enum SystemSettingsAppSwitchFinder {
+    static let systemSettingsBundleIdentifier = "com.apple.systempreferences"
+    private static let maximumElementsToVisit = 4000
+
+    /// The switch's frame in global top-left-origin points, or nil when
+    /// System Settings isn't open or doesn't show the app's row yet.
+    static func findSwitchFrame(forAppNamed appName: String, timeBudgetInSeconds: TimeInterval) -> CGRect? {
+        guard let systemSettingsApplication = NSRunningApplication
+            .runningApplications(withBundleIdentifier: systemSettingsBundleIdentifier).first else { return nil }
+        let systemSettingsElement = AXUIElementCreateApplication(systemSettingsApplication.processIdentifier)
+        AccessibilityElementReading.setShortMessagingTimeout(on: systemSettingsElement)
+
+        let searchDeadline = Date().addingTimeInterval(timeBudgetInSeconds)
+        var appNameTextFrames: [CGRect] = []
+        var switchFramesWithNames: [(frame: CGRect, name: String)] = []
+        var elementsToVisit = AccessibilityElementReading.windows(of: systemSettingsElement)
+        var visitedElementCount = 0
+
+        while let element = elementsToVisit.popLast(),
+              visitedElementCount < maximumElementsToVisit,
+              Date() < searchDeadline {
+            visitedElementCount += 1
+            let elementRole = AccessibilityElementReading.stringAttribute(kAXRoleAttribute, of: element) ?? ""
+            let elementSubrole = AccessibilityElementReading.stringAttribute(kAXSubroleAttribute, of: element) ?? ""
+
+            if elementRole == kAXCheckBoxRole || elementSubrole == "AXSwitch" {
+                if let switchFrame = AccessibilityElementReading.frameInCoreGraphicsCoordinates(of: element) {
+                    let switchName = [
+                        AccessibilityElementReading.stringAttribute(kAXTitleAttribute, of: element),
+                        AccessibilityElementReading.stringAttribute(kAXDescriptionAttribute, of: element)
+                    ].compactMap { $0 }.joined(separator: " ")
+                    switchFramesWithNames.append((switchFrame, switchName))
+                }
+            } else if elementRole == kAXStaticTextRole {
+                let visibleText = AccessibilityElementReading.stringAttribute(kAXValueAttribute, of: element)
+                    ?? AccessibilityElementReading.stringAttribute(kAXTitleAttribute, of: element)
+                    ?? ""
+                if visibleText.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(appName) == .orderedSame,
+                   let textFrame = AccessibilityElementReading.frameInCoreGraphicsCoordinates(of: element) {
+                    appNameTextFrames.append(textFrame)
+                }
+            }
+            elementsToVisit.append(contentsOf: AccessibilityElementReading.children(of: element))
+        }
+
+        return switchFrame(
+            forAppNamed: appName,
+            appNameTextFrames: appNameTextFrames,
+            switchFramesWithNames: switchFramesWithNames
+        )
+    }
+
+    /// The rule, kept apart so it can be tested with made-up frames: a
+    /// switch named after the app wins; otherwise the nearest switch to the
+    /// right of the app's name on the same row.
+    static func switchFrame(
+        forAppNamed appName: String,
+        appNameTextFrames: [CGRect],
+        switchFramesWithNames: [(frame: CGRect, name: String)]
+    ) -> CGRect? {
+        if let switchNamedAfterApp = switchFramesWithNames.first(where: { $0.name.localizedCaseInsensitiveContains(appName) }) {
+            return switchNamedAfterApp.frame
+        }
+        let maximumRowCenterDifferenceInPoints: CGFloat = 16
+        for appNameTextFrame in appNameTextFrames {
+            let switchesOnTheSameRow = switchFramesWithNames.filter { switchFrameWithName in
+                abs(switchFrameWithName.frame.midY - appNameTextFrame.midY) <= maximumRowCenterDifferenceInPoints
+                    && switchFrameWithName.frame.minX >= appNameTextFrame.maxX
+            }
+            if let nearestSwitch = switchesOnTheSameRow.min(by: { $0.frame.minX < $1.frame.minX }) {
+                return nearestSwitch.frame
+            }
+        }
+        return nil
     }
 }

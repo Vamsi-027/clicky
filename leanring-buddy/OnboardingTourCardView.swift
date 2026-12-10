@@ -460,6 +460,7 @@ private struct OnboardingPermissionsStepView: View {
                 HStack(spacing: 4) {
                     OnboardingTextButton(title: "Settings") {
                         WindowPositionManager.openScreenRecordingSettings()
+                        onboardingTour.pointAtScreenRecordingSwitchInSystemSettings()
                     }
                     OnboardingPrimaryButton(title: "Quit and reopen") {
                         onboardingTour.quitAndReopenToApplyScreenRecording()
@@ -469,6 +470,7 @@ private struct OnboardingPermissionsStepView: View {
                 OnboardingPrimaryButton(title: "Grant") {
                     _ = WindowPositionManager.requestScreenRecordingPermission()
                     hasAskedForScreenRecording = true
+                    onboardingTour.pointAtScreenRecordingSwitchInSystemSettings()
                 }
             }
         case .testScreenshot:

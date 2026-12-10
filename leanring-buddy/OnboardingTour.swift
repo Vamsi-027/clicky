@@ -69,12 +69,17 @@ final class OnboardingTourController: ObservableObject {
     /// True between a practice question's answer starting and the step
     /// moving on (after the voice finishes), so the card can say "Nice".
     @Published private(set) var isCurrentPracticeStepDone = false
+    /// True while Clicky's opening (the handwritten "hi") plays, before
+    /// the welcome card appears.
+    @Published private(set) var isPerformingOpening = false
 
     private unowned let companionManager: CompanionManager
     private let cardPanelManager = OnboardingTourCardPanelManager()
     private var showOffTask: Task<Void, Never>?
     private var practiceAdvanceTask: Task<Void, Never>?
     private var finaleTask: Task<Void, Never>?
+    private var openingTask: Task<Void, Never>?
+    private var systemSettingsPointingTask: Task<Void, Never>?
 
     private static let savedStepUserDefaultsKey = "onboardingTourSavedStep"
 
@@ -126,7 +131,12 @@ final class OnboardingTourController: ObservableObject {
         }
         print("🎓 Onboarding tour: opening on \(stepToOpen.rawValue)")
         isTourRunning = true
+        // Hidden from the start, so the card doesn't flash before the opening.
+        isPerformingOpening = stepToOpen == .welcome
         go(to: stepToOpen)
+        if stepToOpen == .welcome {
+            playOpeningThenShowWelcomeCard()
+        }
     }
 
     /// "Replay intro" in the panel: the whole tour from the welcome. Steps
@@ -136,7 +146,27 @@ final class OnboardingTourController: ObservableObject {
         UserDefaults.standard.removeObject(forKey: Self.savedStepUserDefaultsKey)
         cancelRunningTasks()
         isTourRunning = true
+        isPerformingOpening = true
         go(to: .welcome)
+        playOpeningThenShowWelcomeCard()
+    }
+
+    /// Clicky's opening: the card stays hidden while Clicky handwrites
+    /// "hi" and draws on the screen, then the welcome card appears.
+    private func playOpeningThenShowWelcomeCard() {
+        openingTask?.cancel()
+        isPerformingOpening = true
+        updateCard()
+        openingTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.companionManager.performOnboardingOpening()
+            // A cancelled opening was replaced or left behind; whoever
+            // cancelled it already set the card's state.
+            guard !Task.isCancelled else { return }
+            self.isPerformingOpening = false
+            guard self.isTourRunning, self.currentStep == .welcome else { return }
+            self.updateCard()
+        }
     }
 
     // MARK: - Moving Between Steps
@@ -196,6 +226,13 @@ final class OnboardingTourController: ObservableObject {
     }
 
     private func go(to newStep: OnboardingTourStep) {
+        if newStep != currentStep {
+            systemSettingsPointingTask?.cancel()
+        }
+        if newStep != .welcome {
+            openingTask?.cancel()
+            isPerformingOpening = false
+        }
         currentStep = newStep
         isCurrentPracticeStepDone = false
         if newStep == .showOff {
@@ -215,7 +252,9 @@ final class OnboardingTourController: ObservableObject {
             cardPanelManager.hideCard()
             return
         }
-        let isCardHiddenForPerformance = (currentStep == .showOff && showOffPhase == .performing) || currentStep == .finale
+        let isCardHiddenForPerformance = (currentStep == .showOff && showOffPhase == .performing)
+            || currentStep == .finale
+            || (currentStep == .welcome && isPerformingOpening)
         if isCardHiddenForPerformance {
             cardPanelManager.hideCard()
             return
@@ -258,6 +297,21 @@ final class OnboardingTourController: ObservableObject {
             NSApp.terminate(nil)
         } catch {
             print("⚠️ Onboarding tour: couldn't schedule the relaunch: \(error)")
+        }
+    }
+
+    // MARK: - Pointing in System Settings
+
+    /// After "Grant" or "Settings" for Screen Recording: once System
+    /// Settings shows Clicky's row, Clicky circles the switch and flies the
+    /// cursor onto it. Needs Accessibility, which comes before it.
+    func pointAtScreenRecordingSwitchInSystemSettings() {
+        guard isTourRunning, currentStep == .permissions, AXIsProcessTrusted() else { return }
+        systemSettingsPointingTask?.cancel()
+        systemSettingsPointingTask = Task { @MainActor [weak self] in
+            await self?.companionManager.pointAtClickySwitchInSystemSettings(
+                spokenLine: "flip the switch next to clicky, right here."
+            )
         }
     }
 
@@ -333,6 +387,9 @@ final class OnboardingTourController: ObservableObject {
     }
 
     private func cancelRunningTasks() {
+        openingTask?.cancel()
+        isPerformingOpening = false
+        systemSettingsPointingTask?.cancel()
         showOffTask?.cancel()
         practiceAdvanceTask?.cancel()
         finaleTask?.cancel()

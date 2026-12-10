@@ -73,6 +73,75 @@ struct OnboardingShowOffScriptTests {
         }
     }
 
+    @Test func builtInShowOffWavesOnTheOtherDisplays() {
+        let screenCapture = makeScreenCapture(widthInPixels: 1024, heightInPixels: 640, widthInPoints: 1440, heightInPoints: 900)
+        let otherDisplayScreenCapture = CompanionScreenCapture(
+            imageData: Data(),
+            label: "",
+            isCursorScreen: false,
+            displayWidthInPoints: 1920,
+            displayHeightInPoints: 1080,
+            displayFrame: CGRect(x: 1440, y: 0, width: 1920, height: 1080),
+            screenshotWidthInPixels: 1920,
+            screenshotHeightInPixels: 1080
+        )
+        let builtInScript = CompanionManager.builtInOnboardingShowOffScript(
+            for: screenCapture,
+            otherDisplayScreenCaptures: [otherDisplayScreenCapture]
+        )
+
+        var markCountOnSecondDisplay = 0
+        for scriptLine in blockLines(of: builtInScript) {
+            guard case .command(_, let markOptions) = ScreenDrawingLineParser.parse(scriptLine) else {
+                Issue.record("not a drawing call: \(scriptLine)")
+                continue
+            }
+            if markOptions.screenNumber == 2 {
+                markCountOnSecondDisplay += 1
+            }
+        }
+        #expect(markCountOnSecondDisplay == 2)
+    }
+
+    @Test func everyOpeningLineIsADrawingCall() {
+        let screenCapture = makeScreenCapture(widthInPixels: 1440, heightInPixels: 900, widthInPoints: 1440, heightInPoints: 900)
+        let openingScript = CompanionManager.onboardingOpeningScript(for: screenCapture)
+
+        let scriptLines = blockLines(of: openingScript)
+        #expect(scriptLines.filter { $0.hasPrefix("trace(") }.count == 3)
+        for scriptLine in scriptLines {
+            guard case .command = ScreenDrawingLineParser.parse(scriptLine) else {
+                Issue.record("not a drawing call: \(scriptLine)")
+                continue
+            }
+        }
+    }
+
+    @Test func systemSettingsSwitchNamedAfterTheAppWins() {
+        let switchFrame = SystemSettingsAppSwitchFinder.switchFrame(
+            forAppNamed: "Clicky",
+            appNameTextFrames: [],
+            switchFramesWithNames: [
+                (CGRect(x: 600, y: 200, width: 38, height: 22), "Zoom"),
+                (CGRect(x: 600, y: 240, width: 38, height: 22), "Clicky")
+            ]
+        )
+        #expect(switchFrame == CGRect(x: 600, y: 240, width: 38, height: 22))
+    }
+
+    @Test func systemSettingsSwitchOnTheAppsRowIsFound() {
+        let switchFrame = SystemSettingsAppSwitchFinder.switchFrame(
+            forAppNamed: "Clicky",
+            appNameTextFrames: [CGRect(x: 300, y: 244, width: 50, height: 16)],
+            switchFramesWithNames: [
+                (CGRect(x: 600, y: 200, width: 38, height: 22), ""),
+                (CGRect(x: 600, y: 241, width: 38, height: 22), ""),
+                (CGRect(x: 100, y: 241, width: 38, height: 22), "")
+            ]
+        )
+        #expect(switchFrame == CGRect(x: 600, y: 241, width: 38, height: 22))
+    }
+
     @Test func plainReplyIsNotAUsableShowOff() {
         #expect(!CompanionManager.isUsableOnboardingShowOffScript("hi! i'm clicky, nice to meet you."))
     }
