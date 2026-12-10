@@ -3,12 +3,63 @@
 //  leanring-buddy
 //
 //  The SwiftUI content hosted inside the menu bar panel. Shows the companion
-//  voice status, push-to-talk shortcut, and quick settings. Designed to feel
-//  like Loom's recording panel — dark, rounded, minimal, and special.
+//  voice status, the push-to-talk shortcut, and quick settings.
+//
+//  Look: a light, translucent panel in the spirit of Raycast and Arc. Rows
+//  are an inset list with a rounded hover highlight, small monochrome SF
+//  Symbols, native switches and pop-up menus, keycaps for the shortcut, and
+//  an action bar along the bottom. Clicky blue is the only color: it marks
+//  the brand cursor, switches that are on, links and the one primary button.
+//  The panel is always drawn in the light appearance (set on the window in
+//  MenuBarPanelManager) so it stays white and blue in dark mode too.
 //
 
 import AVFoundation
 import SwiftUI
+
+/// Colors, sizes and fonts for Clicky's light surfaces: the menu bar panel
+/// and the strip of sent images with its editor. The rest of the app keeps
+/// the dark `DS` tokens.
+enum ClickyPanelStyle {
+    static let panelWidth: CGFloat = 340
+    static let panelCornerRadius: CGFloat = 14
+    static let rowCornerRadius: CGFloat = 8
+    static let rowMinimumHeight: CGFloat = 32
+    /// The list is inset from the panel edge so the rounded hover highlight
+    /// has room around it, like Raycast's result list.
+    static let listInset: CGFloat = 6
+    static let rowHorizontalPadding: CGFloat = 10
+
+    /// Clicky's cursor blue, used for the brand mark and switches.
+    static let brandBlue = DS.Colors.overlayCursorBlue
+    /// A darker step of the same blue for text and filled buttons, so white
+    /// or blue text keeps enough contrast on the light panel.
+    static let brandBlueForText = Color(hex: "#1F66E5")
+    static let brandBlueForTextPressed = Color(hex: "#1957C7")
+
+    static let primaryText = Color(nsColor: .labelColor)
+    static let secondaryText = Color(nsColor: .secondaryLabelColor)
+    static let tertiaryText = Color(nsColor: .tertiaryLabelColor)
+    static let warningText = Color(hex: "#B26A00")
+    static let errorText = Color(hex: "#C62828")
+
+    /// A white wash over the translucent material, so the panel reads as
+    /// white rather than tinted by whatever is behind it.
+    static let panelWhiteWash = Color.white.opacity(0.72)
+    static let panelEdge = Color.black.opacity(0.10)
+    static let separator = Color.black.opacity(0.07)
+    static let rowHoverFill = Color.black.opacity(0.05)
+    static let rowPressedFill = Color.black.opacity(0.08)
+    static let actionBarFill = Color.black.opacity(0.025)
+    static let keycapFill = Color.black.opacity(0.06)
+    static let fieldFill = Color.white
+    static let fieldEdge = Color.black.opacity(0.14)
+
+    static let rowTitleFont = Font.system(size: 13)
+    static let rowSubtitleFont = Font.system(size: 11)
+    static let sectionTitleFont = Font.system(size: 11, weight: .semibold)
+    static let rowIconFont = Font.system(size: 12.5, weight: .regular)
+}
 
 struct CompanionPanelView: View {
     @ObservedObject var companionManager: CompanionManager
@@ -19,907 +70,99 @@ struct CompanionPanelView: View {
     @State private var isNeverSendListExpanded: Bool = false
     @State private var neverSendEntryInput: String = ""
 
+    private var isReadyToUse: Bool {
+        companionManager.hasCompletedOnboarding && companionManager.allPermissionsGranted
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             panelHeader
-            Divider()
-                .background(DS.Colors.borderSubtle)
-                .padding(.horizontal, 16)
 
-            permissionsCopySection
-                .padding(.top, 16)
-                .padding(.horizontal, 16)
+            panelSeparator
 
-            if companionManager.hasCompletedOnboarding && companionManager.allPermissionsGranted {
-                Spacer()
-                    .frame(height: 12)
+            if isReadyToUse {
+                answersSection
 
-                chatProviderSection
-                    .padding(.horizontal, 16)
+                panelSeparator
+
+                privacySection
+
+                panelSeparator
+
+                otherSettingsSection
+
+                // Show Clicky toggle — hidden for now
+                // panelSeparator
+                // showClickyCursorToggleRow
+            } else {
+                setupSection
             }
 
-            if !companionManager.allPermissionsGranted {
-                Spacer()
-                    .frame(height: 16)
-
-                settingsSection
-                    .padding(.horizontal, 16)
-            }
-
-            if !companionManager.hasCompletedOnboarding && companionManager.allPermissionsGranted {
-                Spacer()
-                    .frame(height: 16)
-
-                startButton
-                    .padding(.horizontal, 16)
-            }
-
-            if companionManager.hasCompletedOnboarding && companionManager.allPermissionsGranted {
-                Spacer()
-                    .frame(height: 12)
-
-                alwaysSendAllScreensToggleRow
-                    .padding(.horizontal, 16)
-
-                Spacer()
-                    .frame(height: 8)
-
-                sentScreenImagesReviewModeRow
-                    .padding(.horizontal, 16)
-
-                Spacer()
-                    .frame(height: 8)
-
-                hideSensitiveInfoToggleRow
-                    .padding(.horizontal, 16)
-
-                Spacer()
-                    .frame(height: 8)
-
-                neverSendListSection
-                    .padding(.horizontal, 16)
-
-                Spacer()
-                    .frame(height: 8)
-
-                drawingSoundsToggleRow
-                    .padding(.horizontal, 16)
-            }
-
-            // Show Clicky toggle — hidden for now
-            // if companionManager.hasCompletedOnboarding && companionManager.allPermissionsGranted {
-            //     Spacer()
-            //         .frame(height: 16)
-            //
-            //     showClickyCursorToggleRow
-            //         .padding(.horizontal, 16)
-            // }
-
-            if companionManager.hasCompletedOnboarding && companionManager.allPermissionsGranted {
-                Spacer()
-                    .frame(height: 16)
-
-                feedbackButton
-                    .padding(.horizontal, 16)
-            }
-
-            Spacer()
-                .frame(height: 12)
-
-            Divider()
-                .background(DS.Colors.borderSubtle)
-                .padding(.horizontal, 16)
-
-            footerSection
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+            actionBar
         }
-        .frame(width: 320)
+        .frame(width: ClickyPanelStyle.panelWidth)
         .background(panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: ClickyPanelStyle.panelCornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: ClickyPanelStyle.panelCornerRadius, style: .continuous)
+                .strokeBorder(ClickyPanelStyle.panelEdge, lineWidth: 0.5)
+        )
+        .environment(\.colorScheme, .light)
+        .tint(ClickyPanelStyle.brandBlue)
     }
 
     // MARK: - Header
 
     private var panelHeader: some View {
-        HStack {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                // Animated status dot
-                Circle()
-                    .fill(statusDotColor)
-                    .frame(width: 8, height: 8)
-                    .shadow(color: statusDotColor.opacity(0.6), radius: 4)
+                ClickyBrandMark(voiceState: companionManager.voiceState)
 
                 Text("Clicky")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(DS.Colors.textPrimary)
-            }
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(ClickyPanelStyle.primaryText)
 
-            Spacer()
+                Spacer()
 
-            Text(statusText)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(DS.Colors.textTertiary)
-
-            Button(action: {
-                NotificationCenter.default.post(name: .clickyDismissPanel, object: nil)
-            }) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(DS.Colors.textTertiary)
-                    .frame(width: 20, height: 20)
-                    .background(
-                        Circle()
-                            .fill(Color.white.opacity(0.08))
-                    )
-            }
-            .buttonStyle(.plain)
-            .pointerCursor()
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-    }
-
-    // MARK: - Permissions Copy
-
-    @ViewBuilder
-    private var permissionsCopySection: some View {
-        if companionManager.hasCompletedOnboarding && companionManager.allPermissionsGranted {
-            Text("Hold Control+Option to talk.")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(DS.Colors.textSecondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else if companionManager.allPermissionsGranted && !companionManager.hasSubmittedEmail {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Drop your email to get started.")
+                Text(statusText)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(DS.Colors.textSecondary)
-                Text("If I keep building this, I'll keep you in the loop.")
-                    .font(.system(size: 11))
-                    .foregroundColor(DS.Colors.textTertiary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } else if companionManager.allPermissionsGranted {
-            Text("You're all set. Hit Start to meet Clicky.")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(DS.Colors.textSecondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else if companionManager.hasCompletedOnboarding {
-            // Permissions were revoked after onboarding — tell user to re-grant
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Permissions needed")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(DS.Colors.textSecondary)
+                    .foregroundColor(isVoiceActive ? ClickyPanelStyle.brandBlueForText : ClickyPanelStyle.tertiaryText)
+                    .animation(.easeOut(duration: 0.15), value: statusText)
 
-                Text("Some permissions were revoked. Grant all four below to keep using Clicky.")
-                    .font(.system(size: 11))
-                    .foregroundColor(DS.Colors.textTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Hi, this is Clicky.")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(DS.Colors.textSecondary)
-
-                Text("An AI buddy that helps you learn stuff as you use your computer.")
-                    .font(.system(size: 11))
-                    .foregroundColor(DS.Colors.textTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Text("Nothing runs in the background. Clicky will only take a screenshot when you press the hot key. So, you can give that permission in peace. If you are still sus, eh, I can't do much there champ.")
-                    .font(.system(size: 11))
-                    .foregroundColor(Color(red: 0.9, green: 0.4, blue: 0.4))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    // MARK: - Email + Start Button
-
-    @ViewBuilder
-    private var startButton: some View {
-        if !companionManager.hasCompletedOnboarding && companionManager.allPermissionsGranted {
-            if !companionManager.hasSubmittedEmail {
-                VStack(spacing: 8) {
-                    TextField("Enter your email", text: $emailInput)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13))
-                        .foregroundColor(DS.Colors.textPrimary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(
-                            RoundedRectangle(cornerRadius: DS.CornerRadius.medium, style: .continuous)
-                                .fill(Color.white.opacity(0.08))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: DS.CornerRadius.medium, style: .continuous)
-                                .stroke(DS.Colors.borderSubtle, lineWidth: 0.5)
-                        )
-
-                    Button(action: {
-                        companionManager.submitEmail(emailInput)
-                    }) {
-                        Text("Submit")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(DS.Colors.textOnAccent)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(
-                                RoundedRectangle(cornerRadius: DS.CornerRadius.large, style: .continuous)
-                                    .fill(emailInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                          ? DS.Colors.accent.opacity(0.4)
-                                          : DS.Colors.accent)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .pointerCursor()
-                    .disabled(emailInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                PanelIconButton(systemImageName: "xmark", helpText: "Close") {
+                    NotificationCenter.default.post(name: .clickyDismissPanel, object: nil)
                 }
-            } else {
-                Button(action: {
-                    companionManager.triggerOnboarding()
-                }) {
-                    Text("Start")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(DS.Colors.textOnAccent)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(
-                            RoundedRectangle(cornerRadius: DS.CornerRadius.large, style: .continuous)
-                                .fill(DS.Colors.accent)
-                        )
-                }
-                .buttonStyle(.plain)
-                .pointerCursor()
-            }
-        }
-    }
-
-    // MARK: - Permissions
-
-    private var settingsSection: some View {
-        VStack(spacing: 2) {
-            Text("PERMISSIONS")
-                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                .foregroundColor(DS.Colors.textTertiary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.bottom, 6)
-
-            microphonePermissionRow
-
-            accessibilityPermissionRow
-
-            screenRecordingPermissionRow
-
-            if companionManager.hasScreenRecordingPermission {
-                screenContentPermissionRow
             }
 
-        }
-    }
-
-    private var accessibilityPermissionRow: some View {
-        let isGranted = companionManager.hasAccessibilityPermission
-        return HStack {
-            HStack(spacing: 8) {
-                Image(systemName: "hand.raised")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(isGranted ? DS.Colors.textTertiary : DS.Colors.warning)
-                    .frame(width: 16)
-
-                Text("Accessibility")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(DS.Colors.textSecondary)
-            }
-
-            Spacer()
-
-            if isGranted {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(DS.Colors.success)
-                        .frame(width: 6, height: 6)
-                    Text("Granted")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(DS.Colors.success)
-                }
-            } else {
+            if isReadyToUse {
                 HStack(spacing: 6) {
-                    Button(action: {
-                        // Triggers the system accessibility prompt (AXIsProcessTrustedWithOptions)
-                        // on first attempt, then opens System Settings on subsequent attempts.
-                        WindowPositionManager.requestAccessibilityPermission()
-                    }) {
-                        Text("Grant")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(DS.Colors.textOnAccent)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(
-                                Capsule()
-                                    .fill(DS.Colors.accent)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .pointerCursor()
-
-                    Button(action: {
-                        // Reveals the app in Finder so the user can drag it into
-                        // the Accessibility list if it doesn't appear automatically
-                        // (common with unsigned dev builds).
-                        WindowPositionManager.revealAppInFinder()
-                        WindowPositionManager.openAccessibilitySettings()
-                    }) {
-                        Text("Find App")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(DS.Colors.textSecondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(
-                                Capsule()
-                                    .stroke(DS.Colors.borderSubtle, lineWidth: 0.8)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .pointerCursor()
+                    Text("Hold")
+                        .font(.system(size: 12))
+                        .foregroundColor(ClickyPanelStyle.secondaryText)
+                    ShortcutKeycap(keyText: "⌃ control")
+                    ShortcutKeycap(keyText: "⌥ option")
+                    Text("to talk")
+                        .font(.system(size: 12))
+                        .foregroundColor(ClickyPanelStyle.secondaryText)
                 }
             }
         }
-        .padding(.vertical, 6)
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 12)
     }
 
-    private var screenRecordingPermissionRow: some View {
-        let isGranted = companionManager.hasScreenRecordingPermission
-        return HStack {
-            HStack(spacing: 8) {
-                Image(systemName: "rectangle.dashed.badge.record")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(isGranted ? DS.Colors.textTertiary : DS.Colors.warning)
-                    .frame(width: 16)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Screen Recording")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(DS.Colors.textSecondary)
-
-                    Text(isGranted
-                         ? "Only takes a screenshot when you use the hotkey"
-                         : "Quit and reopen after granting")
-                        .font(.system(size: 10))
-                        .foregroundColor(DS.Colors.textTertiary)
-                }
-            }
-
-            Spacer()
-
-            if isGranted {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(DS.Colors.success)
-                        .frame(width: 6, height: 6)
-                    Text("Granted")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(DS.Colors.success)
-                }
-            } else {
-                Button(action: {
-                    // Triggers the native macOS screen recording prompt on first
-                    // attempt (auto-adds app to the list), then opens System Settings
-                    // on subsequent attempts.
-                    WindowPositionManager.requestScreenRecordingPermission()
-                }) {
-                    Text("Grant")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(DS.Colors.textOnAccent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(
-                            Capsule()
-                                .fill(DS.Colors.accent)
-                        )
-                }
-                .buttonStyle(.plain)
-                .pointerCursor()
-            }
-        }
-        .padding(.vertical, 6)
+    private var isVoiceActive: Bool {
+        guard isReadyToUse && companionManager.isOverlayVisible else { return false }
+        return companionManager.voiceState != .idle
     }
 
-    private var screenContentPermissionRow: some View {
-        let isGranted = companionManager.hasScreenContentPermission
-        return HStack {
-            HStack(spacing: 8) {
-                Image(systemName: "eye")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(isGranted ? DS.Colors.textTertiary : DS.Colors.warning)
-                    .frame(width: 16)
-
-                Text("Screen Content")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(DS.Colors.textSecondary)
-            }
-
-            Spacer()
-
-            if isGranted {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(DS.Colors.success)
-                        .frame(width: 6, height: 6)
-                    Text("Granted")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(DS.Colors.success)
-                }
-            } else {
-                Button(action: {
-                    companionManager.requestScreenContentPermission()
-                }) {
-                    Text("Grant")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(DS.Colors.textOnAccent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(
-                            Capsule()
-                                .fill(DS.Colors.accent)
-                        )
-                }
-                .buttonStyle(.plain)
-                .pointerCursor()
-            }
-        }
-        .padding(.vertical, 6)
-    }
-
-    private var microphonePermissionRow: some View {
-        let isGranted = companionManager.hasMicrophonePermission
-        return HStack {
-            HStack(spacing: 8) {
-                Image(systemName: "mic")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(isGranted ? DS.Colors.textTertiary : DS.Colors.warning)
-                    .frame(width: 16)
-
-                Text("Microphone")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(DS.Colors.textSecondary)
-            }
-
-            Spacer()
-
-            if isGranted {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(DS.Colors.success)
-                        .frame(width: 6, height: 6)
-                    Text("Granted")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(DS.Colors.success)
-                }
-            } else {
-                Button(action: {
-                    // Triggers the native macOS microphone permission dialog on
-                    // first attempt. If already denied, opens System Settings.
-                    let status = AVCaptureDevice.authorizationStatus(for: .audio)
-                    if status == .notDetermined {
-                        AVCaptureDevice.requestAccess(for: .audio) { _ in }
-                    } else {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
-                            NSWorkspace.shared.open(url)
-                        }
-                    }
-                }) {
-                    Text("Grant")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(DS.Colors.textOnAccent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(
-                            Capsule()
-                                .fill(DS.Colors.accent)
-                        )
-                }
-                .buttonStyle(.plain)
-                .pointerCursor()
-            }
-        }
-        .padding(.vertical, 6)
-    }
-
-    private func permissionRow(
-        label: String,
-        iconName: String,
-        isGranted: Bool,
-        settingsURL: String
-    ) -> some View {
-        HStack {
-            HStack(spacing: 8) {
-                Image(systemName: iconName)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(isGranted ? DS.Colors.textTertiary : DS.Colors.warning)
-                    .frame(width: 16)
-
-                Text(label)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(DS.Colors.textSecondary)
-            }
-
-            Spacer()
-
-            if isGranted {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(DS.Colors.success)
-                        .frame(width: 6, height: 6)
-                    Text("Granted")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(DS.Colors.success)
-                }
-            } else {
-                Button(action: {
-                    if let url = URL(string: settingsURL) {
-                        NSWorkspace.shared.open(url)
-                    }
-                }) {
-                    Text("Grant")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(DS.Colors.textOnAccent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(
-                            Capsule()
-                                .fill(DS.Colors.accent)
-                        )
-                }
-                .buttonStyle(.plain)
-                .pointerCursor()
-            }
-        }
-        .padding(.vertical, 6)
-    }
-
-
-
-    // MARK: - Always Send All Screens Toggle
-
-    /// Off by default: Clicky decides on the Mac which screen or window each
-    /// question needs and sends only that. On: every display is sent in
-    /// full on every question, the way Clicky worked before.
-    private var alwaysSendAllScreensToggleRow: some View {
-        HStack {
-            HStack(spacing: 8) {
-                Image(systemName: "rectangle.on.rectangle")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(DS.Colors.textTertiary)
-                    .frame(width: 16)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Always send all my screens")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(DS.Colors.textSecondary)
-
-                    Text(companionManager.isAlwaysSendingAllScreens
-                         ? "Every screen goes with every question"
-                         : "Only the screen or window a question needs")
-                        .font(.system(size: 11))
-                        .foregroundColor(DS.Colors.textTertiary)
-                }
-            }
-
-            Spacer()
-
-            Toggle("", isOn: Binding(
-                get: { companionManager.isAlwaysSendingAllScreens },
-                set: { companionManager.setAlwaysSendingAllScreens($0) }
-            ))
-            .toggleStyle(.switch)
-            .labelsHidden()
-            .tint(DS.Colors.accent)
-            .scaleEffect(0.8)
-            .pointerCursor()
-        }
-        .padding(.vertical, 4)
-    }
-
-    // MARK: - Hide Sensitive Info Toggle
-
-    /// On by default: card numbers, keys, codes, password manager windows
-    /// and notification banners are covered on the Mac before any image is
-    /// uploaded. See SensitiveScreenAreaDetector.swift.
-    private var hideSensitiveInfoToggleRow: some View {
-        HStack {
-            HStack(spacing: 8) {
-                Image(systemName: "lock.shield")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(DS.Colors.textTertiary)
-                    .frame(width: 16)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Hide secrets before sending")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(DS.Colors.textSecondary)
-
-                    Text(companionManager.isHidingSensitiveInfoBeforeSending
-                         ? "Cards, keys, codes and password apps are covered on your Mac"
-                         : "Images are sent as captured")
-                        .font(.system(size: 11))
-                        .foregroundColor(DS.Colors.textTertiary)
-                }
-            }
-
-            Spacer()
-
-            Toggle("", isOn: Binding(
-                get: { companionManager.isHidingSensitiveInfoBeforeSending },
-                set: { companionManager.setHidingSensitiveInfoBeforeSending($0) }
-            ))
-            .toggleStyle(.switch)
-            .labelsHidden()
-            .tint(DS.Colors.accent)
-            .scaleEffect(0.8)
-            .pointerCursor()
-        }
-        .padding(.vertical, 4)
-    }
-
-    // MARK: - Drawing Sounds Toggle
-
-    /// Off by default: soft sounds as Clicky draws on screen. See
-    /// ScreenDrawingPenSound in ScreenDrawingConductor.swift.
-    private var drawingSoundsToggleRow: some View {
-        HStack {
-            HStack(spacing: 8) {
-                Image(systemName: "pencil.and.scribble")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(DS.Colors.textTertiary)
-                    .frame(width: 16)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Drawing sounds")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(DS.Colors.textSecondary)
-
-                    Text("Soft pen sounds while Clicky draws on screen")
-                        .font(.system(size: 11))
-                        .foregroundColor(DS.Colors.textTertiary)
-                }
-            }
-
-            Spacer()
-
-            Toggle("", isOn: Binding(
-                get: { companionManager.isPlayingDrawingSounds },
-                set: { companionManager.setPlayingDrawingSounds($0) }
-            ))
-            .toggleStyle(.switch)
-            .labelsHidden()
-            .tint(DS.Colors.accent)
-            .scaleEffect(0.8)
-            .pointerCursor()
-        }
-        .padding(.vertical, 4)
-    }
-
-    // MARK: - Never Send List
-
-    /// Apps and websites whose windows are left out of every screenshot
-    /// (not just covered). Collapsed to one row; "Edit" shows the list.
-    /// See ScreenCaptureExclusion.swift.
-    private var neverSendListSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                HStack(spacing: 8) {
-                    Image(systemName: "hand.raised")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(DS.Colors.textTertiary)
-                        .frame(width: 16)
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Never send these apps or sites")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(DS.Colors.textSecondary)
-
-                        Text("\(companionManager.neverSendListEntries.count) left out of screenshots, plus private windows")
-                            .font(.system(size: 11))
-                            .foregroundColor(DS.Colors.textTertiary)
-                    }
-                }
-
-                Spacer()
-
-                smallTextButton(title: isNeverSendListExpanded ? "Done" : "Edit") {
-                    isNeverSendListExpanded.toggle()
-                }
-            }
-            .padding(.vertical, 4)
-
-            if isNeverSendListExpanded {
-                neverSendListEditor
-            }
-        }
-    }
-
-    private var neverSendListEditor: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                TextField("App name or website, like chase.com", text: $neverSendEntryInput)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12))
-                    .foregroundColor(DS.Colors.textPrimary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(
-                        RoundedRectangle(cornerRadius: DS.CornerRadius.medium, style: .continuous)
-                            .fill(Color.white.opacity(0.08))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: DS.CornerRadius.medium, style: .continuous)
-                            .stroke(DS.Colors.borderSubtle, lineWidth: 0.5)
-                    )
-                    .onSubmit {
-                        addTypedNeverSendEntry()
-                    }
-
-                let isNeverSendEntryInputEmpty = neverSendEntryInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                Button(action: {
-                    addTypedNeverSendEntry()
-                }) {
-                    Text("Add")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(DS.Colors.textOnAccent)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(
-                            RoundedRectangle(cornerRadius: DS.CornerRadius.medium, style: .continuous)
-                                .fill(isNeverSendEntryInputEmpty ? DS.Colors.accent.opacity(0.4) : DS.Colors.accent)
-                        )
-                }
-                .buttonStyle(.plain)
-                .pointerCursor(isEnabled: !isNeverSendEntryInputEmpty)
-                .disabled(isNeverSendEntryInputEmpty)
-            }
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(companionManager.neverSendListEntries, id: \.self) { neverSendEntry in
-                        NeverSendListEntryRow(
-                            neverSendEntry: neverSendEntry,
-                            onRemove: {
-                                companionManager.removeNeverSendListEntry(neverSendEntry)
-                            }
-                        )
-                    }
-                }
-            }
-            .frame(maxHeight: 150)
-
-            HStack {
-                Text("Browser tabs are matched by their address.")
-                    .font(.system(size: 11))
-                    .foregroundColor(DS.Colors.textTertiary)
-                Spacer()
-                smallTextButton(title: "Reset to defaults") {
-                    companionManager.resetNeverSendListToDefaults()
-                }
-            }
-        }
-        .padding(.leading, 24)
-    }
-
-    private func addTypedNeverSendEntry() {
-        companionManager.addNeverSendListEntry(neverSendEntryInput)
-        neverSendEntryInput = ""
-    }
-
-    // MARK: - Show What Clicky Sends
-
-    /// Off, "Show while sending" (default: a strip of the images sent with
-    /// each question, no added wait) or "Ask before sending" (nothing is
-    /// uploaded until the user presses Send in the strip).
-    private var sentScreenImagesReviewModeRow: some View {
-        HStack {
-            HStack(spacing: 8) {
-                Image(systemName: "eye")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(DS.Colors.textTertiary)
-                    .frame(width: 16)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Show what Clicky sends")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(DS.Colors.textSecondary)
-
-                    Text(companionManager.sentScreenImagesReviewMode.explanationForSettings)
-                        .font(.system(size: 11))
-                        .foregroundColor(DS.Colors.textTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            Spacer()
-
-            Menu {
-                ForEach(SentScreenImagesReviewMode.allCases, id: \.self) { reviewMode in
-                    Button(action: {
-                        companionManager.setSentScreenImagesReviewMode(reviewMode)
-                    }) {
-                        if reviewMode == companionManager.sentScreenImagesReviewMode {
-                            Label(reviewMode.displayNameForSettings, systemImage: "checkmark")
-                        } else {
-                            Text(reviewMode.displayNameForSettings)
-                        }
-                    }
-                }
-            } label: {
-                menuLabel(text: companionManager.sentScreenImagesReviewMode.displayNameForSettings)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .pointerCursor()
-        }
-        .padding(.vertical, 4)
-    }
-
-    // MARK: - Show Clicky Cursor Toggle
-
-    private var showClickyCursorToggleRow: some View {
-        HStack {
-            HStack(spacing: 8) {
-                Image(systemName: "cursorarrow")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(DS.Colors.textTertiary)
-                    .frame(width: 16)
-
-                Text("Show Clicky")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(DS.Colors.textSecondary)
-            }
-
-            Spacer()
-
-            Toggle("", isOn: Binding(
-                get: { companionManager.isClickyCursorEnabled },
-                set: { companionManager.setClickyCursorEnabled($0) }
-            ))
-            .toggleStyle(.switch)
-            .labelsHidden()
-            .tint(DS.Colors.accent)
-            .scaleEffect(0.8)
-        }
-        .padding(.vertical, 4)
-    }
-
-    private var speechToTextProviderRow: some View {
-        HStack {
-            HStack(spacing: 8) {
-                Image(systemName: "mic.badge.waveform")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(DS.Colors.textTertiary)
-                    .frame(width: 16)
-
-                Text("Speech to Text")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(DS.Colors.textSecondary)
-            }
-
-            Spacer()
-
-            Text(companionManager.buddyDictationManager.transcriptionProviderDisplayName)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundColor(DS.Colors.textTertiary)
-        }
-        .padding(.vertical, 4)
-    }
-
-    // MARK: - Chat Provider
+    // MARK: - Answers (chat provider)
 
     /// Where answers come from: the ChatGPT plan sign-in, a pasted API key,
     /// or the Clicky Worker, plus the model picker for that provider.
-    private var chatProviderSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private var answersSection: some View {
+        PanelSection(title: "Answers") {
             chatProviderPickerRow
 
             switch companionManager.selectedChatProviderKind {
@@ -935,17 +178,10 @@ struct CompanionPanelView: View {
                 modelPickerRow
             }
         }
-        .padding(.vertical, 4)
     }
 
     private var chatProviderPickerRow: some View {
-        HStack {
-            Text("Answers from")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundColor(DS.Colors.textSecondary)
-
-            Spacer()
-
+        PanelRow(systemImageName: "bubble.left", title: "Answers from") {
             Menu {
                 ForEach(BuddyChatProviderKind.allCases) { providerKind in
                     Button(action: {
@@ -960,7 +196,7 @@ struct CompanionPanelView: View {
                     }
                 }
             } label: {
-                menuLabel(text: companionManager.selectedChatProviderKind.displayName)
+                PanelMenuLabel(text: companionManager.selectedChatProviderKind.displayName)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -975,68 +211,52 @@ struct CompanionPanelView: View {
     private var chatGPTSignInContent: some View {
         let chatGPTSignInManager = companionManager.chatGPTSignInManager
 
-        VStack(alignment: .leading, spacing: 8) {
-            if chatGPTSignInManager.isSigningIn {
+        if chatGPTSignInManager.isSigningIn {
+            PanelRow(
+                systemImageName: "person.crop.circle",
+                title: "Finish signing in in your browser…"
+            ) {
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
-                    Text("Finish signing in in your browser…")
-                        .font(.system(size: 11))
-                        .foregroundColor(DS.Colors.textTertiary)
-                    Spacer()
-                    smallTextButton(title: "Cancel") {
+                    PanelLinkButton(title: "Cancel") {
                         chatGPTSignInManager.cancelSignIn()
                     }
                 }
-            } else if chatGPTSignInManager.isSignedIn {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(chatGPTSignInManager.isPlanUsageEnabled ? DS.Colors.success : DS.Colors.warning)
-                        .frame(width: 6, height: 6)
-                    Text(chatGPTSignInManager.signedInAccountEmail ?? "Signed in")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(DS.Colors.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer()
-                    smallTextButton(title: "Sign out") {
-                        chatGPTSignInManager.signOut()
-                    }
-                }
-
-                if chatGPTSignInManager.isPlanUsageEnabled {
-                    HStack {
-                        Text("Using your ChatGPT plan")
-                            .font(.system(size: 11))
-                            .foregroundColor(DS.Colors.textTertiary)
-                        Spacer()
-                        smallTextButton(title: "Manage usage") {
+            }
+        } else if chatGPTSignInManager.isSignedIn {
+            PanelRow(
+                systemImageName: "person.crop.circle",
+                title: chatGPTSignInManager.signedInAccountEmail ?? "Signed in",
+                subtitle: chatGPTSignInManager.isPlanUsageEnabled ? "Using your ChatGPT plan" : nil
+            ) {
+                HStack(spacing: 2) {
+                    if chatGPTSignInManager.isPlanUsageEnabled {
+                        PanelLinkButton(title: "Usage") {
                             NSWorkspace.shared.open(ChatGPTSignInManager.manageUsagePageURL)
                         }
                     }
-                } else {
-                    Text("ChatGPT plan usage isn't allowed for Clicky yet.")
-                        .font(.system(size: 11))
-                        .foregroundColor(DS.Colors.warning)
-                    primaryActionButton(title: "Allow plan usage") {
-                        chatGPTSignInManager.startSignIn(forceConsentScreen: true)
+                    PanelLinkButton(title: "Sign out", isQuiet: true) {
+                        chatGPTSignInManager.signOut()
                     }
-                }
-            } else {
-                Text("Use your ChatGPT Plus or Pro plan. No API key needed.")
-                    .font(.system(size: 11))
-                    .foregroundColor(DS.Colors.textTertiary)
-                primaryActionButton(title: "Continue with ChatGPT") {
-                    chatGPTSignInManager.startSignIn()
                 }
             }
 
-            if let lastSignInErrorMessage = chatGPTSignInManager.lastSignInErrorMessage {
-                Text(lastSignInErrorMessage)
-                    .font(.system(size: 11))
-                    .foregroundColor(DS.Colors.destructiveText)
-                    .fixedSize(horizontal: false, vertical: true)
+            if !chatGPTSignInManager.isPlanUsageEnabled {
+                PanelNote(text: "ChatGPT plan usage isn't allowed for Clicky yet.", color: ClickyPanelStyle.warningText)
+                PanelPrimaryButton(title: "Allow plan usage") {
+                    chatGPTSignInManager.startSignIn(forceConsentScreen: true)
+                }
             }
+        } else {
+            PanelNote(text: "Use your ChatGPT Plus or Pro plan. No API key needed.")
+            PanelPrimaryButton(title: "Continue with ChatGPT") {
+                chatGPTSignInManager.startSignIn()
+            }
+        }
+
+        if let lastSignInErrorMessage = chatGPTSignInManager.lastSignInErrorMessage {
+            PanelNote(text: lastSignInErrorMessage, color: ClickyPanelStyle.errorText)
         }
     }
 
@@ -1044,71 +264,45 @@ struct CompanionPanelView: View {
 
     @ViewBuilder
     private func pastedAPIKeyContent(for providerKind: BuddyChatProviderKind) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if companionManager.providerKindsWithSavedAPIKey.contains(providerKind) {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(DS.Colors.success)
-                        .frame(width: 6, height: 6)
-                    Text("Key saved ••••\(companionManager.savedAPIKeySuffix(for: providerKind) ?? "")")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(DS.Colors.textSecondary)
-                    Spacer()
-                    smallTextButton(title: "Remove") {
-                        companionManager.removeAPIKey(for: providerKind)
-                    }
+        if companionManager.providerKindsWithSavedAPIKey.contains(providerKind) {
+            PanelRow(
+                systemImageName: "key",
+                title: "Key saved ••••\(companionManager.savedAPIKeySuffix(for: providerKind) ?? "")",
+                subtitle: "Stored in your Mac's Keychain"
+            ) {
+                PanelLinkButton(title: "Remove", isQuiet: true) {
+                    companionManager.removeAPIKey(for: providerKind)
                 }
-            } else {
-                HStack(spacing: 6) {
-                    SecureField(providerKind.apiKeyFieldPlaceholder, text: $pastedAPIKeyInput)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                        .foregroundColor(DS.Colors.textPrimary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(
-                            RoundedRectangle(cornerRadius: DS.CornerRadius.medium, style: .continuous)
-                                .fill(Color.white.opacity(0.08))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: DS.CornerRadius.medium, style: .continuous)
-                                .stroke(DS.Colors.borderSubtle, lineWidth: 0.5)
-                        )
-                        .onSubmit {
-                            savePastedAPIKey(for: providerKind)
-                        }
+            }
+        } else {
+            let isPastedAPIKeyEmpty = pastedAPIKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
-                    let isPastedAPIKeyEmpty = pastedAPIKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    Button(action: {
+            HStack(spacing: 6) {
+                SecureField(providerKind.apiKeyFieldPlaceholder, text: $pastedAPIKeyInput)
+                    .panelTextFieldStyle()
+                    .onSubmit {
                         savePastedAPIKey(for: providerKind)
-                    }) {
-                        Text("Save")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(DS.Colors.textOnAccent)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(
-                                RoundedRectangle(cornerRadius: DS.CornerRadius.medium, style: .continuous)
-                                    .fill(isPastedAPIKeyEmpty ? DS.Colors.accent.opacity(0.4) : DS.Colors.accent)
-                            )
                     }
-                    .buttonStyle(.plain)
-                    .pointerCursor(isEnabled: !isPastedAPIKeyEmpty)
-                    .disabled(isPastedAPIKeyEmpty)
-                }
 
-                HStack {
-                    Text("Stored in your Mac's Keychain.")
-                        .font(.system(size: 11))
-                        .foregroundColor(DS.Colors.textTertiary)
-                    Spacer()
-                    if let apiKeyCreationPageURL = providerKind.apiKeyCreationPageURL {
-                        smallTextButton(title: "Get a key") {
-                            NSWorkspace.shared.open(apiKeyCreationPageURL)
-                        }
+                PanelCompactButton(title: "Save", isEnabled: !isPastedAPIKeyEmpty) {
+                    savePastedAPIKey(for: providerKind)
+                }
+            }
+            .padding(.horizontal, ClickyPanelStyle.rowHorizontalPadding)
+            .padding(.vertical, 4)
+
+            HStack {
+                Text("Stored in your Mac's Keychain.")
+                    .font(ClickyPanelStyle.rowSubtitleFont)
+                    .foregroundColor(ClickyPanelStyle.tertiaryText)
+                Spacer()
+                if let apiKeyCreationPageURL = providerKind.apiKeyCreationPageURL {
+                    PanelLinkButton(title: "Get a key") {
+                        NSWorkspace.shared.open(apiKeyCreationPageURL)
                     }
                 }
             }
+            .padding(.horizontal, ClickyPanelStyle.rowHorizontalPadding)
         }
     }
 
@@ -1125,13 +319,7 @@ struct CompanionPanelView: View {
             .first(where: { $0.modelIdentifier == effectiveSelectedModelIdentifier })?
             .displayName ?? effectiveSelectedModelIdentifier
 
-        return HStack {
-            Text("Model")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundColor(DS.Colors.textSecondary)
-
-            Spacer()
-
+        return PanelRow(systemImageName: "cpu", title: "Model") {
             Menu {
                 ForEach(companionManager.availableChatModelOptions) { modelOption in
                     Button(action: {
@@ -1145,7 +333,7 @@ struct CompanionPanelView: View {
                     }
                 }
             } label: {
-                menuLabel(text: selectedModelDisplayName)
+                PanelMenuLabel(text: selectedModelDisplayName)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -1154,153 +342,423 @@ struct CompanionPanelView: View {
         }
     }
 
-    // MARK: - Chat Provider Building Blocks
+    // MARK: - Privacy
 
-    /// Pill-shaped label for the provider and model menus, matching the old
-    /// segmented model picker's look.
-    private func menuLabel(text: String) -> some View {
-        HStack(spacing: 4) {
-            Text(text)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundColor(DS.Colors.textPrimary)
-            Image(systemName: "chevron.up.chevron.down")
-                .font(.system(size: 8, weight: .semibold))
-                .foregroundColor(DS.Colors.textTertiary)
+    private var privacySection: some View {
+        PanelSection(title: "Privacy") {
+            sentScreenImagesReviewModeRow
+            hideSensitiveInfoToggleRow
+            alwaysSendAllScreensToggleRow
+            neverSendListSection
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.white.opacity(0.06))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .stroke(DS.Colors.borderSubtle, lineWidth: 0.5)
-        )
     }
 
-    private func primaryActionButton(title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(DS.Colors.textOnAccent)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: DS.CornerRadius.medium, style: .continuous)
-                        .fill(DS.Colors.accent)
-                )
-        }
-        .buttonStyle(.plain)
-        .pointerCursor()
-    }
-
-    private func smallTextButton(title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundColor(DS.Colors.textTertiary)
-                .underline()
-        }
-        .buttonStyle(.plain)
-        .pointerCursor()
-    }
-
-    // MARK: - Feedback Button
-
-    private var feedbackButton: some View {
-        Button(action: {
-            if let url = URL(string: "https://github.com/Vamsi-027/clicky/issues") {
-                NSWorkspace.shared.open(url)
-            }
-        }) {
-            HStack(spacing: 8) {
-                Image(systemName: "bubble.left.fill")
-                    .font(.system(size: 12, weight: .medium))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Got feedback? Open an issue")
-                        .font(.system(size: 12, weight: .semibold))
-                    Text("Bugs, ideas, anything — on GitHub.")
-                        .font(.system(size: 10))
-                        .foregroundColor(DS.Colors.textTertiary)
+    /// Off, "Show while sending" (default: a strip of the images sent with
+    /// each question, no added wait) or "Ask before sending" (nothing is
+    /// uploaded until the user presses Send in the strip).
+    private var sentScreenImagesReviewModeRow: some View {
+        PanelRow(systemImageName: "eye", title: "Show what Clicky sends") {
+            Menu {
+                ForEach(SentScreenImagesReviewMode.allCases, id: \.self) { reviewMode in
+                    Button(action: {
+                        companionManager.setSentScreenImagesReviewMode(reviewMode)
+                    }) {
+                        if reviewMode == companionManager.sentScreenImagesReviewMode {
+                            Label(reviewMode.displayNameForSettings, systemImage: "checkmark")
+                        } else {
+                            Text(reviewMode.displayNameForSettings)
+                        }
+                    }
                 }
+            } label: {
+                PanelMenuLabel(text: companionManager.sentScreenImagesReviewMode.displayNameForSettings)
             }
-            .foregroundColor(DS.Colors.textSecondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: DS.CornerRadius.medium, style: .continuous)
-                    .fill(Color.white.opacity(0.06))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: DS.CornerRadius.medium, style: .continuous)
-                    .stroke(DS.Colors.borderSubtle, lineWidth: 0.5)
-            )
-        }
-        .buttonStyle(.plain)
-        .pointerCursor()
-    }
-
-    // MARK: - Footer
-
-    private var footerSection: some View {
-        HStack {
-            Button(action: {
-                NSApp.terminate(nil)
-            }) {
-                HStack(spacing: 6) {
-                    Image(systemName: "power")
-                        .font(.system(size: 11, weight: .medium))
-                    Text("Quit Clicky")
-                        .font(.system(size: 12, weight: .medium))
-                }
-                .foregroundColor(DS.Colors.textTertiary)
-            }
-            .buttonStyle(.plain)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
             .pointerCursor()
+        }
+        .help(companionManager.sentScreenImagesReviewMode.explanationForSettings)
+    }
+
+    /// On by default: card numbers, keys, codes, password manager windows
+    /// and notification banners are covered on the Mac before any image is
+    /// uploaded. See SensitiveScreenAreaDetector.swift.
+    private var hideSensitiveInfoToggleRow: some View {
+        PanelToggleRow(
+            systemImageName: "lock",
+            title: "Hide secrets before sending",
+            helpText: companionManager.isHidingSensitiveInfoBeforeSending
+                ? "Cards, keys, codes and password apps are covered on your Mac"
+                : "Images are sent as captured",
+            isOn: Binding(
+                get: { companionManager.isHidingSensitiveInfoBeforeSending },
+                set: { companionManager.setHidingSensitiveInfoBeforeSending($0) }
+            )
+        )
+    }
+
+    /// Off by default: Clicky decides on the Mac which screen or window each
+    /// question needs and sends only that. On: every display is sent in
+    /// full on every question, the way Clicky worked before.
+    private var alwaysSendAllScreensToggleRow: some View {
+        PanelToggleRow(
+            systemImageName: "rectangle.on.rectangle",
+            title: "Always send all my screens",
+            helpText: companionManager.isAlwaysSendingAllScreens
+                ? "Every screen goes with every question"
+                : "Only the screen or window a question needs",
+            isOn: Binding(
+                get: { companionManager.isAlwaysSendingAllScreens },
+                set: { companionManager.setAlwaysSendingAllScreens($0) }
+            )
+        )
+    }
+
+    /// Apps and websites whose windows are left out of every screenshot
+    /// (not just covered). Collapsed to one row; "Edit" shows the list.
+    /// See ScreenCaptureExclusion.swift.
+    @ViewBuilder
+    private var neverSendListSection: some View {
+        PanelRow(
+            systemImageName: "hand.raised",
+            title: "Never send these apps or sites",
+            subtitle: "\(companionManager.neverSendListEntries.count) left out, plus private windows"
+        ) {
+            PanelLinkButton(title: isNeverSendListExpanded ? "Done" : "Edit") {
+                isNeverSendListExpanded.toggle()
+            }
+        }
+
+        if isNeverSendListExpanded {
+            neverSendListEditor
+        }
+    }
+
+    private var neverSendListEditor: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            let isNeverSendEntryInputEmpty = neverSendEntryInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+            HStack(spacing: 6) {
+                TextField("App name or website, like chase.com", text: $neverSendEntryInput)
+                    .panelTextFieldStyle()
+                    .onSubmit {
+                        addTypedNeverSendEntry()
+                    }
+
+                PanelCompactButton(title: "Add", isEnabled: !isNeverSendEntryInputEmpty) {
+                    addTypedNeverSendEntry()
+                }
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(companionManager.neverSendListEntries, id: \.self) { neverSendEntry in
+                        NeverSendListEntryRow(
+                            neverSendEntry: neverSendEntry,
+                            onRemove: {
+                                companionManager.removeNeverSendListEntry(neverSendEntry)
+                            }
+                        )
+                    }
+                }
+            }
+            .frame(maxHeight: 150)
+
+            HStack {
+                Text("Browser tabs are matched by their address.")
+                    .font(ClickyPanelStyle.rowSubtitleFont)
+                    .foregroundColor(ClickyPanelStyle.tertiaryText)
+                Spacer()
+                PanelLinkButton(title: "Reset", isQuiet: true) {
+                    companionManager.resetNeverSendListToDefaults()
+                }
+            }
+        }
+        .padding(.leading, ClickyPanelStyle.rowHorizontalPadding + 26)
+        .padding(.trailing, ClickyPanelStyle.rowHorizontalPadding)
+        .padding(.bottom, 4)
+    }
+
+    private func addTypedNeverSendEntry() {
+        companionManager.addNeverSendListEntry(neverSendEntryInput)
+        neverSendEntryInput = ""
+    }
+
+    // MARK: - Other Settings
+
+    private var otherSettingsSection: some View {
+        PanelSection(title: nil) {
+            drawingSoundsToggleRow
+        }
+    }
+
+    /// Off by default: soft sounds as Clicky draws on screen. See
+    /// ScreenDrawingPenSound in ScreenDrawingConductor.swift.
+    private var drawingSoundsToggleRow: some View {
+        PanelToggleRow(
+            systemImageName: "pencil.and.scribble",
+            title: "Drawing sounds",
+            helpText: "Soft pen sounds while Clicky draws on screen",
+            isOn: Binding(
+                get: { companionManager.isPlayingDrawingSounds },
+                set: { companionManager.setPlayingDrawingSounds($0) }
+            )
+        )
+    }
+
+    private var showClickyCursorToggleRow: some View {
+        PanelSection(title: nil) {
+            PanelToggleRow(
+                systemImageName: "cursorarrow",
+                title: "Show Clicky",
+                helpText: nil,
+                isOn: Binding(
+                    get: { companionManager.isClickyCursorEnabled },
+                    set: { companionManager.setClickyCursorEnabled($0) }
+                )
+            )
+        }
+    }
+
+    private var speechToTextProviderRow: some View {
+        PanelRow(systemImageName: "mic", title: "Speech to Text") {
+            Text(companionManager.buddyDictationManager.transcriptionProviderDisplayName)
+                .font(.system(size: 12))
+                .foregroundColor(ClickyPanelStyle.secondaryText)
+        }
+    }
+
+    // MARK: - Setup (onboarding and permissions)
+
+    @ViewBuilder
+    private var setupSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            setupIntroText
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
+
+            if !companionManager.allPermissionsGranted {
+                panelSeparator
+
+                PanelSection(title: "Permissions") {
+                    microphonePermissionRow
+                    accessibilityPermissionRow
+                    screenRecordingPermissionRow
+
+                    if companionManager.hasScreenRecordingPermission {
+                        screenContentPermissionRow
+                    }
+                }
+            }
+
+            if !companionManager.hasCompletedOnboarding && companionManager.allPermissionsGranted {
+                startButton
+                    .padding(.horizontal, ClickyPanelStyle.listInset)
+                    .padding(.bottom, 10)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var setupIntroText: some View {
+        if companionManager.allPermissionsGranted && !companionManager.hasSubmittedEmail {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Drop your email to get started.")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(ClickyPanelStyle.primaryText)
+                Text("If I keep building this, I'll keep you in the loop.")
+                    .font(.system(size: 12))
+                    .foregroundColor(ClickyPanelStyle.secondaryText)
+            }
+        } else if companionManager.allPermissionsGranted {
+            Text("You're all set. Hit Start to meet Clicky.")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(ClickyPanelStyle.primaryText)
+        } else if companionManager.hasCompletedOnboarding {
+            // Permissions were revoked after onboarding — tell user to re-grant
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Permissions needed")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(ClickyPanelStyle.primaryText)
+                Text("Some permissions were revoked. Grant all four below to keep using Clicky.")
+                    .font(.system(size: 12))
+                    .foregroundColor(ClickyPanelStyle.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Hi, this is Clicky.")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(ClickyPanelStyle.primaryText)
+
+                Text("An AI buddy that helps you learn stuff as you use your computer.")
+                    .font(.system(size: 12))
+                    .foregroundColor(ClickyPanelStyle.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text("Nothing runs in the background. Clicky will only take a screenshot when you press the hot key. So, you can give that permission in peace. If you are still sus, eh, I can't do much there champ.")
+                    .font(.system(size: 12))
+                    .foregroundColor(ClickyPanelStyle.tertiaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    // MARK: - Email + Start Button
+
+    @ViewBuilder
+    private var startButton: some View {
+        if !companionManager.hasSubmittedEmail {
+            let isEmailInputEmpty = emailInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+            VStack(spacing: 8) {
+                TextField("Enter your email", text: $emailInput)
+                    .panelTextFieldStyle()
+                    .padding(.horizontal, ClickyPanelStyle.rowHorizontalPadding - ClickyPanelStyle.listInset)
+
+                PanelPrimaryButton(title: "Submit", isEnabled: !isEmailInputEmpty) {
+                    companionManager.submitEmail(emailInput)
+                }
+            }
+        } else {
+            PanelPrimaryButton(title: "Start") {
+                companionManager.triggerOnboarding()
+            }
+        }
+    }
+
+    // MARK: - Permissions
+
+    private var microphonePermissionRow: some View {
+        PanelRow(systemImageName: "mic", title: "Microphone") {
+            if companionManager.hasMicrophonePermission {
+                PermissionGrantedLabel()
+            } else {
+                PanelCompactButton(title: "Grant") {
+                    // Triggers the native macOS microphone permission dialog on
+                    // first attempt. If already denied, opens System Settings.
+                    let status = AVCaptureDevice.authorizationStatus(for: .audio)
+                    if status == .notDetermined {
+                        AVCaptureDevice.requestAccess(for: .audio) { _ in }
+                    } else {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var accessibilityPermissionRow: some View {
+        PanelRow(systemImageName: "hand.point.up.left", title: "Accessibility") {
+            if companionManager.hasAccessibilityPermission {
+                PermissionGrantedLabel()
+            } else {
+                HStack(spacing: 4) {
+                    PanelLinkButton(title: "Find App", isQuiet: true) {
+                        // Reveals the app in Finder so the user can drag it into
+                        // the Accessibility list if it doesn't appear automatically
+                        // (common with unsigned dev builds).
+                        WindowPositionManager.revealAppInFinder()
+                        WindowPositionManager.openAccessibilitySettings()
+                    }
+                    PanelCompactButton(title: "Grant") {
+                        // Triggers the system accessibility prompt (AXIsProcessTrustedWithOptions)
+                        // on first attempt, then opens System Settings on subsequent attempts.
+                        WindowPositionManager.requestAccessibilityPermission()
+                    }
+                }
+            }
+        }
+    }
+
+    private var screenRecordingPermissionRow: some View {
+        let isGranted = companionManager.hasScreenRecordingPermission
+        return PanelRow(
+            systemImageName: "rectangle.dashed.badge.record",
+            title: "Screen Recording",
+            subtitle: isGranted
+                ? "Only takes a screenshot when you use the hotkey"
+                : "Quit and reopen after granting"
+        ) {
+            if isGranted {
+                PermissionGrantedLabel()
+            } else {
+                PanelCompactButton(title: "Grant") {
+                    // Triggers the native macOS screen recording prompt on first
+                    // attempt (auto-adds app to the list), then opens System Settings
+                    // on subsequent attempts.
+                    WindowPositionManager.requestScreenRecordingPermission()
+                }
+            }
+        }
+    }
+
+    private var screenContentPermissionRow: some View {
+        PanelRow(systemImageName: "macwindow", title: "Screen Content") {
+            if companionManager.hasScreenContentPermission {
+                PermissionGrantedLabel()
+            } else {
+                PanelCompactButton(title: "Grant") {
+                    companionManager.requestScreenContentPermission()
+                }
+            }
+        }
+    }
+
+    // MARK: - Action Bar (footer)
+
+    /// Raycast-style action bar: quiet actions on the left, Quit on the right.
+    private var actionBar: some View {
+        HStack(spacing: 2) {
+            if isReadyToUse {
+                PanelActionBarButton(systemImageName: "bubble.left.and.text.bubble.right", title: "Feedback") {
+                    if let url = URL(string: "https://github.com/Vamsi-027/clicky/issues") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                .help("Bugs, ideas, anything — open an issue on GitHub")
+            }
 
             if companionManager.hasCompletedOnboarding {
-                Spacer()
-
-                Button(action: {
+                PanelActionBarButton(systemImageName: "play.circle", title: "Replay intro") {
                     companionManager.replayOnboarding()
-                }) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "play.circle")
-                            .font(.system(size: 11, weight: .medium))
-                        Text("Watch Onboarding Again")
-                            .font(.system(size: 12, weight: .medium))
-                    }
-                    .foregroundColor(DS.Colors.textTertiary)
                 }
-                .buttonStyle(.plain)
-                .pointerCursor()
             }
+
+            Spacer()
+
+            PanelActionBarButton(systemImageName: "power", title: "Quit") {
+                NSApp.terminate(nil)
+            }
+        }
+        .padding(.horizontal, ClickyPanelStyle.listInset)
+        .padding(.vertical, 5)
+        .background(ClickyPanelStyle.actionBarFill)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(ClickyPanelStyle.separator)
+                .frame(height: 1)
         }
     }
 
     // MARK: - Visual Helpers
 
-    private var panelBackground: some View {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(DS.Colors.background)
-            .shadow(color: Color.black.opacity(0.5), radius: 20, x: 0, y: 10)
-            .shadow(color: Color.black.opacity(0.3), radius: 4, x: 0, y: 2)
+    private var panelSeparator: some View {
+        Rectangle()
+            .fill(ClickyPanelStyle.separator)
+            .frame(height: 1)
     }
 
-    private var statusDotColor: Color {
-        if !companionManager.isOverlayVisible {
-            return DS.Colors.textTertiary
-        }
-        switch companionManager.voiceState {
-        case .idle:
-            return DS.Colors.success
-        case .listening:
-            return DS.Colors.blue400
-        case .processing, .responding:
-            return DS.Colors.blue400
+    /// Translucent system material under a white wash: it picks up a hint
+    /// of the desktop like Raycast's window while staying white.
+    private var panelBackground: some View {
+        ZStack {
+            PanelVisualEffectBackground()
+            ClickyPanelStyle.panelWhiteWash
         }
     }
 
@@ -1313,20 +771,464 @@ struct CompanionPanelView: View {
         }
         switch companionManager.voiceState {
         case .idle:
-            return "Active"
+            return "Ready"
         case .listening:
             return "Listening"
         case .processing:
-            return "Processing"
+            return "Thinking"
         case .responding:
-            return "Responding"
+            return "Talking"
         }
     }
 
 }
 
+// MARK: - Panel Building Blocks
+
+/// Clicky's blue cursor triangle, the same shape and tilt as the cursor on
+/// screen. It gives a small hop when hovered and breathes while Clicky is
+/// listening or answering, so the panel feels alive without decoration.
+struct ClickyBrandMark: View {
+    let voiceState: CompanionVoiceState
+
+    @State private var isHovering: Bool = false
+    @State private var isBreathingOut: Bool = false
+
+    private var isVoiceBusy: Bool {
+        voiceState != .idle
+    }
+
+    var body: some View {
+        Triangle()
+            .fill(ClickyPanelStyle.brandBlue)
+            .frame(width: 13, height: 13)
+            .rotationEffect(.degrees(isHovering ? -35 + 18 : -35))
+            .offset(y: isHovering ? -1.5 : 0)
+            .scaleEffect(isVoiceBusy && isBreathingOut ? 1.18 : 1.0)
+            .frame(width: 18, height: 18)
+            .animation(.spring(response: 0.3, dampingFraction: 0.5), value: isHovering)
+            .onHover { isHoveringNow in
+                isHovering = isHoveringNow
+            }
+            .onAppear {
+                updateBreathing()
+            }
+            .onChange(of: voiceState) { _ in
+                updateBreathing()
+            }
+            .accessibilityHidden(true)
+    }
+
+    private func updateBreathing() {
+        if isVoiceBusy {
+            withAnimation(.easeInOut(duration: 0.6).repeatForever(autoreverses: true)) {
+                isBreathingOut = true
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) {
+                isBreathingOut = false
+            }
+        }
+    }
+}
+
+/// A small group of rows with an optional quiet title, inset from the panel
+/// edge so row highlights float inside it.
+private struct PanelSection<SectionContent: View>: View {
+    let title: String?
+    @ViewBuilder let content: () -> SectionContent
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let title {
+                Text(title)
+                    .font(ClickyPanelStyle.sectionTitleFont)
+                    .foregroundColor(ClickyPanelStyle.tertiaryText)
+                    .padding(.horizontal, ClickyPanelStyle.rowHorizontalPadding)
+                    .padding(.top, 2)
+                    .padding(.bottom, 2)
+            }
+            content()
+        }
+        .padding(.horizontal, ClickyPanelStyle.listInset)
+        .padding(.vertical, 6)
+    }
+}
+
+/// One list row: a small monochrome icon, a title (and an optional second
+/// line), and a control on the right. The whole row gets a soft rounded
+/// highlight on hover, like Raycast's list.
+private struct PanelRow<TrailingAccessory: View>: View {
+    let systemImageName: String
+    let title: String
+    var subtitle: String? = nil
+    @ViewBuilder let trailingAccessory: () -> TrailingAccessory
+
+    @State private var isHovering: Bool = false
+
+    var body: some View {
+        PanelRowLayout(
+            systemImageName: systemImageName,
+            title: title,
+            subtitle: subtitle,
+            trailingAccessory: trailingAccessory
+        )
+        .background(
+            RoundedRectangle(cornerRadius: ClickyPanelStyle.rowCornerRadius, style: .continuous)
+                .fill(isHovering ? ClickyPanelStyle.rowHoverFill : Color.clear)
+        )
+        .onHover { isHoveringNow in
+            isHovering = isHoveringNow
+        }
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+    }
+}
+
+/// The shared layout of a row, used by plain rows and switch rows.
+private struct PanelRowLayout<TrailingAccessory: View>: View {
+    let systemImageName: String
+    let title: String
+    let subtitle: String?
+    @ViewBuilder let trailingAccessory: () -> TrailingAccessory
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: systemImageName)
+                .font(ClickyPanelStyle.rowIconFont)
+                .foregroundColor(ClickyPanelStyle.secondaryText)
+                .frame(width: 16)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(ClickyPanelStyle.rowTitleFont)
+                    .foregroundColor(ClickyPanelStyle.primaryText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                if let subtitle {
+                    Text(subtitle)
+                        .font(ClickyPanelStyle.rowSubtitleFont)
+                        .foregroundColor(ClickyPanelStyle.tertiaryText)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            trailingAccessory()
+        }
+        .padding(.horizontal, ClickyPanelStyle.rowHorizontalPadding)
+        .padding(.vertical, 5)
+        .frame(minHeight: ClickyPanelStyle.rowMinimumHeight)
+        .contentShape(Rectangle())
+    }
+}
+
+/// A row with a switch. Clicking anywhere on the row flips the switch, the
+/// way Raycast and System Settings rows behave. The longer explanation that
+/// used to sit under the title is a tooltip now, to keep the list calm.
+private struct PanelToggleRow: View {
+    let systemImageName: String
+    let title: String
+    let helpText: String?
+    @Binding var isOn: Bool
+
+    @State private var isHovering: Bool = false
+
+    var body: some View {
+        Button(action: {
+            isOn.toggle()
+        }) {
+            PanelRowLayout(systemImageName: systemImageName, title: title, subtitle: nil) {
+                Toggle("", isOn: $isOn)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .labelsHidden()
+                    .tint(ClickyPanelStyle.brandBlue)
+                    // The row button handles every click, so the switch
+                    // never flips twice from one click.
+                    .allowsHitTesting(false)
+            }
+        }
+        .buttonStyle(PanelRowButtonStyle(isHovering: isHovering))
+        .onHover { isHoveringNow in
+            isHovering = isHoveringNow
+        }
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .pointerCursor()
+        .help(helpText ?? "")
+    }
+}
+
+/// Hover and pressed highlight for whole-row buttons.
+private struct PanelRowButtonStyle: ButtonStyle {
+    let isHovering: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                RoundedRectangle(cornerRadius: ClickyPanelStyle.rowCornerRadius, style: .continuous)
+                    .fill(
+                        configuration.isPressed
+                            ? ClickyPanelStyle.rowPressedFill
+                            : (isHovering ? ClickyPanelStyle.rowHoverFill : Color.clear)
+                    )
+            )
+    }
+}
+
+/// The current value of a pop-up menu, shown on the right of its row with
+/// the up-and-down chevron macOS uses for pop-up buttons.
+private struct PanelMenuLabel: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(text)
+                .font(.system(size: 12))
+                .foregroundColor(ClickyPanelStyle.secondaryText)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundColor(ClickyPanelStyle.tertiaryText)
+        }
+    }
+}
+
+/// One key of the push-to-talk shortcut, drawn as a small keycap.
+private struct ShortcutKeycap: View {
+    let keyText: String
+
+    var body: some View {
+        Text(keyText)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundColor(ClickyPanelStyle.primaryText)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(ClickyPanelStyle.keycapFill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(Color.black.opacity(0.06), lineWidth: 0.5)
+            )
+    }
+}
+
+/// A short line of explanation inside a section.
+private struct PanelNote: View {
+    let text: String
+    var color: Color = ClickyPanelStyle.tertiaryText
+
+    var body: some View {
+        Text(text)
+            .font(ClickyPanelStyle.rowSubtitleFont)
+            .foregroundColor(color)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, ClickyPanelStyle.rowHorizontalPadding)
+            .padding(.vertical, 3)
+    }
+}
+
+/// "Granted" on a permission row.
+private struct PermissionGrantedLabel: View {
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "checkmark")
+                .font(.system(size: 10, weight: .bold))
+            Text("Granted")
+                .font(.system(size: 12))
+        }
+        .foregroundColor(ClickyPanelStyle.tertiaryText)
+    }
+}
+
+/// A text button in Clicky blue (or quiet grey) with a soft hover fill.
+private struct PanelLinkButton: View {
+    let title: String
+    var isQuiet: Bool = false
+    let action: () -> Void
+
+    @State private var isHovering: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(isQuiet ? ClickyPanelStyle.secondaryText : ClickyPanelStyle.brandBlueForText)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isHovering ? ClickyPanelStyle.rowHoverFill : Color.clear)
+                )
+        }
+        .buttonStyle(.plain)
+        .onHover { isHoveringNow in
+            isHovering = isHoveringNow
+        }
+        .pointerCursor()
+    }
+}
+
+/// The one filled button a screen gets (Continue with ChatGPT, Start…):
+/// Clicky blue, full width, slightly darker while pressed.
+private struct PanelPrimaryButton: View {
+    let title: String
+    var isEnabled: Bool = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 30)
+        }
+        .buttonStyle(PanelFilledButtonStyle(cornerRadius: 8))
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1 : 0.45)
+        .pointerCursor(isEnabled: isEnabled)
+        .padding(.horizontal, ClickyPanelStyle.rowHorizontalPadding - ClickyPanelStyle.listInset)
+        .padding(.vertical, 4)
+    }
+}
+
+/// A small filled button that sits on the right of a row or next to a
+/// field (Grant, Save, Add).
+private struct PanelCompactButton: View {
+    let title: String
+    var isEnabled: Bool = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 10)
+                .frame(height: 24)
+        }
+        .buttonStyle(PanelFilledButtonStyle(cornerRadius: 6))
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1 : 0.45)
+        .pointerCursor(isEnabled: isEnabled)
+    }
+}
+
+struct PanelFilledButtonStyle: ButtonStyle {
+    let cornerRadius: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(configuration.isPressed ? ClickyPanelStyle.brandBlueForTextPressed : ClickyPanelStyle.brandBlueForText)
+            )
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
+/// A quiet icon-and-title button in the bottom action bar.
+private struct PanelActionBarButton: View {
+    let systemImageName: String
+    let title: String
+    let action: () -> Void
+
+    @State private var isHovering: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: systemImageName)
+                    .font(.system(size: 11))
+                Text(title)
+                    .font(.system(size: 12))
+            }
+            .foregroundColor(isHovering ? ClickyPanelStyle.primaryText : ClickyPanelStyle.secondaryText)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isHovering ? ClickyPanelStyle.rowHoverFill : Color.clear)
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { isHoveringNow in
+            isHovering = isHoveringNow
+        }
+        .pointerCursor()
+    }
+}
+
+/// The round close button in the header.
+struct PanelIconButton: View {
+    let systemImageName: String
+    let helpText: String
+    let action: () -> Void
+
+    @State private var isHovering: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImageName)
+                .font(.system(size: 9, weight: .bold))
+                .foregroundColor(isHovering ? ClickyPanelStyle.primaryText : ClickyPanelStyle.tertiaryText)
+                .frame(width: 20, height: 20)
+                .background(
+                    Circle()
+                        .fill(isHovering ? ClickyPanelStyle.rowPressedFill : ClickyPanelStyle.rowHoverFill)
+                )
+        }
+        .buttonStyle(.plain)
+        .onHover { isHoveringNow in
+            isHovering = isHoveringNow
+        }
+        .pointerCursor()
+        .help(helpText)
+    }
+}
+
+private extension View {
+    /// White field with a thin edge and a blue focus ring, used for the
+    /// email, API key and never-send fields.
+    func panelTextFieldStyle() -> some View {
+        self
+            .textFieldStyle(.plain)
+            .font(.system(size: 12))
+            .foregroundColor(ClickyPanelStyle.primaryText)
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(ClickyPanelStyle.fieldFill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(ClickyPanelStyle.fieldEdge, lineWidth: 1)
+            )
+    }
+}
+
+/// NSVisualEffectView behind the panel so it is translucent like a native
+/// menu or Raycast's window. Always the light appearance.
+struct PanelVisualEffectBackground: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let visualEffectView = NSVisualEffectView()
+        visualEffectView.material = .popover
+        visualEffectView.blendingMode = .behindWindow
+        visualEffectView.state = .active
+        visualEffectView.appearance = NSAppearance(named: .aqua)
+        return visualEffectView
+    }
+
+    func updateNSView(_ visualEffectView: NSVisualEffectView, context: Context) {}
+}
+
 /// One entry of the "Never send these apps or sites" list, with a remove
-/// button that brightens on hover.
+/// button that darkens on hover.
 private struct NeverSendListEntryRow: View {
     let neverSendEntry: String
     let onRemove: () -> Void
@@ -1337,12 +1239,12 @@ private struct NeverSendListEntryRow: View {
         HStack(spacing: 6) {
             Image(systemName: NeverSendList.isWebsiteEntry(neverSendEntry) ? "globe" : "app")
                 .font(.system(size: 10))
-                .foregroundColor(DS.Colors.textTertiary)
+                .foregroundColor(ClickyPanelStyle.tertiaryText)
                 .frame(width: 14)
 
             Text(neverSendEntry)
                 .font(.system(size: 12))
-                .foregroundColor(DS.Colors.textSecondary)
+                .foregroundColor(ClickyPanelStyle.secondaryText)
                 .lineLimit(1)
                 .truncationMode(.middle)
 
@@ -1351,11 +1253,11 @@ private struct NeverSendListEntryRow: View {
             Button(action: onRemove) {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .semibold))
-                    .foregroundColor(isHoveringRemoveButton ? DS.Colors.textPrimary : DS.Colors.textTertiary)
+                    .foregroundColor(isHoveringRemoveButton ? ClickyPanelStyle.primaryText : ClickyPanelStyle.tertiaryText)
                     .frame(width: 18, height: 18)
                     .background(
                         Circle()
-                            .fill(Color.white.opacity(isHoveringRemoveButton ? 0.12 : 0))
+                            .fill(isHoveringRemoveButton ? ClickyPanelStyle.rowHoverFill : Color.clear)
                     )
             }
             .buttonStyle(.plain)

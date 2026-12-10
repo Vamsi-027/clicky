@@ -111,20 +111,27 @@ struct SentScreenImageEditorView: View {
     var body: some View {
         let pictureSizeInPoints = fittedPictureSizeInPoints
 
-        VStack(alignment: .leading, spacing: 10) {
-            editingToolsRow
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                editingToolsRow
 
-            editablePicture(pictureSizeInPoints: pictureSizeInPoints)
+                editablePicture(pictureSizeInPoints: pictureSizeInPoints)
 
-            Text(instructionForSelectedTool)
-                .font(.system(size: 11))
-                .foregroundColor(DS.Colors.textTertiary)
+                Text(instructionForSelectedTool)
+                    .font(.system(size: 11))
+                    .foregroundColor(ClickyPanelStyle.secondaryText)
 
-            if automaticallyHiddenAreaCount > 0 {
-                automaticallyHiddenAreasRow
+                if automaticallyHiddenAreaCount > 0 {
+                    automaticallyHiddenAreasRow
+                }
             }
+            .padding(.horizontal, 14)
+            .padding(.top, 12)
+            .padding(.bottom, 14)
 
-            finishButtonsRow
+            ClickyStripActionBar {
+                finishButtonsRowContent
+            }
         }
     }
 
@@ -193,7 +200,7 @@ struct SentScreenImageEditorView: View {
                     .frame(width: pictureSizeInPoints.width, height: pictureSizeInPoints.height)
                     .allowsHitTesting(false)
                 Rectangle()
-                    .stroke(Color.white, lineWidth: 1.5)
+                    .stroke(ClickyPanelStyle.brandBlue, lineWidth: 2)
                     .frame(width: cropAreaInPicture.width, height: cropAreaInPicture.height)
                     .offset(x: cropAreaInPicture.minX, y: cropAreaInPicture.minY)
                     .allowsHitTesting(false)
@@ -218,10 +225,10 @@ struct SentScreenImageEditorView: View {
             }
         }
         .frame(width: pictureSizeInPoints.width, height: pictureSizeInPoints.height, alignment: .topLeading)
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .stroke(DS.Colors.borderSubtle, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(ClickyPanelStyle.panelEdge, lineWidth: 1)
         )
         .contentShape(Rectangle())
         // Crosshair over the picture says "drag here to mark an area".
@@ -267,21 +274,19 @@ struct SentScreenImageEditorView: View {
         return HStack(spacing: 8) {
             Image(systemName: isShowingAutomaticallyHiddenAreas ? "lock.open" : "lock.fill")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundColor(DS.Colors.warningText)
+                .foregroundColor(ClickyPanelStyle.warningText)
 
             Text(isShowingAutomaticallyHiddenAreas
                  ? "\(areaWord) that looked private will be sent uncovered"
                  : "Clicky hid \(areaWord) that looked private (amber edges)")
                 .font(.system(size: 11))
-                .foregroundColor(DS.Colors.textSecondary)
+                .foregroundColor(ClickyPanelStyle.secondaryText)
 
             Spacer(minLength: 8)
 
-            Button(isShowingAutomaticallyHiddenAreas ? "Hide again" : "Send uncovered") {
+            ClickyQuietButton(title: isShowingAutomaticallyHiddenAreas ? "Hide again" : "Send uncovered") {
                 editorState.toggleShowingAutomaticallyHiddenAreas()
             }
-            .dsSecondaryButtonStyle(isFullWidth: false)
-            .pointerCursor()
         }
     }
 
@@ -298,75 +303,124 @@ struct SentScreenImageEditorView: View {
 
     private var editingToolsRow: some View {
         HStack(spacing: 8) {
+            ClickyBrandMark(voiceState: .idle)
+
             Text(editorState.descriptionForUser)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(DS.Colors.textSecondary)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(ClickyPanelStyle.primaryText)
                 .lineLimit(1)
 
             Spacer(minLength: 16)
 
-            editingToolButton(tool: .hideArea, title: "Hide area", systemImageName: "rectangle.fill")
-            editingToolButton(tool: .crop, title: "Crop", systemImageName: "crop")
-
-            Button(action: { editorState.undoLastEdit() }) {
-                Image(systemName: "arrow.uturn.backward")
-                    .font(.system(size: 11, weight: .semibold))
+            // Hide area / Crop as one segmented switch, like a native
+            // segmented control: a grey track with the chosen tool raised
+            // in white.
+            HStack(spacing: 2) {
+                editingToolSegment(tool: .hideArea, title: "Hide area", systemImageName: "rectangle.fill")
+                editingToolSegment(tool: .crop, title: "Crop", systemImageName: "crop")
             }
-            .dsIconButtonStyle(size: 26, tooltip: "Undo")
-            .disabled(editorState.earlierEditsForUndo.isEmpty)
-            .pointerCursor(isEnabled: !editorState.earlierEditsForUndo.isEmpty)
+            .padding(2)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(ClickyPanelStyle.keycapFill)
+            )
 
-            Button(action: { editorState.removeAllEdits() }) {
-                Image(systemName: "arrow.counterclockwise")
-                    .font(.system(size: 11, weight: .semibold))
+            HStack(spacing: 2) {
+                SentScreenImageEditorIconButton(
+                    systemImageName: "arrow.uturn.backward",
+                    helpText: "Undo",
+                    isEnabled: !editorState.earlierEditsForUndo.isEmpty
+                ) {
+                    editorState.undoLastEdit()
+                }
+
+                SentScreenImageEditorIconButton(
+                    systemImageName: "arrow.counterclockwise",
+                    helpText: "Start over",
+                    isEnabled: editorState.currentEdits.hasUserMadeEdits
+                ) {
+                    editorState.removeAllEdits()
+                }
             }
-            .dsIconButtonStyle(size: 26, tooltip: "Start over")
-            .disabled(!editorState.currentEdits.hasUserMadeEdits)
-            .pointerCursor(isEnabled: editorState.currentEdits.hasUserMadeEdits)
         }
     }
 
-    private func editingToolButton(
+    private func editingToolSegment(
         tool: SentScreenImageEditingTool,
         title: String,
         systemImageName: String
     ) -> some View {
         let isSelected = editorState.selectedEditingTool == tool
-        return Button(action: { editorState.selectedEditingTool = tool }) {
-            Label(title, systemImage: systemImageName)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundColor(isSelected ? DS.Colors.textPrimary : DS.Colors.textTertiary)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isSelected ? DS.Colors.surface4 : Color.clear)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .stroke(isSelected ? DS.Colors.borderStrong : DS.Colors.borderSubtle, lineWidth: 1)
-                )
-                .contentShape(Rectangle())
+        return Button(action: {
+            withAnimation(.easeOut(duration: 0.12)) {
+                editorState.selectedEditingTool = tool
+            }
+        }) {
+            HStack(spacing: 5) {
+                Image(systemName: systemImageName)
+                    .font(.system(size: 10, weight: .medium))
+                Text(title)
+                    .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+            }
+            .foregroundColor(isSelected ? ClickyPanelStyle.primaryText : ClickyPanelStyle.secondaryText)
+            .padding(.horizontal, 10)
+            .frame(height: 22)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isSelected ? Color.white : Color.clear)
+                    .shadow(color: Color.black.opacity(isSelected ? 0.12 : 0), radius: 1, y: 0.5)
+            )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .pointerCursor()
     }
 
-    private var finishButtonsRow: some View {
-        HStack(spacing: 8) {
-            Spacer(minLength: 8)
+    @ViewBuilder
+    private var finishButtonsRowContent: some View {
+        Spacer(minLength: 16)
 
-            Button("Cancel") { onCancelEditing() }
-                .dsSecondaryButtonStyle(isFullWidth: false)
-                .pointerCursor()
+        ClickyQuietButton(title: "Cancel") { onCancelEditing() }
 
-            Button(editorState.isQuestionAlreadySent ? "Ask again with this image" : "Done") {
-                onFinishEditing(editorState.currentEdits)
-            }
-            .dsPrimaryButtonStyle(isFullWidth: false)
-            .keyboardShortcut(.defaultAction)
-            .pointerCursor()
+        ClickyFilledButton(
+            title: editorState.isQuestionAlreadySent ? "Ask again with this image" : "Done",
+            showsReturnKeyHint: true
+        ) {
+            onFinishEditing(editorState.currentEdits)
         }
+        .keyboardShortcut(.defaultAction)
+    }
+}
+
+/// Undo and Start over: a plain glyph that gets a grey rounded fill on hover,
+/// like the toolbar buttons in Raycast and Arc.
+private struct SentScreenImageEditorIconButton: View {
+    let systemImageName: String
+    let helpText: String
+    let isEnabled: Bool
+    let action: () -> Void
+
+    @State private var isHovering: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImageName)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundColor(isHovering && isEnabled ? ClickyPanelStyle.primaryText : ClickyPanelStyle.secondaryText)
+                .frame(width: 26, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isHovering && isEnabled ? ClickyPanelStyle.rowHoverFill : Color.clear)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1 : 0.4)
+        .onHover { isHoveringNow in
+            isHovering = isHoveringNow
+        }
+        .pointerCursor(isEnabled: isEnabled)
+        .help(helpText)
     }
 }
 
