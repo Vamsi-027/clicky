@@ -321,6 +321,10 @@ final class PageTourController {
     /// event stream they can arrive without the tag), not the user's.
     private var lastOwnScrollPostDate = Date.distantPast
     private static let ownScrollEchoWindowInSeconds: TimeInterval = 0.8
+    /// Where the user's pointer was before Clicky moved it over the page
+    /// (scrolling through the event stream reaches only the window under
+    /// the pointer). Nil when the pointer wasn't moved.
+    private var pointerLocationBeforeMovingOverPage: CGPoint?
     /// Called once when the user scrolls during the tour.
     var onUserScrolled: (() -> Void)?
 
@@ -435,6 +439,7 @@ final class PageTourController {
     /// or `maximumScreenCount`. Leaves the page back at the top.
     func readAheadThroughPage() async throws -> [PageTourCapturedScreen] {
         let readAheadStartDate = Date()
+        defer { movePointerBackIfMoved() }
         let pageAreaHeight = pageAreaFrameInCoreGraphicsCoordinates.height
         let scrollStepInPoints = (pageAreaHeight * Self.scrollStepShareOfPageAreaHeight).rounded()
 
@@ -552,6 +557,7 @@ final class PageTourController {
     /// follow it. 0 when it couldn't be measured.
     @discardableResult
     func scrollPage(to scrollPosition: PageTourScrollPosition) async -> CGFloat {
+        defer { movePointerBackIfMoved() }
         let scrollDistance = scrollPosition.pageOffsetFromTopInPoints - currentPageOffsetFromTopInPoints
         if scrollPosition.pageOffsetFromTopInPoints == 0 {
             // The top of the page: one long push up always gets there,
@@ -650,10 +656,37 @@ final class PageTourController {
             case .toBrowserProcess:
                 scrollEvent.postToPid(browserProcessIdentifier)
             case .toEventStream:
+                movePointerOverPageAreaIfNeeded()
                 scrollEvent.post(tap: .cgSessionEventTap)
             }
             remainingPoints -= pointsInThisEvent
         }
+    }
+
+    /// Scroll events in the event stream go to the window under the
+    /// pointer, not to the spot written in the event, so the pointer has to
+    /// be over the page (in the first tests the pointer sat on Xcode on the
+    /// other display and the page never moved). Moved back afterwards by
+    /// `movePointerBackIfMoved`.
+    private func movePointerOverPageAreaIfNeeded() {
+        guard let currentPointerLocation = CGEvent(source: nil)?.location else { return }
+        let pageAreaInsetFromEdges = pageAreaFrameInCoreGraphicsCoordinates.insetBy(dx: 8, dy: 8)
+        guard !pageAreaInsetFromEdges.contains(currentPointerLocation) else { return }
+        if pointerLocationBeforeMovingOverPage == nil {
+            pointerLocationBeforeMovingOverPage = currentPointerLocation
+            print("📜 Page tour: moved the pointer over the page so \(browserApplicationName) gets the scrolling")
+        }
+        let pageAreaCenter = CGPoint(x: pageAreaFrameInCoreGraphicsCoordinates.midX, y: pageAreaFrameInCoreGraphicsCoordinates.midY)
+        CGWarpMouseCursorPosition(pageAreaCenter)
+        // Without this the pointer freezes for a moment after a warp.
+        CGAssociateMouseAndMouseCursorPosition(1)
+    }
+
+    private func movePointerBackIfMoved() {
+        guard let pointerLocationBeforeMovingOverPage else { return }
+        self.pointerLocationBeforeMovingOverPage = nil
+        CGWarpMouseCursorPosition(pointerLocationBeforeMovingOverPage)
+        CGAssociateMouseAndMouseCursorPosition(1)
     }
 
     /// Captures a moment apart until two captures in a row match (smooth
