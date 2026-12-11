@@ -341,6 +341,11 @@ final class CompanionManager: ObservableObject {
     /// The page tour of the current answer, if it is one: scrolls the page
     /// for scrollTo(n), and stops the answer if the user scrolls.
     private var activePageTour: PageTourController?
+    /// A click-along walkthrough in progress, if any: waits for the user's
+    /// click on each step's target and asks for the next step (see
+    /// ClickAlongWalkthrough.swift). Survives push-to-talk, so "next" or
+    /// "i can't find it" go to the same walkthrough.
+    private var activeClickAlongWalkthrough: ClickAlongWalkthrough?
 
     private static let playDrawingSoundsUserDefaultsKey = "playDrawingSounds"
 
@@ -782,6 +787,8 @@ final class CompanionManager: ObservableObject {
     func stopScreenDrawingAndEraseMarks() {
         activeScreenDrawingConductor?.cancel()
         activeScreenDrawingConductor = nil
+        // A walkthrough target kept its ring up; let this erase go through.
+        screenDrawingCanvas.keepsMarksUntilErased = false
         screenDrawingCanvas.eraseAllMarks()
         activePageTour?.stopWatchingForUserScrolls()
         activePageTour = nil
@@ -1202,6 +1209,19 @@ final class CompanionManager: ObservableObject {
     say("or press command option c anytime")
     ```
 
+    guiding step by step:
+    when the user asks how to do something that takes more than one click in an app on screen (for example "how do i make a new branch in xcode" or "how do i share this doc"), guide them one click at a time instead of describing every step up front. reply with only the first step: one or two short say lines, then one of these:
+    - target(x, y, width, height, "label")  rings the one control to click now and waits for the user to click it. clicky then looks at the screen again and asks you for the next step. x, y is the control's top-left corner, like ring.
+    - waitForUser("what to do")  instead of target, for a step done by hand, like typing a name. clicky waits until they press return or say next.
+    - done("closing words")  when the task is already finished.
+    only one target per reply, and don't also ring or point at the same control. for a one-click answer or a question that isn't a task, draw as usual without target.
+
+    example, user asks how to make a new branch in xcode:
+    ```draw
+    say("let's do it together. open the source control menu up top")
+    target(262, 2, 100, 18, "source control")
+    ```
+
     when you're not showing anything, reply in plain speech (no block), and if one quick point would help, you may instead end a plain reply with [POINT:x,y:label], or [POINT:x,y:label:screenN] for another screen. if nothing to show, end with [POINT:none].
     """
 
@@ -1212,7 +1232,26 @@ final class CompanionManager: ObservableObject {
     /// the spinner/processing state until TTS audio begins playing.
     /// Claude's response may include a [POINT:x,y:label] tag which triggers
     /// the buddy to fly to that element on screen.
-    private func sendTranscriptToClaudeWithScreenshot(transcript: String) {
+    private func sendTranscriptToClaudeWithScreenshot(transcript: String, walkthroughStepQuestion: String? = nil) {
+        // During a walkthrough, what the user says belongs to it: "stop"
+        // ends it, "next" goes on after a hand step, anything else ("i
+        // can't find it") goes to the model with the walkthrough's goal.
+        if walkthroughStepQuestion == nil, let activeClickAlongWalkthrough {
+            switch WalkthroughVoiceCommand.classify(transcript) {
+            case .stop:
+                stopWalkthroughNow(reason: "the user said \"\(transcript)\"", spokenGoodbye: "okay, stopping here.")
+            case .continueToNextStep:
+                var manualStepHint: String?
+                if case .waitingForUser(let hint) = activeClickAlongWalkthrough.waitingState {
+                    manualStepHint = hint
+                }
+                continueWalkthrough(after: .userContinued(manualStepHint: manualStepHint))
+            case .other:
+                continueWalkthrough(after: .userSaid(spokenWords: transcript))
+            }
+            return
+        }
+
         currentResponseTask?.cancel()
         speechSynthesisProvider.stopPlayback()
         stopScreenDrawingAndEraseMarks()
@@ -1248,7 +1287,9 @@ final class CompanionManager: ObservableObject {
                 // every part of it (see PageTour.swift).
                 var pageTour: PageTourController?
                 var pageTourScreenCaptures: [CompanionScreenCapture]?
+                let isWalkthroughStep = walkthroughStepQuestion != nil
                 let isAskingForPageTour = screenHighlightGesture == nil
+                    && !isWalkthroughStep
                     && PageTourRequestDetector.isAskingForPageTour(transcript)
                 print(isAskingForPageTour
                       ? "📜 Page tour: \"\(transcript)\" is about the whole page, looking for a browser page to read"
@@ -1333,6 +1374,14 @@ final class CompanionManager: ObservableObject {
                         snapshot: screenContextSnapshot,
                         reasonForLogs: "\"Always send all my screens\" is on"
                     )
+                } else if isWalkthroughStep {
+                    // The next step is on the screen the user just clicked
+                    // on (the mouse is there). The whole display, so a menu
+                    // or dialog that just opened is in the picture too.
+                    screenContextDecision = ScreenContextDecider.cursorDisplayDecision(
+                        snapshot: screenContextSnapshot,
+                        reasonForLogs: "walkthrough step: the screen the user is working on"
+                    )
                 } else {
                     screenContextDecision = screenContextDecider.decide(
                         transcript: transcript,
@@ -1390,7 +1439,7 @@ final class CompanionManager: ObservableObject {
 
                 // For a highlight, add what was marked and the text read
                 // there to the question, and let the model search the web.
-                var questionForModel = transcript
+                var questionForModel = walkthroughStepQuestion ?? transcript
                 var highlightNoteForSystemPrompt = ""
                 if isHighlightQuestion, let screenHighlightGesture {
                     var highlightedTextLines = await collectHighlightedText(
@@ -1406,7 +1455,7 @@ final class CompanionManager: ObservableObject {
                         }
                     }
                     guard !Task.isCancelled else { return }
-                    questionForModel = transcript + Self.highlightDetailsForUserPrompt(
+                    questionForModel = questionForModel + Self.highlightDetailsForUserPrompt(
                         screenHighlightGesture: screenHighlightGesture,
                         highlightedTextLines: highlightedTextLines
                     )
@@ -1419,6 +1468,8 @@ final class CompanionManager: ObservableObject {
                     highlightNoteForSystemPrompt: highlightNoteForSystemPrompt,
                     pageTourNoteForSystemPrompt: pageTour == nil ? "" : Self.pageTourNoteForSystemPrompt,
                     pageTour: pageTour,
+                    walkthroughNoteForSystemPrompt: isWalkthroughStep ? WalkthroughPrompt.systemPromptNote : "",
+                    isWalkthroughStep: isWalkthroughStep,
                     isHighlightQuestion: isHighlightQuestion,
                     historyForAPI: historyForAPI,
                     chatProvider: chatProvider,
@@ -1457,6 +1508,8 @@ final class CompanionManager: ObservableObject {
             // being spoken, so they don't overlap the error message.
             speechSynthesisProvider.stopPlayback()
             stopScreenDrawingAndEraseMarks()
+            // A walkthrough can't go on without its next step.
+            endWalkthrough(reason: "the request failed")
             if let setupError = error as? BuddyChatProviderSetupError {
                 // Something the user can fix, like signing in or adding
                 // a key, so tell them what to do.
@@ -1491,6 +1544,12 @@ final class CompanionManager: ObservableObject {
         /// The page tour that took the images, if any. It scrolls the page
         /// while the answer plays.
         let pageTour: PageTourController?
+        /// Explains the walkthrough's next-step reply; else empty.
+        let walkthroughNoteForSystemPrompt: String
+        /// A next-step request in a walkthrough (after a click or "next"),
+        /// not a question of its own: kept out of the history, which gets
+        /// one summary when the walkthrough ends.
+        let isWalkthroughStep: Bool
         let isHighlightQuestion: Bool
         let historyForAPI: [(userPlaceholder: String, assistantResponse: String)]
         let chatProvider: any BuddyChatProvider
@@ -1523,6 +1582,7 @@ final class CompanionManager: ObservableObject {
             systemPrompt: Self.companionVoiceResponseSystemPrompt
                 + preparedCompanionQuestion.highlightNoteForSystemPrompt
                 + preparedCompanionQuestion.pageTourNoteForSystemPrompt
+                + preparedCompanionQuestion.walkthroughNoteForSystemPrompt
                 + Self.screenContextNoteForSystemPrompt(
                     sentScreenCaptures: screenCaptures,
                     sendsLessThanEveryFullDisplay: preparedCompanionQuestion.sendsLessThanEveryFullDisplay,
@@ -1580,6 +1640,7 @@ final class CompanionManager: ObservableObject {
                 systemPrompt: Self.companionVoiceResponseSystemPrompt
                     + preparedCompanionQuestion.highlightNoteForSystemPrompt
                     + preparedCompanionQuestion.pageTourNoteForSystemPrompt
+                    + preparedCompanionQuestion.walkthroughNoteForSystemPrompt
                     + Self.screenContextNoteForSystemPrompt(
                         sentScreenCaptures: screenCaptures,
                         sendsLessThanEveryFullDisplay: everyFullDisplayQuestion.sendsLessThanEveryFullDisplay,
@@ -1604,12 +1665,22 @@ final class CompanionManager: ObservableObject {
         if screenDrawingConductor.isDrawingReply {
             let spokenTextForHistory = await screenDrawingConductor.finishDrawingReply(fullResponseText: fullResponseText)
             guard !Task.isCancelled else { return }
+            handleWalkthroughStepEnding(
+                screenDrawingConductor.walkthroughStepEnding,
+                ofAnswerTo: preparedCompanionQuestion
+            )
             await finishAnsweredQuestion(
                 preparedCompanionQuestion,
                 spokenTextForHistory: spokenTextForHistory,
                 speechStream: speechStream
             )
             return
+        }
+
+        // A plain reply in the middle of a walkthrough has no next step,
+        // so the walkthrough is over.
+        if preparedCompanionQuestion.isWalkthroughStep {
+            handleWalkthroughStepEnding(nil, ofAnswerTo: preparedCompanionQuestion)
         }
 
         // Parse the [POINT:...] tag from Claude's response
@@ -1707,6 +1778,13 @@ final class CompanionManager: ObservableObject {
     ) async {
         let spokenText = spokenTextForHistory
 
+        // Walkthrough steps get one summary entry when the walkthrough
+        // ends instead of one entry per click.
+        if preparedCompanionQuestion.isWalkthroughStep {
+            await waitForFirstAudio(of: speechStream)
+            return
+        }
+
         // Save this exchange to conversation history (with the point tag
         // stripped so it doesn't confuse future context)
         conversationHistory.append((
@@ -1724,9 +1802,13 @@ final class CompanionManager: ObservableObject {
 
         ClickyAnalytics.trackAIResponseReceived(response: spokenText)
 
-        // The reply is already being spoken sentence by sentence. Keep
-        // this task (and the processing state) alive until the first
-        // sentence actually starts playing.
+        await waitForFirstAudio(of: speechStream)
+    }
+
+    /// The reply is already being spoken sentence by sentence. Keeps the
+    /// answer's task (and the processing state) alive until the first
+    /// sentence actually starts playing.
+    private func waitForFirstAudio(of speechStream: any BuddySpeechStream) async {
         do {
             try await speechStream.waitUntilFirstAudioStarts()
         } catch is CancellationError {
@@ -1737,6 +1819,143 @@ final class CompanionManager: ObservableObject {
             ClickyAnalytics.trackTTSError(error: error.localizedDescription)
             print("⚠️ Speech synthesis error: \(error)")
         }
+    }
+
+    // MARK: - Click-Along Walkthrough
+
+    /// After a drawing reply: starts or continues a walkthrough when the
+    /// reply ends with target(...) or waitForUser(...), ends it on done(...),
+    /// and also ends it when a next-step reply had neither (nil).
+    private func handleWalkthroughStepEnding(
+        _ walkthroughStepEnding: WalkthroughStepEnding?,
+        ofAnswerTo preparedCompanionQuestion: PreparedCompanionQuestion
+    ) {
+        guard let walkthroughStepEnding else {
+            if preparedCompanionQuestion.isWalkthroughStep {
+                endWalkthrough(reason: "the reply had no next step")
+            }
+            return
+        }
+
+        switch walkthroughStepEnding {
+        case .finished:
+            endWalkthrough(reason: "finished")
+        case .waitForClick, .waitForUser:
+            let clickAlongWalkthrough = activeClickAlongWalkthrough
+                ?? startClickAlongWalkthrough(goal: preparedCompanionQuestion.transcript)
+            guard clickAlongWalkthrough.shownStepCount < ClickAlongWalkthrough.maximumStepCount else {
+                endWalkthrough(reason: "reached \(ClickAlongWalkthrough.maximumStepCount) steps")
+                speakWalkthroughLine("that's a lot of steps, so i'll stop guiding here. ask me again to keep going.")
+                return
+            }
+            clickAlongWalkthrough.startWaiting(for: walkthroughStepEnding)
+        }
+    }
+
+    private func startClickAlongWalkthrough(goal: String) -> ClickAlongWalkthrough {
+        let clickAlongWalkthrough = ClickAlongWalkthrough(goal: goal)
+        clickAlongWalkthrough.shouldIgnoreClicks = { [weak self] in
+            self?.buddyDictationManager.isDictationInProgress ?? false
+        }
+        clickAlongWalkthrough.onClickChecked = { [weak self] walkthroughEvent in
+            self?.continueWalkthrough(after: walkthroughEvent)
+        }
+        clickAlongWalkthrough.onUserPressedReturn = { [weak self] manualStepHint in
+            self?.continueWalkthrough(after: .userContinued(manualStepHint: manualStepHint))
+        }
+        clickAlongWalkthrough.onEscapePressed = { [weak self] in
+            self?.stopWalkthroughNow(reason: "the user pressed Escape", spokenGoodbye: nil)
+        }
+        clickAlongWalkthrough.onWaitedLong = { [weak self] waitingState in
+            switch waitingState {
+            case .waitingForClick(let walkthroughClickTarget):
+                let targetName = walkthroughClickTarget.label.map { "the circled \($0)" } ?? "the circled spot"
+                self?.speakWalkthroughLine("i'm still here. click \(targetName) when you're ready, or say stop.")
+            case .waitingForUser:
+                self?.speakWalkthroughLine("take your time. press return or say next when you're done.")
+            case .busy:
+                break
+            }
+        }
+        activeClickAlongWalkthrough = clickAlongWalkthrough
+        print("🧭 Walkthrough: started for \"\(goal)\"")
+        return clickAlongWalkthrough
+    }
+
+    /// Something happened (a click, Return, the user spoke): take a fresh
+    /// look at the screen and ask the model for the next step.
+    private func continueWalkthrough(after walkthroughEvent: WalkthroughEvent) {
+        guard let clickAlongWalkthrough = activeClickAlongWalkthrough else { return }
+        clickAlongWalkthrough.markBusy()
+        let nextStepQuestion = WalkthroughPrompt.questionForModel(
+            goal: clickAlongWalkthrough.goal,
+            completedStepDescriptions: clickAlongWalkthrough.completedStepDescriptions,
+            latestEvent: walkthroughEvent,
+            nextStepNumber: clickAlongWalkthrough.shownStepCount + 1
+        )
+        clickAlongWalkthrough.recordCompletedStep(walkthroughEvent)
+        print("🧭 Walkthrough: \(WalkthroughPrompt.eventDescription(walkthroughEvent)); asking for step \(clickAlongWalkthrough.shownStepCount + 1)")
+
+        // Bring the blue cursor back if it faded out while the user worked,
+        // so the spinner shows while the next step is prepared.
+        transientHideTask?.cancel()
+        transientHideTask = nil
+        if !isClickyCursorEnabled && !isOverlayVisible {
+            overlayWindowManager.hasShownOverlayBefore = true
+            overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
+            isOverlayVisible = true
+        }
+        clearDetectedElementLocation()
+
+        sendTranscriptToClaudeWithScreenshot(
+            transcript: clickAlongWalkthrough.goal,
+            walkthroughStepQuestion: nextStepQuestion
+        )
+    }
+
+    /// Ends the walkthrough right away (Escape, "stop"): the step being
+    /// spoken or prepared stops too.
+    private func stopWalkthroughNow(reason: String, spokenGoodbye: String?) {
+        guard activeClickAlongWalkthrough != nil else { return }
+        currentResponseTask?.cancel()
+        speechSynthesisProvider.stopPlayback()
+        clearDetectedElementLocation()
+        stopScreenDrawingAndEraseMarks()
+        endWalkthrough(reason: reason)
+        voiceState = .idle
+        if let spokenGoodbye {
+            speakWalkthroughLine(spokenGoodbye)
+        }
+        scheduleTransientHideIfNeeded()
+    }
+
+    /// Stops watching clicks and keys, lets a waiting target ring fade, and
+    /// adds one history entry for the whole walkthrough. The reply being
+    /// spoken (for example the done line) keeps playing.
+    private func endWalkthrough(reason: String) {
+        guard let clickAlongWalkthrough = activeClickAlongWalkthrough else { return }
+        clickAlongWalkthrough.stop()
+        activeClickAlongWalkthrough = nil
+        screenDrawingCanvas.keepsMarksUntilErased = false
+
+        conversationHistory.append((
+            userTranscript: "(walkthrough of \"\(clickAlongWalkthrough.goal)\")",
+            assistantResponse: WalkthroughPrompt.historySummary(
+                completedStepDescriptions: clickAlongWalkthrough.completedStepDescriptions,
+                endReason: reason
+            )
+        ))
+        if conversationHistory.count > 10 {
+            conversationHistory.removeFirst(conversationHistory.count - 10)
+        }
+        print("🧭 Walkthrough: ended (\(reason)) after \(clickAlongWalkthrough.shownStepCount) step(s) in \(Int(Date().timeIntervalSince(clickAlongWalkthrough.startDate))) s")
+    }
+
+    /// A short line from Clicky itself (not the model), in the usual voice.
+    private func speakWalkthroughLine(_ spokenLine: String) {
+        let walkthroughLineSpeechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: {})
+        walkthroughLineSpeechStream.pushText(spokenLine)
+        walkthroughLineSpeechStream.finishInput()
     }
 
     // MARK: - Hiding Secrets Before Sending
