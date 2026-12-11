@@ -212,6 +212,9 @@ nonisolated enum TaskReplayWaitKind: Equatable, Sendable {
     /// nil when unknown. When it starts on the selected item (a file that
     /// is different each time), the ring goes on whatever is selected now.
     case dragAndLetGo(releaseOffsetFromPress: CGSize?, startsOnSelectedItem: Bool)
+    /// Scrolling "up", "down", "left" or "right"; finishes once the user
+    /// has scrolled that way and paused (or says next).
+    case scroll(direction: String)
 }
 
 extension TaskReplayWaitKind {
@@ -321,6 +324,8 @@ nonisolated enum TaskReplayPlanner {
                 waitKind = .pressKeys(keysText: recordedStep.shortcutText ?? "")
             case .keyPress:
                 waitKind = .pressKeys(keysText: recordedStep.keyName ?? "")
+            case .scroll:
+                waitKind = .scroll(direction: recordedStep.scrollDirection ?? "down")
             }
 
             let spokenInstruction = spokenInstructionWithNotes(
@@ -429,6 +434,8 @@ nonisolated enum TaskReplaySpeech {
             instruction += returnFinishesIt ? ", then press return" : ", then say next"
         case .pressKeys, .dragAndLetGo:
             break
+        case .scroll:
+            instruction += ", and i'll go on once you've scrolled"
         }
 
         return wordsForSymbols(in: instruction)
@@ -1016,6 +1023,13 @@ final class TaskReplay {
     /// Accessibility search for the current step, cancelled when the step
     /// changes or the replay ends.
     var locateTask: Task<Void, Never>?
+    /// The windows on screen when the current step was shown, to tell
+    /// whether the step opened a new one (TaskReplayStepCheck).
+    var windowNumbersWhenStepStarted: Set<CGWindowID> = []
+    /// The step check already sent the user back once on this step; the
+    /// next attempt goes on whatever happens, so a check that's wrong for
+    /// this app can't trap the replay.
+    var hasRepeatedCurrentStepAfterFailedCheck = false
 
     init(savedTask: RecordedTask) {
         self.savedTask = savedTask
@@ -1044,11 +1058,57 @@ final class TaskReplay {
         locateTask?.cancel()
         locateTask = nil
         currentStepPlanIndex += 1
+        hasRepeatedCurrentStepAfterFailedCheck = false
     }
 
     func cancel() {
         locateTask?.cancel()
         locateTask = nil
+    }
+}
+
+// MARK: - Did The Step Work
+
+/// After a step's click, compares what the recording saw happen (a menu
+/// opening, a new window, another app coming forward) with what is on
+/// screen now. Only signals that hold in any app are used: window titles
+/// are not compared, since they often carry a file or item name.
+nonisolated enum TaskReplayStepCheck {
+
+    /// What the recording expected that isn't there, in words for the
+    /// voice ("a menu"); nil when the step looks done or there's nothing
+    /// to check.
+    static func missingResult(
+        expectedAfterClick: RecordedAfterClickObservation?,
+        recordedApplicationName: String?,
+        windowNumbersWhenStepStarted: Set<CGWindowID>,
+        windowsNow: [OnScreenWindowSummary],
+        frontApplicationNameNow: String?
+    ) -> String? {
+        guard let expectedAfterClick else { return nil }
+        if expectedAfterClick.menuOpened {
+            let isMenuOpenNow = windowsNow.contains { $0.windowLayer == OnScreenWindowList.popUpMenuWindowLayer }
+            return isMenuOpenNow ? nil : "a menu"
+        }
+        if !expectedAfterClick.newWindowTitles.isEmpty {
+            let hasNewWindowNow = windowsNow.contains {
+                !windowNumbersWhenStepStarted.contains($0.windowNumber) && $0.windowLayer == 0
+            }
+            if !hasNewWindowNow { return "a new window" }
+        }
+        // The step brought another app forward (a file opening in its app).
+        if let expectedFrontApplicationName = expectedAfterClick.frontApplicationNameAfterClick,
+           let recordedApplicationName,
+           expectedFrontApplicationName != recordedApplicationName,
+           let frontApplicationNameNow,
+           frontApplicationNameNow != expectedFrontApplicationName {
+            return expectedFrontApplicationName + " opening"
+        }
+        return nil
+    }
+
+    static func spokenRetryLine(missingResult: String) -> String {
+        "hmm, last time that brought up \(missingResult), and i don't see it. try that step again, or say next if it worked."
     }
 }
 

@@ -300,6 +300,13 @@ final class ClickAlongWalkthrough {
     /// (the recorded shortcut, Tab, Escape…). Set per step by
     /// `startWaiting(for:finishingKeyPress:)`; returns true for the key.
     private var finishingKeyPressMatcher: ((_ keyCode: UInt16, _ modifierFlags: NSEvent.ModifierFlags, _ charactersIgnoringModifiers: String?) -> Bool)?
+    /// A hand step that finishes by scrolling this way ("down"), then pausing.
+    private var finishingScrollDirection: String?
+    private var scrolledDistanceTowardFinishingDirection: Double = 0
+    private var scrollPauseTask: Task<Void, Never>?
+    /// Scrolling this far the right way, then stopping, finishes the step.
+    private static let scrollDistanceThatFinishesStepInPoints: Double = 60
+    private static let scrollPauseThatFinishesStepInSeconds: Double = 0.7
 
     private var eventMonitors: [Any] = []
     private var nudgeTask: Task<Void, Never>?
@@ -314,9 +321,13 @@ final class ClickAlongWalkthrough {
     /// hand step, checked before Escape and Return.
     func startWaiting(
         for stepEnding: WalkthroughStepEnding,
-        finishingKeyPress: ((_ keyCode: UInt16, _ modifierFlags: NSEvent.ModifierFlags, _ charactersIgnoringModifiers: String?) -> Bool)? = nil
+        finishingKeyPress: ((_ keyCode: UInt16, _ modifierFlags: NSEvent.ModifierFlags, _ charactersIgnoringModifiers: String?) -> Bool)? = nil,
+        finishingScrollDirection: String? = nil
     ) {
         finishingKeyPressMatcher = finishingKeyPress
+        self.finishingScrollDirection = finishingScrollDirection
+        scrolledDistanceTowardFinishingDirection = 0
+        scrollPauseTask?.cancel()
         switch stepEnding {
         case .waitForClick(let walkthroughClickTarget):
             waitingState = .waitingForClick(walkthroughClickTarget)
@@ -384,6 +395,16 @@ final class ClickAlongWalkthrough {
             eventMonitors.append(mouseUpMonitor)
         }
 
+        if let scrollWheelMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel, handler: { [weak self] scrollEvent in
+            let horizontalDeltaInPoints = Double(scrollEvent.hasPreciseScrollingDeltas ? scrollEvent.scrollingDeltaX : scrollEvent.scrollingDeltaX * 10)
+            let verticalDeltaInPoints = Double(scrollEvent.hasPreciseScrollingDeltas ? scrollEvent.scrollingDeltaY : scrollEvent.scrollingDeltaY * 10)
+            MainActor.assumeIsolated {
+                self?.handleScroll(horizontalDeltaInPoints: horizontalDeltaInPoints, verticalDeltaInPoints: verticalDeltaInPoints)
+            }
+        }) {
+            eventMonitors.append(scrollWheelMonitor)
+        }
+
         if let keyDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] keyDownEvent in
             let pressedKeyCode = keyDownEvent.keyCode
             let pressedModifierFlags = keyDownEvent.modifierFlags
@@ -403,6 +424,32 @@ final class ClickAlongWalkthrough {
     private static let escapeKeyCode: UInt16 = 53
     private static let returnKeyCode: UInt16 = 36
     private static let keypadEnterKeyCode: UInt16 = 76
+
+    /// A scroll step: count scrolling the recorded way (content deltas,
+    /// see TaskRecordingScrollRules), and finish once it pauses.
+    private func handleScroll(horizontalDeltaInPoints: Double, verticalDeltaInPoints: Double) {
+        guard case .waitingForUser(let manualStepHint) = waitingState,
+              let finishingScrollDirection else { return }
+        let distanceTowardDirection: Double
+        switch finishingScrollDirection {
+        case "up": distanceTowardDirection = verticalDeltaInPoints
+        case "left": distanceTowardDirection = horizontalDeltaInPoints
+        case "right": distanceTowardDirection = -horizontalDeltaInPoints
+        default: distanceTowardDirection = -verticalDeltaInPoints
+        }
+        guard distanceTowardDirection > 0 else { return }
+        scrolledDistanceTowardFinishingDirection += distanceTowardDirection
+        guard scrolledDistanceTowardFinishingDirection >= Self.scrollDistanceThatFinishesStepInPoints else { return }
+        scrollPauseTask?.cancel()
+        scrollPauseTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.scrollPauseThatFinishesStepInSeconds * 1_000_000_000))
+            guard !Task.isCancelled, let self,
+                  case .waitingForUser = self.waitingState else { return }
+            self.markBusy()
+            print("🧭 Walkthrough: scrolled \(finishingScrollDirection), going on to the next step")
+            self.onUserPressedReturn?(manualStepHint)
+        }
+    }
 
     private func handleKeyDown(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags, charactersIgnoringModifiers: String?) {
         if case .waitingForUser(let manualStepHint) = waitingState,
