@@ -2081,6 +2081,9 @@ final class CompanionManager: ObservableObject {
         case .note(let noteText):
             guard !noteText.isEmpty else { return }
             activeTaskRecorder.addSpokenNote(noteText)
+            // Without this, a note looks like it was ignored: nothing else
+            // on screen changes when it is saved.
+            speakWalkthroughLine("noted.")
         }
     }
 
