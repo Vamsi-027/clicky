@@ -104,7 +104,7 @@
         <li>“What does this error mean?”</li>
         <li>“Where’s the export button?”</li>
         <li>“Walk me through this page.”</li>
-        <li>“Is this email a scam?”</li>
+        <li data-show="scam">“Is this email a scam?”</li>
         <li>“Who is this guy?” <span class="asks__how">circled a face</span></li>
         <li>“How do I turn off previews?”</li>
         <li>“Replay send invoice.”</li>
@@ -116,7 +116,7 @@
   <section class="tricks" id="what" aria-labelledby="tricks-title">
     <div class="container">
       <div class="head">
-        <h2 id="tricks-title">Five tricks, zero tutorials</h2>
+        <h2 id="tricks-title">Five tricks, <span data-show="zero">zero tutorials</span></h2>
         <p class="lead">It looks at your screen when it needs to, then answers with a voice and a pen.</p>
       </div>
       <div class="bento">
@@ -131,7 +131,7 @@
             <li data-step><span class="replay__n">1</span>Open Invoices</li>
             <li data-step><span class="replay__n">2</span>Click New invoice</li>
             <li data-step><span class="replay__n">3</span>Pick the client</li>
-            <li data-step><span class="replay__n">4</span>Press Send</li>
+            <li data-step data-show="send"><span class="replay__n">4</span>Press Send</li>
             <li class="replay__wait" aria-hidden="true">your turn, I’ll wait</li>
           </ol>
         </article>
@@ -241,6 +241,14 @@
   </div>
 </footer>
 
+<div class="page-ink" data-page-ink aria-hidden="true"></div>
+<div class="buddy" data-buddy aria-hidden="true">
+  <svg viewBox="0 0 120 120">
+    <path class="mascot__body" d="M60 14 104 96H16Z"/>
+    <g class="mascot__eyes"><circle cx="48" cy="70" r="11"/><circle cx="72" cy="70" r="11"/><circle class="mascot__pupil" data-pupil cx="48" cy="70" r="5"/><circle class="mascot__pupil" data-pupil cx="72" cy="70" r="5"/></g>
+  </svg>
+  <span class="buddy__line" data-buddy-line></span>
+</div>
 <script src="preview.js" defer></script>
 </body>
 </html>
