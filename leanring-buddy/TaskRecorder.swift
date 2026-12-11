@@ -538,11 +538,18 @@ final class TaskRecorder {
 
         mouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .leftMouseUp, .rightMouseUp]) { [weak self] mouseEvent in
             let isMouseUp = mouseEvent.type == .leftMouseUp || mouseEvent.type == .rightMouseUp
-            let isRightClick = mouseEvent.type == .rightMouseDown || mouseEvent.modifierFlags.contains(.control)
+            // Control+Option held together is Clicky's push-to-talk: the
+            // user is talking to Clicky while clicking, not holding keys
+            // for the task, so those two keys are left out of the click
+            // (and Control doesn't turn it into a right-click).
+            let isHoldingPushToTalkShortcut = mouseEvent.modifierFlags.contains(.control)
+                && mouseEvent.modifierFlags.contains(.option)
+            let isRightClick = mouseEvent.type == .rightMouseDown
+                || (mouseEvent.modifierFlags.contains(.control) && !isHoldingPushToTalkShortcut)
             let clickCount = mouseEvent.clickCount
             let heldModifierKeysText = RecordedKeyDescription.heldModifierKeysText(
-                hasControl: mouseEvent.modifierFlags.contains(.control),
-                hasOption: mouseEvent.modifierFlags.contains(.option),
+                hasControl: mouseEvent.modifierFlags.contains(.control) && !isHoldingPushToTalkShortcut,
+                hasOption: mouseEvent.modifierFlags.contains(.option) && !isHoldingPushToTalkShortcut,
                 hasShift: mouseEvent.modifierFlags.contains(.shift),
                 hasCommand: mouseEvent.modifierFlags.contains(.command)
             )
