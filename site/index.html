@@ -25,6 +25,8 @@
     </a>
     <nav aria-label="Main">
       <ul class="slab__links">
+        <li><a href="#what">What it does</a></li>
+        <li><a href="#privacy">Privacy</a></li>
         <li><a href="https://github.com/Vamsi-027/clicky">GitHub</a></li>
       </ul>
     </nav>
@@ -56,6 +58,78 @@
       <video data-demo-video controls muted playsinline preload="metadata" src="media/clicky-demo.mp4"></video>
       <figcaption class="demo__empty" data-keep>The demo clip goes here.</figcaption>
     </figure>
+  </section>
+
+  <section class="feature container" id="what" aria-labelledby="f-point">
+    <div class="feature__text">
+      <h2 id="f-point">Points at the exact button</h2>
+      <p class="feature__lead">Ask where something is. The cursor flies there and snaps onto the real control, not a guess.</p>
+    </div>
+    <div class="stage cut" data-stage="point">
+      <p class="stage__ask">“Where do I export this as a PDF?”</p>
+      <div class="stage__toolbar">
+        <span class="chip-key">Share</span>
+        <span class="chip-key" data-target="export">Export as PDF</span>
+        <span class="chip-key">Print</span>
+        <span class="chip-key">Duplicate</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="feature container" aria-labelledby="f-draw">
+    <div class="feature__text">
+      <h2 id="f-draw">Draws while it talks</h2>
+      <p class="feature__lead">Rings, arrows, notes and checks appear in step with each sentence, so you see what it means.</p>
+    </div>
+    <div class="stage cut" data-stage="draw">
+      <p class="stage__ask">“How do I stop notification previews?”</p>
+      <ul class="stage__rows">
+        <li><span>Allow notifications</span><span class="stage__value">On</span></li>
+        <li data-target="previews"><span>Show previews</span><span class="stage__value">Always</span></li>
+        <li data-target="focus"><span>Hide during Focus</span><span class="stage__value">On</span></li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="feature container" aria-labelledby="f-circle">
+    <div class="feature__text">
+      <h2 id="f-circle">Circle it, ask about it</h2>
+      <p class="feature__lead">Hold the keys and loop around anything on screen. Clicky reads it and looks it up on the web.</p>
+    </div>
+    <div class="stage cut" data-stage="circle">
+      <p class="stage__article">The new release swaps the old cloud voice for <span data-target="kokoro">Kokoro</span>, so replies are spoken right on your Mac.</p>
+    </div>
+  </section>
+
+  <section class="feature container" aria-labelledby="f-tour">
+    <div class="feature__text">
+      <h2 id="f-tour">Walks you through a whole page</h2>
+      <p class="feature__lead">Ask about the page you’re on. Clicky reads it top to bottom, then scrolls back to each part as it explains.</p>
+    </div>
+    <div class="stage cut" data-stage="tour">
+      <div class="stage__page" data-target="page" tabindex="0" aria-label="Sample page Clicky scrolls through">
+        <h3>Maya Chen, product designer</h3>
+        <p>I design calm tools for busy teams. Currently at a small studio in Austin.</p>
+        <h3>Selected work</h3>
+        <p>Inbox for a hospital team. A budgeting app for students. A field guide for park rangers.</p>
+        <h3><span data-target="contact">Get in touch</span></h3>
+        <p>Say hi at the bottom of a long page nobody scrolls to.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="feature container" id="privacy" aria-labelledby="f-private">
+    <div class="feature__text">
+      <h2 id="f-private">Sends only what it needs</h2>
+      <p class="feature__lead">“Who is Virat Kohli?” sends no screenshot at all. Passwords and keys get covered before anything leaves your Mac.</p>
+    </div>
+    <div class="stage cut" data-stage="private">
+      <dl class="stage__fields">
+        <div><dt>Email</dt><dd>maya@example.com</dd></div>
+        <div><dt>Password</dt><dd data-target="password">hunter2-correct-horse</dd></div>
+        <div><dt>API key</dt><dd data-target="key">sk-live-4f9c2a7e81b0</dd></div>
+      </dl>
+    </div>
   </section>
 
   <section class="close container" aria-labelledby="close-title">

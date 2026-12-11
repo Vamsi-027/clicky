@@ -397,6 +397,14 @@ if (canShowBuddyCursor) {
     return placeMarkElement(spotlightMark, pageRectangleOf(element, 14));
   }
 
+  function coverOver(element) {
+    // The auto-hide box the app draws over a secret before sending.
+    const coverMark = document.createElement('div');
+    coverMark.className = 'mark mark--cover';
+    clickyPenSounds.playLineSound();
+    return placeMarkElement(coverMark, pageRectangleOf(element, 3));
+  }
+
   function eraseMark(markElement) {
     markElement.classList.add('is-gone');
     setTimeout(() => markElement.remove(), 500);
@@ -447,6 +455,71 @@ if (canShowBuddyCursor) {
         const heldNoteRectangle = pageRectangleOf(heldNote);
         arrowBetween({ x: heldNoteRectangle.left - 6, y: heldNoteRectangle.top + heldNoteRectangle.height }, { x: holdKeysPageRectangle.left + holdKeysPageRectangle.width - 10, y: holdKeysPageRectangle.top + 6 });
         await sayLine(runNumber, 'Hold control and option, ask out loud, let go.');
+      },
+    },
+    {
+      section: document.querySelector('[data-stage="point"]')?.closest('section'),
+      async explain(runNumber) {
+        const exportButton = document.querySelector('[data-target="export"]');
+        await pointBuddyAt(runNumber, exportButton);
+        ringAround(exportButton);
+        await sayLine(runNumber, 'Export as PDF is right here. I land on the real button.');
+      },
+    },
+    {
+      section: document.querySelector('[data-stage="draw"]')?.closest('section'),
+      async explain(runNumber) {
+        const previewsRow = document.querySelector('[data-target="previews"]');
+        const focusRow = document.querySelector('[data-target="focus"]');
+        await pointBuddyAt(runNumber, previewsRow);
+        ringAround(previewsRow.lastElementChild);
+        await sayLine(runNumber, 'Set Show previews to Never.', 1100);
+        const focusRowRectangle = pageRectangleOf(focusRow);
+        const focusNote = await writeNote(runNumber, { x: focusRowRectangle.left + focusRowRectangle.width * 0.42, y: focusRowRectangle.top + focusRowRectangle.height + 22 }, 'leave this one on');
+        const focusNoteRectangle = pageRectangleOf(focusNote);
+        arrowBetween({ x: focusNoteRectangle.left - 4, y: focusNoteRectangle.top + 6 }, { x: focusRowRectangle.left + focusRowRectangle.width * 0.33, y: focusRowRectangle.top + focusRowRectangle.height - 4 });
+        checkMarkAt({ x: focusRowRectangle.left + focusRowRectangle.width - 90, y: focusRowRectangle.top + 4 });
+        await sayLine(runNumber, 'And keep Hide during Focus on.');
+      },
+    },
+    {
+      section: document.querySelector('[data-stage="circle"]')?.closest('section'),
+      async explain(runNumber) {
+        const circledWord = document.querySelector('[data-target="kokoro"]');
+        const highlightLoop = ringAround(circledWord);
+        setTimeout(() => eraseMark(highlightLoop), 1300);
+        await pointBuddyAt(runNumber, circledWord);
+        await sayLine(runNumber, 'You circled Kokoro. Let me look that up…', 900);
+        const circledWordRectangle = pageRectangleOf(circledWord);
+        await writeNote(runNumber, { x: circledWordRectangle.left, y: circledWordRectangle.top + circledWordRectangle.height + 46 }, 'an open speech model that runs on your Mac');
+        await sayLine(runNumber, 'It’s a small open voice model. That’s me talking.');
+      },
+    },
+    {
+      section: document.querySelector('[data-stage="tour"]')?.closest('section'),
+      async explain(runNumber) {
+        const samplePage = document.querySelector('[data-target="page"]');
+        const contactHeading = document.querySelector('[data-target="contact"]');
+        samplePage.scrollTop = 0;
+        await pointBuddyAt(runNumber, samplePage.querySelector('h3'));
+        await sayLine(runNumber, 'Nice intro. Clear and short.', 1100);
+        samplePage.scrollTop = contactHeading.parentElement.offsetTop - samplePage.offsetTop - 16;
+        await waitDuringExplanation(runNumber, 700);
+        await pointBuddyAt(runNumber, contactHeading);
+        ringAround(contactHeading);
+        await sayLine(runNumber, 'But your contact is buried down here. Move it up top.');
+      },
+    },
+    {
+      section: document.querySelector('[data-stage="private"]')?.closest('section'),
+      async explain(runNumber) {
+        const passwordValue = document.querySelector('[data-target="password"]');
+        const keyValue = document.querySelector('[data-target="key"]');
+        await pointBuddyAt(runNumber, passwordValue);
+        coverOver(passwordValue);
+        await waitDuringExplanation(runNumber, 250);
+        coverOver(keyValue);
+        await sayLine(runNumber, 'Your password and key get covered before I send anything.');
       },
     },
     {
