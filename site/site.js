@@ -92,30 +92,6 @@ if (tryKeysButton) {
   });
 }
 
-// ── Switcher: Point / Draw / Tour a page ─────────────────────────────────────
-// Tabs move with the arrow keys. Without script every pane shows in order.
-document.querySelectorAll('[data-switch]').forEach((switchArea) => {
-  const switchTabs = [...switchArea.querySelectorAll('[role="tab"]')];
-  function selectSwitchTab(tabToSelect, shouldMoveFocus) {
-    switchTabs.forEach((switchTab) => {
-      const isSelected = switchTab === tabToSelect;
-      switchTab.setAttribute('aria-selected', String(isSelected));
-      switchTab.tabIndex = isSelected ? 0 : -1;
-      document.getElementById(switchTab.getAttribute('aria-controls')).hidden = !isSelected;
-    });
-    if (shouldMoveFocus) tabToSelect.focus();
-  }
-  switchTabs.forEach((switchTab, switchTabIndex) => {
-    switchTab.addEventListener('click', () => selectSwitchTab(switchTab, false));
-    switchTab.addEventListener('keydown', (keyboardEvent) => {
-      const stepByKey = { ArrowRight: 1, ArrowLeft: -1 }[keyboardEvent.key];
-      if (!stepByKey) return;
-      keyboardEvent.preventDefault();
-      selectSwitchTab(switchTabs[(switchTabIndex + stepByKey + switchTabs.length) % switchTabs.length], true);
-    });
-  });
-});
-
 // ── Drawing sounds ──────────────────────────────────────────────────────────
 // The same sounds the app plays as marks appear (ScreenDrawingPenSound):
 // macOS's Pop for lines, rings, arrows and checks, Tink for notes and sticky
@@ -273,7 +249,6 @@ if (canShowBuddyCursor) {
     if (!hoveredElement || !hoveredElement.closest) return '';
     if (hoveredElement.closest('[data-download]')) return 'Good choice';
     if (hoveredElement.closest('[data-try-keys]')) return 'Press and hold';
-    if (hoveredElement.closest('[role="tab"]')) return 'Click, I’ll wait';
     return '';
   }
 
@@ -456,10 +431,16 @@ if (canShowBuddyCursor) {
       section: document.querySelector('.hero'),
       async explain(runNumber) {
         await pointBuddyAt(runNumber, document.getElementById('hero-title'));
-        await sayLine(runNumber, 'Hi! I’m Clicky. Scroll down and I’ll show you what I do.', 1500);
+        await sayLine(runNumber, 'Hi! I’m Clicky. Let me show you around.', 1500);
         await pointBuddyAt(runNumber, heroDownloadButton);
         ringAround(heroDownloadButton);
         await sayLine(runNumber, 'This button gets you me. Free.');
+        const planLine = document.querySelector('.hero__plan span');
+        if (planLine) {
+          await pointBuddyAt(runNumber, planLine);
+          underlineUnder(planLine);
+          await sayLine(runNumber, 'Sign in with your ChatGPT plan, or paste your own key.');
+        }
         const holdKeysPageRectangle = pageRectangleOf(holdKeys);
         await pointBuddyAt(runNumber, holdKeys);
         const heldNote = await writeNote(runNumber, { x: holdKeysPageRectangle.left + holdKeysPageRectangle.width + 150, y: holdKeysPageRectangle.top - 34 }, 'hold, then just talk');
@@ -469,43 +450,9 @@ if (canShowBuddyCursor) {
       },
     },
     {
-      section: document.getElementById('what'),
+      section: document.getElementById('install'),
       async explain(runNumber) {
-        const replyPane = document.querySelector('.pane:not([hidden]) .graphite') || document.querySelector('.graphite');
-        const visibleReplyLine = replyPane.querySelector('.t') || replyPane;
-        const spotlightMark = spotlightOn(replyPane);
-        await pointBuddyAt(runNumber, visibleReplyLine);
-        underlineUnder(visibleReplyLine);
-        await sayLine(runNumber, 'The model answers in lines like this. I turn them into pointing and ink, like right now.', 1800);
-        eraseMark(spotlightMark);
-        await pointBuddyAt(runNumber, document.querySelector('[role="tablist"]'));
-        await sayLine(runNumber, 'Try the tabs to see me draw or tour a page.');
-      },
-    },
-    {
-      section: document.getElementById('privacy'),
-      async explain(runNumber) {
-        const firstSentRow = document.querySelector('.sent__lead td');
-        const zeroKilobytesFigure = document.querySelector('.sent .figure');
-        const highlightLoop = ringAround(firstSentRow);
-        setTimeout(() => eraseMark(highlightLoop), 1400);
-        await pointBuddyAt(runNumber, firstSentRow);
-        await sayLine(runNumber, 'Circle anything while you ask, and I’ll look it up.', 1200);
-        await pointBuddyAt(runNumber, zeroKilobytesFigure);
-        const zeroKilobytesRectangle = pageRectangleOf(zeroKilobytesFigure);
-        checkMarkAt({ x: zeroKilobytesRectangle.left - 44, y: zeroKilobytesRectangle.top - 4 });
-        await sayLine(runNumber, 'And a question like that? I send zero screenshots. Zero bytes.');
-      },
-    },
-    {
-      section: document.querySelector('.pair'),
-      async explain(runNumber) {
-        const nothingWord = document.querySelector('.statement .ink') || document.querySelector('.statement');
         const lastInstallStep = document.querySelector('.steps li:last-child');
-        const nothingRectangle = pageRectangleOf(nothingWord);
-        await pointBuddyAt(runNumber, nothingWord);
-        stickyNote({ x: nothingRectangle.left + nothingRectangle.width + 40, y: nothingRectangle.top - 10 }, 'pinky promise');
-        await sayLine(runNumber, 'I run on your ChatGPT plan or your own key. My voice stays on your Mac.');
         const lastStepRectangle = pageRectangleOf(lastInstallStep);
         await pointBuddyAt(runNumber, lastInstallStep);
         arrowBetween({ x: lastStepRectangle.left + lastStepRectangle.width * 0.82, y: lastStepRectangle.top - 60 }, { x: lastStepRectangle.left + lastStepRectangle.width * 0.5, y: lastStepRectangle.top + lastStepRectangle.height / 2 }, 'the one tricky bit');
@@ -523,14 +470,41 @@ if (canShowBuddyCursor) {
     },
   ].filter((sectionExplanation) => sectionExplanation.section);
 
+  // Sections are explained one after another, in page order, each once.
+  // On a short page several reach the screen together, so they wait their
+  // turn instead of cutting each other off. Scrolling a section fully off
+  // the screen stops its explanation, and it can be explained when it is back.
   const explainedSections = new Set();
+  const sectionsWaitingForTheirTurn = [];
+  let sectionBeingExplained = null;
   let sectionNowExplainedOrLastExplained = null;
+
+  function isSectionOnScreen(sectionExplanation) {
+    const sectionRectangle = sectionExplanation.section.getBoundingClientRect();
+    return sectionRectangle.bottom > 0 && sectionRectangle.top < window.innerHeight;
+  }
+
+  function askToExplainSection(sectionExplanation) {
+    if (!sectionExplanation || explainedSections.has(sectionExplanation)) return;
+    if (sectionBeingExplained === sectionExplanation || sectionsWaitingForTheirTurn.includes(sectionExplanation)) return;
+    sectionsWaitingForTheirTurn.push(sectionExplanation);
+    sectionsWaitingForTheirTurn.sort((first, second) => sectionExplanations.indexOf(first) - sectionExplanations.indexOf(second));
+    explainNextWaitingSection();
+  }
+
+  function explainNextWaitingSection() {
+    while (!sectionBeingExplained && sectionsWaitingForTheirTurn.length > 0) {
+      const nextSectionExplanation = sectionsWaitingForTheirTurn.shift();
+      if (isSectionOnScreen(nextSectionExplanation)) explainSection(nextSectionExplanation);
+    }
+  }
 
   async function explainSection(sectionExplanation) {
     explanationRunNumber += 1;
     const runNumber = explanationRunNumber;
     eraseAllMarks();
     explainedSections.add(sectionExplanation);
+    sectionBeingExplained = sectionExplanation;
     sectionNowExplainedOrLastExplained = sectionExplanation;
     isExplainingASection = true;
     try {
@@ -538,32 +512,53 @@ if (canShowBuddyCursor) {
       await waitDuringExplanation(runNumber, 400);
     } catch (explanationError) {
       if (!(explanationError instanceof SectionExplanationInterrupted)) throw explanationError;
-      // Cut short by scrolling on: it can be explained again when it comes back.
+      // Cut short: it can be explained again when it comes back.
       explainedSections.delete(sectionExplanation);
+      if (sectionBeingExplained === sectionExplanation) sectionBeingExplained = null;
       return;
     }
-    // Done: the marks stay to read, and the cursor goes back to the mouse.
+    // Done: the marks stay to read, and the cursor goes back to the mouse
+    // until the next section's turn.
+    sectionBeingExplained = null;
     isExplainingASection = false;
     sayInBuddyPill('');
     if (hasPointerMovedOnThePage) followThePointerAgain();
+    explainNextWaitingSection();
   }
 
-  // A section is explained once, when it reaches the middle of the screen.
-  // Scrolling on to the next one moves the explanation along with you.
+  function stopTheCurrentExplanation() {
+    explanationRunNumber += 1;
+    if (sectionBeingExplained) explainedSections.delete(sectionBeingExplained);
+    sectionBeingExplained = null;
+    isExplainingASection = false;
+    eraseAllMarks();
+    sayInBuddyPill('');
+  }
+
+  // A section asks for its turn when it reaches the middle of the screen.
   const sectionInTheMiddleObserver = new IntersectionObserver((observedEntries) => {
     observedEntries.forEach((observedEntry) => {
       if (!observedEntry.isIntersecting) return;
-      const sectionExplanation = sectionExplanations.find((candidate) => candidate.section === observedEntry.target);
-      if (sectionExplanation && !explainedSections.has(sectionExplanation)) explainSection(sectionExplanation);
+      askToExplainSection(sectionExplanations.find((candidate) => candidate.section === observedEntry.target));
     });
   }, { rootMargin: '-35% 0px -35% 0px' });
 
-  // The last band can't reach the middle of the screen, so reaching the
-  // bottom of the page counts too.
+  // A section scrolled fully off the screen stops being explained.
+  const sectionLeftTheScreenObserver = new IntersectionObserver((observedEntries) => {
+    observedEntries.forEach((observedEntry) => {
+      if (observedEntry.isIntersecting || !sectionBeingExplained || sectionBeingExplained.section !== observedEntry.target) return;
+      stopTheCurrentExplanation();
+      if (hasPointerMovedOnThePage) followThePointerAgain();
+      explainNextWaitingSection();
+    });
+  });
+
+  // The last sections can't reach the middle of a short page, so reaching
+  // the bottom asks for every section still on screen.
   window.addEventListener('scroll', () => {
     const isAtTheBottomOfThePage = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 8;
-    const lastSectionExplanation = sectionExplanations[sectionExplanations.length - 1];
-    if (isAtTheBottomOfThePage && lastSectionExplanation && !explainedSections.has(lastSectionExplanation)) explainSection(lastSectionExplanation);
+    if (!isAtTheBottomOfThePage) return;
+    sectionExplanations.filter(isSectionOnScreen).forEach(askToExplainSection);
   }, { passive: true });
 
   // Starts beside the headline, then says hi once the page has settled.
@@ -575,7 +570,10 @@ if (canShowBuddyCursor) {
   }
   requestAnimationFrame(moveBuddyTowardItsTarget);
   setTimeout(() => {
-    sectionExplanations.forEach((sectionExplanation) => sectionInTheMiddleObserver.observe(sectionExplanation.section));
+    sectionExplanations.forEach((sectionExplanation) => {
+      sectionInTheMiddleObserver.observe(sectionExplanation.section);
+      sectionLeftTheScreenObserver.observe(sectionExplanation.section);
+    });
   }, 700);
 
   // Holding the keys is asking: Clicky listens, and on letting go it
@@ -586,13 +584,12 @@ if (canShowBuddyCursor) {
       const areKeysHeldNow = tryKeysButton.classList.contains('is-held');
       buddyLineWhileHolding = areKeysHeldNow ? 'Listening…' : '';
       if (areKeysHeldNow) {
-        explanationRunNumber += 1;
-        isExplainingASection = false;
-        eraseAllMarks();
+        stopTheCurrentExplanation();
         buddyCursor.classList.add('is-on');
         sayInBuddyPill(buddyLineWhileHolding);
       } else if (wereTryKeysHeld && sectionNowExplainedOrLastExplained) {
-        explainSection(sectionNowExplainedOrLastExplained);
+        explainedSections.delete(sectionNowExplainedOrLastExplained);
+        askToExplainSection(sectionNowExplainedOrLastExplained);
       }
       wereTryKeysHeld = areKeysHeldNow;
     }).observe(tryKeysButton, { attributes: true, attributeFilter: ['class'] });

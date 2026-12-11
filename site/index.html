@@ -25,8 +25,6 @@
     </a>
     <nav aria-label="Main">
       <ul class="slab__links">
-        <li><a href="#what">What it does</a></li>
-        <li><a href="#privacy">Privacy</a></li>
         <li><a href="#install">Install</a></li>
         <li><a href="https://github.com/Vamsi-027/clicky">GitHub</a></li>
       </ul>
@@ -44,6 +42,7 @@
       <div class="hero__keys">
         <a class="key key--primary key--large" data-download href="https://github.com/Vamsi-027/clicky/releases/latest">Download for Mac</a>
       </div>
+      <p class="hero__plan"><span>Sign in with ChatGPT Plus or Pro, or bring your own API key.</span></p>
       <p class="hero__terms" data-release-meta>Free and open source. macOS 14.2 or later.</p>
       <div class="hold">
         <p class="hold__label" id="hold-label">Then hold</p>
@@ -60,78 +59,17 @@
     </figure>
   </section>
 
-  <section class="qa container" id="what" aria-labelledby="q-what">
+  <section class="qa container" id="install" aria-labelledby="q-install">
     <div class="qa__ask">
-      <h2 id="q-what">What happens when I ask?</h2>
-      <p class="qa__lead">Clicky turns the model’s plain lines into a cursor and ink.</p>
-    </div>
-    <div class="qa__object">
-      <div class="switch" data-switch>
-        <div class="tray" role="tablist" aria-label="Kinds of answer">
-          <button class="tray__key" role="tab" type="button" id="t-point" aria-controls="p-point" aria-selected="true">Point</button>
-          <button class="tray__key" role="tab" type="button" id="t-draw" aria-controls="p-draw" aria-selected="false" tabindex="-1">Draw</button>
-          <button class="tray__key" role="tab" type="button" id="t-tour" aria-controls="p-tour" aria-selected="false" tabindex="-1">Tour a page</button>
-        </div>
-        <section class="pane" role="tabpanel" id="p-point" aria-labelledby="t-point">
-<pre class="graphite cut"><code><span class="c">you: how do I export a PDF?</span>
-Under File.
-<span class="t">[POINT:612,38:Export as PDF:screen1]</span></code></pre>
-          <p class="pane__note">The cursor snaps onto the real item.</p>
-        </section>
-        <section class="pane" role="tabpanel" id="p-draw" aria-labelledby="t-draw" hidden>
-<pre class="graphite cut"><code><span class="c">```draw</span>
-say("Click Share first.")
-<span class="t">ring(1180,64,88,32,"Share")</span>
-say("Then copy the link.")
-<span class="t">arrow(1100,180,1210,140,"Copy link")</span>
-<span class="c">```</span></code></pre>
-          <p class="pane__note">Each mark is drawn while its sentence is spoken.</p>
-        </section>
-        <section class="pane" role="tabpanel" id="p-tour" aria-labelledby="t-tour" hidden>
-<pre class="graphite cut"><code><span class="c">you: walk me through this page</span>
-<span class="t">scrollTo(2)</span>
-say("Your pricing is hiding down here.")
-<span class="t">highlight(120,340,880,220)</span></code></pre>
-          <p class="pane__note">It reads the page first, then scrolls back as it explains.</p>
-        </section>
-      </div>
-    </div>
-  </section>
-
-  <section class="qa container" id="privacy" aria-labelledby="q-privacy">
-    <div class="qa__ask">
-      <h2 id="q-privacy">Does it see my whole screen?</h2>
-      <p class="qa__lead">Only what the question needs, with passwords covered.</p>
-    </div>
-    <div class="qa__object">
-      <table class="sent">
-        <thead><tr><th scope="col">You ask</th><th scope="col">Clicky sends</th></tr></thead>
-        <tbody>
-          <tr class="sent__lead"><td>“Who is Virat Kohli?”</td><td><b class="figure ink ink--ring" data-reveal>0 KB<svg viewBox="0 0 200 60" preserveAspectRatio="none" aria-hidden="true"><path d="M16 36 C 8 16, 70 4, 122 6 C 172 8, 197 22, 190 39 C 183 55, 118 58, 68 55 C 28 52, 4 43, 12 28 C 18 18, 44 10, 70 9"/></svg></b>, no screenshot</td></tr>
-          <tr><td>“What does this Xcode error mean?”</td><td>The Xcode window</td></tr>
-          <tr><td>“Which of my two screens is sharper?”</td><td>Both displays</td></tr>
-          <tr><td>You circle a word</td><td>That screen and a close-up</td></tr>
-        </tbody>
-      </table>
-    </div>
-  </section>
-
-  <div class="pair container">
-    <section class="qa qa--half" aria-labelledby="q-cost">
-      <h2 id="q-cost">What does it cost?</h2>
-      <p class="statement"><span class="ink ink--under" data-reveal>Nothing.<svg viewBox="0 0 200 20" preserveAspectRatio="none" aria-hidden="true"><path d="M4 13 C 40 4, 72 18, 106 10 S 168 5, 196 12"/></svg></span></p>
-      <p class="qa__lead">Bring your ChatGPT plan or an API key. Voice stays on your Mac.</p>
-    </section>
-    <section class="qa qa--half" id="install" aria-labelledby="q-install">
       <h2 id="q-install">Why does macOS block it?</h2>
       <p class="qa__lead">It isn’t Apple-signed yet. Do this once.</p>
-      <ol class="steps">
-        <li>Drag Clicky to Applications and open it.</li>
-        <li>macOS stops it. Click Done.</li>
-        <li>Privacy &amp; Security, Open Anyway.</li>
-      </ol>
-    </section>
-  </div>
+    </div>
+    <ol class="steps">
+      <li>Drag Clicky to Applications and open it.</li>
+      <li>macOS stops it. Click Done.</li>
+      <li>Privacy &amp; Security, Open Anyway.</li>
+    </ol>
+  </section>
 
   <section class="close container" aria-labelledby="close-title">
     <h2 id="close-title">Hold ⌃ ⌥ and ask away</h2>
