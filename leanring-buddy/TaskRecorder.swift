@@ -92,6 +92,56 @@ nonisolated enum RecordedControlReader {
         )
     }
 
+    /// A menu item chosen by letting go of the mouse is gone a moment
+    /// later, so it is read right away, on the spot, with a short wait.
+    static let menuReleaseMessagingTimeoutInSeconds: Float = 0.15
+
+    /// The menu item under the pointer the moment the mouse is released,
+    /// with the submenus it sits in ("Quick Actions" › "Convert Image").
+    /// Nil when the menu already closed or the app doesn't answer in time.
+    static func readMenuItemImmediately(atCoreGraphicsPoint releasePoint: CGPoint) -> RecordedControlTarget? {
+        let systemWideElement = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWideElement, menuReleaseMessagingTimeoutInSeconds)
+        var elementAtPoint: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(systemWideElement, Float(releasePoint.x), Float(releasePoint.y), &elementAtPoint) == .success,
+              let elementAtPoint else { return nil }
+        AXUIElementSetMessagingTimeout(elementAtPoint, menuReleaseMessagingTimeoutInSeconds)
+        guard AccessibilityElementReading.stringAttribute(kAXRoleAttribute, of: elementAtPoint) == "AXMenuItem",
+              let itemTitle = AccessibilityElementReading.stringAttribute(kAXTitleAttribute, of: elementAtPoint),
+              !itemTitle.isEmpty else { return nil }
+
+        // Walk up: menu item → menu → the item that opened that submenu → …
+        var pathFromItemUpward = [RecordedAccessibilityPathComponent(
+            role: "AXMenuItem",
+            title: itemTitle,
+            identifier: AccessibilityElementReading.stringAttribute("AXIdentifier", of: elementAtPoint).flatMap { $0.isEmpty ? nil : $0 }
+        )]
+        var currentElement = parent(of: elementAtPoint)
+        for _ in 0..<8 {
+            guard let ancestorElement = currentElement else { break }
+            AXUIElementSetMessagingTimeout(ancestorElement, menuReleaseMessagingTimeoutInSeconds)
+            let ancestorRole = AccessibilityElementReading.stringAttribute(kAXRoleAttribute, of: ancestorElement) ?? ""
+            if ancestorRole == "AXMenuItem" || ancestorRole == "AXMenuBarItem" {
+                pathFromItemUpward.append(RecordedAccessibilityPathComponent(
+                    role: ancestorRole,
+                    title: AccessibilityElementReading.stringAttribute(kAXTitleAttribute, of: ancestorElement)
+                ))
+            } else if ancestorRole == "AXMenu" {
+                pathFromItemUpward.append(RecordedAccessibilityPathComponent(role: "AXMenu"))
+            } else {
+                break
+            }
+            currentElement = parent(of: ancestorElement)
+        }
+        return RecordedControlTarget(
+            role: "AXMenuItem",
+            name: itemTitle,
+            identifier: pathFromItemUpward.first?.identifier,
+            accessibilityPath: pathFromItemUpward.reversed(),
+            frameOnScreen: AccessibilityElementReading.frameInCoreGraphicsCoordinates(of: elementAtPoint)
+        )
+    }
+
     /// The field keyboard input goes to, for "typed into field X".
     static func readFocusedField() -> RecordedControlTarget? {
         let systemWideElement = AXUIElementCreateSystemWide()
@@ -662,13 +712,17 @@ final class TaskRecorder {
             $0.windowLayer == OnScreenWindowList.popUpMenuWindowLayer && $0.frameOnScreen.contains(releasePoint)
         })
         guard isReleasedInsideOpenMenu else { return }
-        print("🎬 Task recording: a menu item was chosen by letting go of the mouse")
+        // Read the item now, before the menu closes. This briefly waits on
+        // the other app, at most menuReleaseMessagingTimeoutInSeconds a call.
+        let menuItemReadAtRelease = RecordedControlReader.readMenuItemImmediately(atCoreGraphicsPoint: releasePoint)
+        print("🎬 Task recording: a menu item was chosen by letting go of the mouse: \(menuItemReadAtRelease?.name.map { "\"\($0)\"" } ?? "couldn't read its name")")
         recordClick(
             atCoreGraphicsPoint: releasePoint,
             isRightClick: false,
             clickCount: 1,
             heldModifierKeysText: heldModifierKeysText,
-            wasChosenByReleasingMouse: true
+            wasChosenByReleasingMouse: true,
+            menuItemReadAtRelease: menuItemReadAtRelease
         )
     }
 
@@ -677,7 +731,8 @@ final class TaskRecorder {
         isRightClick: Bool,
         clickCount: Int,
         heldModifierKeysText: String?,
-        wasChosenByReleasingMouse: Bool
+        wasChosenByReleasingMouse: Bool,
+        menuItemReadAtRelease: RecordedControlTarget? = nil
     ) {
         guard isRecording else { return }
         finishTypingRun()
@@ -751,6 +806,9 @@ final class TaskRecorder {
                 // whatever was under the menu, which replay must not click.
                 if clickEvent.clickedInsideOpenMenu == true, controlReading.target?.role != "AXMenuItem" {
                     clickEvent.target = nil
+                }
+                if let menuItemReadAtRelease {
+                    clickEvent.target = menuItemReadAtRelease
                 }
                 if let windowFrameOnScreen = controlReading.windowFrameOnScreen {
                     clickEvent.clickPointInWindow = CGPoint(

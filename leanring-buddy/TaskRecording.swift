@@ -69,6 +69,14 @@ nonisolated struct RecordedControlTarget: Codable, Equatable, Sendable {
         if isSecureField {
             return "the password field"
         }
+        // A menu item inside submenus reads as "Quick Actions › Convert Image".
+        let menuItemTitlesFromTop = accessibilityPath
+            .filter { $0.role == "AXMenuItem" }
+            .compactMap(\.title)
+            .filter { !$0.isEmpty }
+        if role == "AXMenuItem", menuItemTitlesFromTop.count > 1 {
+            return "the \"\(menuItemTitlesFromTop.map { RecordedControlTarget.shortened($0, maximumCharacterCount: 40) }.joined(separator: " › "))\" menu item"
+        }
         if let name, !name.isEmpty {
             return "the \"\(RecordedControlTarget.shortened(name))\" \(roleWords)"
         }

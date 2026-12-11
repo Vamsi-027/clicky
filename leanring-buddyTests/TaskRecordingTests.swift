@@ -144,6 +144,20 @@ struct TaskRecordingTests {
         #expect(prompt.contains("letting go"))
     }
 
+    @Test func submenuItemsShowTheirMenuPath() {
+        let convertItem = RecordedControlTarget(
+            role: "AXMenuItem",
+            name: "Convert to PNG",
+            accessibilityPath: [
+                RecordedAccessibilityPathComponent(role: "AXMenu"),
+                RecordedAccessibilityPathComponent(role: "AXMenuItem", title: "Quick Actions"),
+                RecordedAccessibilityPathComponent(role: "AXMenu"),
+                RecordedAccessibilityPathComponent(role: "AXMenuItem", title: "Convert to PNG")
+            ]
+        )
+        #expect(convertItem.descriptionForPeople == "the \"Quick Actions › Convert to PNG\" menu item")
+    }
+
     @Test func textFieldsWithoutANameUseTheirLabel() {
         let branchField = RecordedControlTarget(role: "AXTextField", anchorLabelText: "Branch name", accessibilityPath: [])
         #expect(branchField.descriptionForPeople == "the field next to \"Branch name\"")
