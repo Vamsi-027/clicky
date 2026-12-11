@@ -1,6 +1,6 @@
 # Show me once: plan
 
-Status: approved by Vamsi (2026-12-10) with the default answers below. PR 1 (click-along engine) built; PRs 2 to 4 not started.
+Status: approved by Vamsi (2026-12-10) with the default answers below. PR 1 (click-along engine) and PR 2 (recording) built and tested working on Vamsi's Mac. PR 3 (replay) built in the cloud, waiting on an Xcode build. PR 4 not started.
 
 PR 1 as built, differences from the plan:
 - The next step's screenshot is the whole display the user clicked on, not one window: a menu or dialog that just opened is often outside the window, so a window crop would miss it.
@@ -53,6 +53,17 @@ This is the base layer. HeyClicky already has its own version of it (`target()` 
   - When you stop, **one** model call turns the raw events into clean steps: it merges double clicks, drops stray clicks, names each step in plain words, and marks inputs that change each time ("the amount").
   - You see the list in a small card and can rename the task, delete steps, and save.
 
+**PR 2 as built (2026-12-11)**, after the storage research:
+
+- **Files**: one folder per task, `~/Library/Application Support/Clicky/Tasks/<yyyy-MM-dd HHmmss>/`, with `events.jsonl` (each event appended the moment it is done, so a crash keeps the recording, the OpenAdapt habit), `task.json` (versioned, written on Save) and `crops/`. The same folder becomes the shareable `.clickytask` in PR 4. SQLite only if the saved list ever needs search.
+- **Layered target** (UiPath's strict → fuzzy → anchor → image idea): Accessibility path from the window with same-role sibling indexes, then role + name + AXIdentifier, then the label beside a nameless field, then the frame in the window, then the click picture.
+- **Post-click check**: 0.6 s after each click, which menus or windows appeared. Replay (PR 3) uses it to confirm a step worked.
+- **Pictures**: taken right after the click (not before: no pre-capture while the mouse moves, same as PR 1). Secret check and never-send boxes applied before writing. Password fields get none.
+- **Indicator**: a pill at the top of the screen (red dot, step count, Cancel / Done) instead of a menu bar dot.
+- **Typed text**: never saved (Vamsi's default); no switch to keep it yet.
+- **Clean-up**: text only, no pictures sent. If the reply breaks the rules (a step used twice, out of order, unknown), the automatic steps are kept.
+- Not recorded yet: drags, scrolling.
+
 ### PR 3. Replay ("help me do the expense report")
 
 - **Finding the task**: Clicky compares your words with saved task names and descriptions on the Mac (Apple's built-in sentence embedding, like the screen decision). A close match starts the replay. Otherwise the request becomes a normal question.
@@ -63,6 +74,14 @@ This is the base layer. HeyClicky already has its own version of it (`target()` 
 - Then the **click-along engine** from PR 1 takes over: ring, say the step (your spoken note if there was one), wait for the click, check it.
 - **Off track**: if the screen doesn't match the expected step (a dialog isn't open, a different page), the model gets the goal and the remaining steps and guides you back, then replay continues.
 - Pitch point: most replay steps need **no model call at all**, so it's instant, nearly free and private.
+
+### PR 3 as built
+
+- **Finding the task**: stemmed word overlap with saved task names (and the words said to start the recording), not sentence embedding. "replay", "again", "my task" lower the bar to half the name's words; without them a sentence must hold three quarters of the name and at least two of its words, so normal questions still go to the model. "What tasks do you know?" lists them.
+- **Finding each control**: Accessibility only (step 1 above), scored: identifier, exact name, label beside it, path from the window, spot in the window, window title. Unnamed context menu items are found at their recorded offset from this time's right-click. Text match (step 2) is not built.
+- **Model fallback**: the recorded step text, app, window, control description, held keys and what happened after the click, plus a screenshot of the cursor display. The recorded crop is not sent yet.
+- **Keys and typing**: shortcut and key steps finish when that key is pressed; typing waits for Return (when the recording pressed Return next) or "next". Clicky tells you to type the new value when a step "changes each time". It never types for you.
+- **After-click check**: logged only (a recorded menu opened again or not), not used to stop the replay yet.
 
 ### PR 4. Saved tasks
 

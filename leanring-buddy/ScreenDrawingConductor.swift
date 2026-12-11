@@ -69,7 +69,9 @@ enum ScreenshotCoordinateMapper {
 
     /// The screenshot the model meant: its screen number if given and
     /// valid, else the cursor's screen, else the first (maybe only) image.
-    static func screenCapture(forScreenNumber screenNumber: Int?, among screenCaptures: [CompanionScreenCapture]) -> CompanionScreenCapture? {
+    static func screenCapture(forScreenNumber screenNumber: Int?, among allScreenCaptures: [CompanionScreenCapture]) -> CompanionScreenCapture? {
+        // A recorded reference picture is not a place on screen.
+        let screenCaptures = allScreenCaptures.filter { !$0.isRecordedReferencePicture }
         if let screenNumber, screenNumber >= 1 && screenNumber <= screenCaptures.count {
             return screenCaptures[screenNumber - 1]
         }
