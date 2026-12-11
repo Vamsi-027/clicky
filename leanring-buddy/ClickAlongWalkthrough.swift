@@ -35,6 +35,10 @@ nonisolated struct WalkthroughClickTarget: Equatable, Sendable {
     let rectInAppKitCoordinates: CGRect
     let label: String?
     let displayFrame: CGRect
+    /// Replaying a saved task: a menu item the user chose by pressing on
+    /// the menu's opener and letting go over the item. Letting go of the
+    /// mouse inside the target counts as clicking it.
+    var countsMouseUpInsideAsClick: Bool = false
 }
 
 /// How one walkthrough reply ends.
@@ -284,6 +288,14 @@ final class ClickAlongWalkthrough {
     var onWaitedLong: ((WaitingState) -> Void)?
     /// Clicks are ignored while this is true (push-to-talk held).
     var shouldIgnoreClicks: () -> Bool = { false }
+    /// Where the last checked click landed, AppKit global coordinates.
+    /// Replay uses it to find a menu item relative to the right-click that
+    /// opened the menu.
+    private(set) var lastClickPointInAppKitCoordinates: CGPoint?
+    /// Replaying a saved task: a hand step that is finished by a key press
+    /// (the recorded shortcut, Tab, Escape…). Set per step by
+    /// `startWaiting(for:finishingKeyPress:)`; returns true for the key.
+    private var finishingKeyPressMatcher: ((_ keyCode: UInt16, _ modifierFlags: NSEvent.ModifierFlags, _ charactersIgnoringModifiers: String?) -> Bool)?
 
     private var eventMonitors: [Any] = []
     private var nudgeTask: Task<Void, Never>?
@@ -294,7 +306,13 @@ final class ClickAlongWalkthrough {
     }
 
     /// Starts waiting for the user after a step was given.
-    func startWaiting(for stepEnding: WalkthroughStepEnding) {
+    /// `finishingKeyPress` (replay only): a key press that also finishes a
+    /// hand step, checked before Escape and Return.
+    func startWaiting(
+        for stepEnding: WalkthroughStepEnding,
+        finishingKeyPress: ((_ keyCode: UInt16, _ modifierFlags: NSEvent.ModifierFlags, _ charactersIgnoringModifiers: String?) -> Bool)? = nil
+    ) {
+        finishingKeyPressMatcher = finishingKeyPress
         switch stepEnding {
         case .waitForClick(let walkthroughClickTarget):
             waitingState = .waitingForClick(walkthroughClickTarget)
@@ -347,10 +365,26 @@ final class ClickAlongWalkthrough {
             eventMonitors.append(mouseDownMonitor)
         }
 
+        // Replay: a menu item chosen by letting go of the mouse over it.
+        if let mouseUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp, .rightMouseUp], handler: { [weak self] _ in
+            let releasePointInAppKitCoordinates = NSEvent.mouseLocation
+            MainActor.assumeIsolated {
+                self?.handleMouseUp(at: releasePointInAppKitCoordinates)
+            }
+        }) {
+            eventMonitors.append(mouseUpMonitor)
+        }
+
         if let keyDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] keyDownEvent in
             let pressedKeyCode = keyDownEvent.keyCode
+            let pressedModifierFlags = keyDownEvent.modifierFlags
+            let pressedCharactersIgnoringModifiers = keyDownEvent.charactersIgnoringModifiers
             MainActor.assumeIsolated {
-                self?.handleKeyDown(keyCode: pressedKeyCode)
+                self?.handleKeyDown(
+                    keyCode: pressedKeyCode,
+                    modifierFlags: pressedModifierFlags,
+                    charactersIgnoringModifiers: pressedCharactersIgnoringModifiers
+                )
             }
         }) {
             eventMonitors.append(keyDownMonitor)
@@ -361,7 +395,20 @@ final class ClickAlongWalkthrough {
     private static let returnKeyCode: UInt16 = 36
     private static let keypadEnterKeyCode: UInt16 = 76
 
-    private func handleKeyDown(keyCode: UInt16) {
+    private func handleKeyDown(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags, charactersIgnoringModifiers: String?) {
+        if case .waitingForUser(let manualStepHint) = waitingState,
+           let finishingKeyPressMatcher,
+           finishingKeyPressMatcher(keyCode, modifierFlags, charactersIgnoringModifiers) {
+            markBusy()
+            print("🧭 Walkthrough: the step's key was pressed, going on to the next step")
+            // Let the app react to the key (a window opening) first.
+            clickCheckTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(Self.waitAfterClickBeforeLookingInSeconds * 1_000_000_000))
+                guard !Task.isCancelled, let self else { return }
+                self.onUserPressedReturn?(manualStepHint)
+            }
+            return
+        }
         if keyCode == Self.escapeKeyCode {
             onEscapePressed?()
             return
@@ -373,10 +420,21 @@ final class ClickAlongWalkthrough {
         onUserPressedReturn?(manualStepHint)
     }
 
+    private func handleMouseUp(at releasePointInAppKitCoordinates: CGPoint) {
+        guard case .waitingForClick(let walkthroughClickTarget) = waitingState,
+              walkthroughClickTarget.countsMouseUpInsideAsClick,
+              walkthroughClickTarget.rectInAppKitCoordinates
+                .insetBy(dx: -WalkthroughClickHitTest.slackInPoints, dy: -WalkthroughClickHitTest.slackInPoints)
+                .contains(releasePointInAppKitCoordinates) else { return }
+        print("🧭 Walkthrough: mouse let go over the target, counted as a click")
+        handleClick(at: releasePointInAppKitCoordinates)
+    }
+
     private func handleClick(at clickPointInAppKitCoordinates: CGPoint) {
         guard case .waitingForClick(let walkthroughClickTarget) = waitingState,
               !shouldIgnoreClicks() else { return }
         markBusy()
+        lastClickPointInAppKitCoordinates = clickPointInAppKitCoordinates
 
         clickCheckTask = Task { [weak self] in
             let clickCheckStartDate = Date()
