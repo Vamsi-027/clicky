@@ -205,6 +205,45 @@ nonisolated enum TaskReplayWaitKind: Equatable, Sendable {
     /// A shortcut or a named key ("⌘⇧N", "Tab"); pressing it finishes the
     /// step.
     case pressKeys(keysText: String)
+    /// Press, drag and let go (a file onto a folder, a picture onto a
+    /// wheel of choices that appears mid-drag). The step finishes when the
+    /// mouse is let go away from where it was pressed. The offset is how
+    /// far the recording dragged (Core Graphics, y down), for the arrow;
+    /// nil when unknown. When it starts on the selected item (a file that
+    /// is different each time), the ring goes on whatever is selected now.
+    case dragAndLetGo(releaseOffsetFromPress: CGSize?, startsOnSelectedItem: Bool)
+}
+
+extension TaskReplayWaitKind {
+    var isDrag: Bool {
+        if case .dragAndLetGo = self { return true }
+        return false
+    }
+}
+
+/// Tells a click on one particular file, photo or row (different next
+/// time) from a click on a control (the same every time).
+nonisolated enum TaskReplayItemNames {
+
+    /// True when the clicked thing is named like a file ("Screenshot
+    /// 2026-11-23 at 3.11.20 PM.jpg", "report.pdf") or carries a date.
+    static func looksLikeOneParticularItem(_ target: RecordedControlTarget?) -> Bool {
+        guard let target else { return false }
+        let itemRoles: Set<String> = ["AXCell", "AXRow", "AXImage", "AXStaticText", "AXTextField", "AXGroup", "AXOutlineRow"]
+        guard itemRoles.contains(target.role) else { return false }
+        let names = [target.name, target.anchorLabelText].compactMap { $0 }
+        return names.contains { looksLikeFileOrDatedName($0) }
+    }
+
+    static func looksLikeFileOrDatedName(_ name: String) -> Bool {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fileExtensionPattern = #"\.[A-Za-z0-9]{2,5}$"#
+        let datePattern = #"\b(19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b"#
+        let timePattern = #"\b\d{1,2}[.:]\d{2}([.:]\d{2})?\s?(AM|PM|am|pm)\b"#
+        return [fileExtensionPattern, datePattern, timePattern].contains {
+            trimmedName.range(of: $0, options: .regularExpression) != nil
+        }
+    }
 }
 
 nonisolated struct TaskReplayStepPlan: Equatable, Sendable {
@@ -213,6 +252,9 @@ nonisolated struct TaskReplayStepPlan: Equatable, Sendable {
     let waitKind: TaskReplayWaitKind
     /// The line Clicky says, in words (no key symbols).
     let spokenInstruction: String
+    /// For a drag whose release was recorded as the next step: that step
+    /// (folded into this one).
+    var dragReleaseRecordedStepIndex: Int? = nil
 }
 
 nonisolated enum TaskReplayPlanner {
@@ -233,7 +275,38 @@ nonisolated enum TaskReplayPlanner {
                 pendingNoteText = recordedStep.noteText ?? recordedStep.instruction
                 continue
             case .click, .rightClick:
-                if recordedStep.changesEachTime || isClickInPrivateWindow(recordedStep) {
+                if let dragReleaseStepIndex = dragReleaseStepIndex(forPressAt: recordedStepIndex, in: savedTask.steps) {
+                    // A press whose drag ended on the next step: one step.
+                    let releaseStep = savedTask.steps[dragReleaseStepIndex]
+                    let dragWaitKind = TaskReplayWaitKind.dragAndLetGo(
+                        releaseOffsetFromPress: releaseOffset(from: recordedStep.clickPointOnScreen, to: releaseStep.clickPointOnScreen),
+                        startsOnSelectedItem: startsOnItemThatChangesEachTime(recordedStep)
+                    )
+                    stepPlans.append(TaskReplayStepPlan(
+                        recordedStepIndex: recordedStepIndex,
+                        waitKind: dragWaitKind,
+                        spokenInstruction: spokenInstructionWithNotes(
+                            TaskReplaySpeech.spokenDragInstruction(pressStep: recordedStep, releaseStep: releaseStep),
+                            noteTexts: [pendingNoteText, recordedStep.noteText, releaseStep.noteText]
+                        ),
+                        dragReleaseRecordedStepIndex: dragReleaseStepIndex
+                    ))
+                    pendingNoteText = nil
+                    recordedStepIndex = dragReleaseStepIndex
+                    continue
+                }
+                if recordedStep.dragReleasePointOnScreen != nil {
+                    // The tidy-up merged the press and its release.
+                    waitKind = .dragAndLetGo(
+                        releaseOffsetFromPress: releaseOffset(from: recordedStep.clickPointOnScreen, to: recordedStep.dragReleasePointOnScreen),
+                        startsOnSelectedItem: startsOnItemThatChangesEachTime(recordedStep)
+                    )
+                } else if recordedStep.wasChosenByReleasingMouse == true, recordedStep.clickedInsideOpenMenu != true {
+                    // The end of a drag whose press wasn't kept: any drag.
+                    waitKind = .dragAndLetGo(releaseOffsetFromPress: nil, startsOnSelectedItem: false)
+                } else if recordedStep.changesEachTime
+                            || isClickInPrivateWindow(recordedStep)
+                            || TaskReplayItemNames.looksLikeOneParticularItem(recordedStep.target) {
                     waitKind = .clickAnywhere
                 } else {
                     waitKind = .clickOnRecordedControl
@@ -250,14 +323,12 @@ nonisolated enum TaskReplayPlanner {
                 waitKind = .pressKeys(keysText: recordedStep.keyName ?? "")
             }
 
-            var spokenInstruction = TaskReplaySpeech.spokenInstruction(for: recordedStep, waitKind: waitKind)
-            let noteTexts = [pendingNoteText, recordedStep.noteText].compactMap { noteText -> String? in
-                guard let noteText = noteText?.trimmingCharacters(in: .whitespacesAndNewlines), !noteText.isEmpty else { return nil }
-                return noteText
-            }
-            if !noteTexts.isEmpty {
-                spokenInstruction += ". you said: " + noteTexts.joined(separator: ". ")
-            }
+            let spokenInstruction = spokenInstructionWithNotes(
+                waitKind.isDrag
+                    ? TaskReplaySpeech.spokenDragInstruction(pressStep: recordedStep, releaseStep: nil)
+                    : TaskReplaySpeech.spokenInstruction(for: recordedStep, waitKind: waitKind),
+                noteTexts: [pendingNoteText, recordedStep.noteText]
+            )
             pendingNoteText = nil
 
             stepPlans.append(TaskReplayStepPlan(
@@ -272,6 +343,45 @@ nonisolated enum TaskReplayPlanner {
             }
         }
         return stepPlans
+    }
+
+    /// The press of a drag and drop whose release is the next step: the
+    /// next step was recorded by letting go of the mouse, and either began
+    /// at this press or (older recordings) doesn't say where it began. A
+    /// release on a readable menu item keeps its own step (press to open
+    /// the menu, then the item is ringed).
+    static func dragReleaseStepIndex(forPressAt pressStepIndex: Int, in steps: [RecordedTaskStep]) -> Int? {
+        let pressStep = steps[pressStepIndex]
+        guard pressStep.kind == .click || pressStep.kind == .rightClick,
+              pressStep.wasChosenByReleasingMouse != true,
+              pressStep.dragReleasePointOnScreen == nil else { return nil }
+        let releaseStepIndex = pressStepIndex + 1
+        guard steps.indices.contains(releaseStepIndex) else { return nil }
+        let releaseStep = steps[releaseStepIndex]
+        guard releaseStep.kind == .click, releaseStep.wasChosenByReleasingMouse == true else { return nil }
+        if releaseStep.clickedInsideOpenMenu == true, releaseStep.target?.role == "AXMenuItem" { return nil }
+        if let dragStartPoint = releaseStep.dragStartPointOnScreen, let pressPoint = pressStep.clickPointOnScreen {
+            guard hypot(dragStartPoint.x - pressPoint.x, dragStartPoint.y - pressPoint.y) <= 16 else { return nil }
+        }
+        return releaseStepIndex
+    }
+
+    static func releaseOffset(from pressPoint: CGPoint?, to releasePoint: CGPoint?) -> CGSize? {
+        guard let pressPoint, let releasePoint else { return nil }
+        return CGSize(width: releasePoint.x - pressPoint.x, height: releasePoint.y - pressPoint.y)
+    }
+
+    private static func startsOnItemThatChangesEachTime(_ pressStep: RecordedTaskStep) -> Bool {
+        pressStep.changesEachTime || TaskReplayItemNames.looksLikeOneParticularItem(pressStep.target)
+    }
+
+    private static func spokenInstructionWithNotes(_ spokenInstruction: String, noteTexts: [String?]) -> String {
+        let cleanedNoteTexts = noteTexts.compactMap { noteText -> String? in
+            guard let noteText = noteText?.trimmingCharacters(in: .whitespacesAndNewlines), !noteText.isEmpty else { return nil }
+            return noteText
+        }
+        guard !cleanedNoteTexts.isEmpty else { return spokenInstruction }
+        return spokenInstruction + ". you said: " + cleanedNoteTexts.joined(separator: ". ")
     }
 
     private static func isClickInPrivateWindow(_ recordedStep: RecordedTaskStep) -> Bool {
@@ -309,16 +419,52 @@ nonisolated enum TaskReplaySpeech {
         case .clickAnywhere:
             if let inputName = recordedStep.inputName, !inputName.isEmpty {
                 instruction += ". pick whichever \(inputName) you want this time"
+            } else if TaskReplayItemNames.looksLikeOneParticularItem(recordedStep.target) {
+                instruction += ". pick whichever one you want this time"
             }
         case .typeIntoField(let returnFinishesIt):
             if recordedStep.changesEachTime, let inputName = recordedStep.inputName, !inputName.isEmpty {
                 instruction += ". type the \(inputName) you want this time"
             }
             instruction += returnFinishesIt ? ", then press return" : ", then say next"
-        case .pressKeys:
+        case .pressKeys, .dragAndLetGo:
             break
         }
 
+        return wordsForSymbols(in: instruction)
+    }
+
+    /// One press-drag-release said as one line: the press step's words
+    /// ("click" becomes "press on"), then where to let go when the press
+    /// step doesn't already say it, and any held keys the words left out.
+    static func spokenDragInstruction(pressStep: RecordedTaskStep, releaseStep: RecordedTaskStep?) -> String {
+        var instruction = pressStep.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        if instruction.hasPrefix("Click ") {
+            instruction = "Press on " + String(instruction.dropFirst("Click ".count))
+        }
+        let pressWordsSayWhereToLetGo = ["let go", "release", "drop"].contains { instruction.lowercased().contains($0) }
+        if let releaseStep, !pressWordsSayWhereToLetGo {
+            let releaseInstruction = releaseStep.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !releaseInstruction.isEmpty {
+                if instruction.hasSuffix(".") { instruction.removeLast() }
+                instruction += ", then " + lowercasingFirstLetter(releaseInstruction)
+            }
+        } else if releaseStep == nil, !pressWordsSayWhereToLetGo {
+            if instruction.hasSuffix(".") { instruction.removeLast() }
+            instruction += ", drag, and let go where you did last time"
+        }
+
+        let heldKeyNames = RecordedKeyDescription.heldModifierKeyNames(fromSymbols: pressStep.heldModifierKeys, leavingOutControlForRightClick: pressStep.kind == .rightClick)
+            + RecordedKeyDescription.heldModifierKeyNames(fromSymbols: releaseStep?.heldModifierKeys, leavingOutControlForRightClick: false)
+        var missingHeldKeyNames: [String] = []
+        for heldKeyName in heldKeyNames where !instruction.lowercased().contains(heldKeyName.lowercased())
+            && !missingHeldKeyNames.contains(heldKeyName) {
+            missingHeldKeyNames.append(heldKeyName)
+        }
+        if !missingHeldKeyNames.isEmpty {
+            if instruction.hasSuffix(".") { instruction.removeLast() }
+            instruction += ", holding \(missingHeldKeyNames.joined(separator: " and ").lowercased()) while you drag"
+        }
         return wordsForSymbols(in: instruction)
     }
 
@@ -903,5 +1049,49 @@ final class TaskReplay {
     func cancel() {
         locateTask?.cancel()
         locateTask = nil
+    }
+}
+
+// MARK: - The Selected Item
+
+/// Finds the item selected in an app right now (the file selected in a
+/// Finder window, a row in a list), for a drag that starts on whatever the
+/// user picked this time.
+nonisolated enum SelectedItemLocator {
+
+    private static let messagingTimeoutInSeconds: Float = 0.25
+
+    /// The first selected item's frame on screen (Core Graphics), or nil.
+    static func selectedItemFrame(inApplicationWithProcessIdentifier processIdentifier: pid_t) -> CGRect? {
+        let applicationElement = AXUIElementCreateApplication(processIdentifier)
+        AXUIElementSetMessagingTimeout(applicationElement, messagingTimeoutInSeconds)
+
+        var focusedElementValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(applicationElement, kAXFocusedUIElementAttribute as CFString, &focusedElementValue) == .success,
+              let focusedElementValue,
+              CFGetTypeID(focusedElementValue) == AXUIElementGetTypeID() else { return nil }
+        // The focused element is usually the list itself, or a row in it:
+        // look on it and up to three parents for a selection.
+        var elementToCheck: AXUIElement? = (focusedElementValue as! AXUIElement)
+        for _ in 0..<4 {
+            guard let currentElement = elementToCheck else { break }
+            for selectionAttributeName in [kAXSelectedRowsAttribute, kAXSelectedChildrenAttribute, kAXSelectedCellsAttribute] {
+                var selectedElementsValue: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(currentElement, selectionAttributeName as CFString, &selectedElementsValue) == .success,
+                      let selectedElements = selectedElementsValue as? [AXUIElement] else { continue }
+                for selectedElement in selectedElements {
+                    if let selectedFrame = AccessibilityElementReading.frameInCoreGraphicsCoordinates(of: selectedElement),
+                       selectedFrame.width > 2, selectedFrame.height > 2 {
+                        return selectedFrame
+                    }
+                }
+            }
+            var parentValue: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(currentElement, kAXParentAttribute as CFString, &parentValue) == .success,
+                  let parentValue,
+                  CFGetTypeID(parentValue) == AXUIElementGetTypeID() else { break }
+            elementToCheck = (parentValue as! AXUIElement)
+        }
+        return nil
     }
 }

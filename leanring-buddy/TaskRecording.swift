@@ -191,6 +191,10 @@ nonisolated struct RecordedTaskEvent: Codable, Equatable, Sendable {
     /// The menu item was chosen by pressing, dragging into the menu and
     /// letting go, not by a separate click.
     var wasChosenByReleasingMouse: Bool?
+    /// For a step recorded when the mouse was let go away from where it
+    /// was pressed (a drag and drop, or a press-drag-release through a
+    /// menu): where the button went down (Core Graphics global).
+    var dragStartPointOnScreen: CGPoint?
     var afterClick: RecordedAfterClickObservation?
     /// True when the click was in a window on the never send list or a
     /// private window: only the app name is kept.
@@ -238,6 +242,13 @@ nonisolated struct RecordedTaskStep: Codable, Equatable, Sendable, Identifiable 
     var clickedInsideOpenMenu: Bool?
     var heldModifierKeys: String?
     var wasChosenByReleasingMouse: Bool?
+    /// Where the drag that ends at this step started (see the event).
+    var dragStartPointOnScreen: CGPoint?
+    /// Set when the tidy-up merged a press with the release that ended
+    /// its drag into one step: where the mouse was let go, and what was
+    /// under it. Replay guides the whole drag from this one step.
+    var dragReleasePointOnScreen: CGPoint?
+    var dragReleaseTarget: RecordedControlTarget?
     /// What the user said about this step while recording.
     var noteText: String?
     /// The value is different every run (a branch name, a date): replay
@@ -357,6 +368,7 @@ nonisolated enum RecordedTaskStepBuilder {
                 clickedInsideOpenMenu: recordedEvent.clickedInsideOpenMenu,
                 heldModifierKeys: recordedEvent.heldModifierKeys,
                 wasChosenByReleasingMouse: recordedEvent.wasChosenByReleasingMouse,
+                dragStartPointOnScreen: recordedEvent.dragStartPointOnScreen,
                 clickCropFileName: recordedEvent.clickCropFileName,
                 windowThumbnailFileName: recordedEvent.windowThumbnailFileName
             )
@@ -425,6 +437,13 @@ nonisolated enum RecordedTaskStepBuilder {
             )
             if !heldKeyNames.isEmpty {
                 verb = "Hold \(heldKeyNames.joined(separator: " and ")) and \(verb.lowercased())"
+            }
+            // Let go away from where the mouse was pressed, not in a menu:
+            // the end of a drag and drop.
+            if recordedEvent.wasChosenByReleasingMouse == true, recordedEvent.clickedInsideOpenMenu != true {
+                let heldKeysPrefix = heldKeyNames.isEmpty ? "" : "Holding \(heldKeyNames.joined(separator: " and ")), "
+                let dropPlace = target.map { $0.descriptionForPeople } ?? "the spot shown"
+                return "\(heldKeysPrefix)\(heldKeysPrefix.isEmpty ? "Drag" : "drag") to \(dropPlace)\(applicationSuffix) and let go"
             }
             guard let target else {
                 if recordedEvent.clickedInsideOpenMenu == true {
@@ -669,6 +688,12 @@ nonisolated enum RecordedTaskCleanUp {
     since those are how the task moves forward even when their names are missing. when a step's name is missing, describe it from what happened next \
     (for example "Right-click the file, then choose the Tangerine item that opens the Move Item window").
     - merge steps only when they are one action to a person (opening a menu and picking an item can stay two steps).
+    - a step marked as the end of a drag finishes a press-and-drag that began on the step before it: write that as one movement \
+    ("Press on the image, hold Shift while dragging, and let go on PDF in the wheel that appears"), either as one step from both numbers or as two steps \
+    where the second says where to let go. never treat the press as a plain click. a drag that only moved a window or selected text is a stray step.
+    - a click on one particular file, document, photo, message or row (its name has a file extension like .jpg or .pdf, or a date or time in it) \
+    is the thing the task works on, which will be a different one next time: set changesEachTime to true and inputName to what it is, like "image" or "file", \
+    and write the instruction without its name ("Select the image you want to convert"). steps that only reopen that same item stay as they are.
     - instructions are short, start with a verb, and name the control the way it reads on screen, like "Click New Branch… in the Source Control menu".
     - set changesEachTime to true for typed values that will differ next time (names, messages, dates), and give inputName, like "branch name". \
     follow the person's notes: if they said something changes or must stay the same, do that.
@@ -705,7 +730,11 @@ nonisolated enum RecordedTaskCleanUp {
             stepParts.append("[keys held during the click: \(heldModifierKeys)]")
         }
         if step.wasChosenByReleasingMouse == true {
-            stepParts.append("[chosen by pressing, dragging into the menu and letting go]")
+            if step.clickedInsideOpenMenu == true {
+                stepParts.append("[chosen by pressing, dragging into the menu and letting go]")
+            } else {
+                stepParts.append("[the end of a drag: the mouse was pressed on the step before and let go here]")
+            }
         }
         if step.clickedInsideOpenMenu == true {
             stepParts.append("[a click inside the menu the previous step opened; the item's name wasn't readable]")
@@ -781,6 +810,18 @@ nonisolated enum RecordedTaskCleanUp {
             // step should end with.
             if let lastAfterClick = coveredSteps.last?.afterClick {
                 mergedStep.afterClick = lastAfterClick
+            }
+            // A press and the release that ended its drag, merged into one
+            // step: keep where the mouse was let go so replay can guide the
+            // whole drag, and the keys held at the end (Shift while dragging).
+            if mergedStep.kind == .click || mergedStep.kind == .rightClick,
+               mergedStep.wasChosenByReleasingMouse != true,
+               let releaseStep = coveredSteps.dropFirst().last(where: { $0.wasChosenByReleasingMouse == true }) {
+                mergedStep.dragReleasePointOnScreen = releaseStep.clickPointOnScreen
+                mergedStep.dragReleaseTarget = releaseStep.target
+                if mergedStep.heldModifierKeys?.isEmpty ?? true {
+                    mergedStep.heldModifierKeys = releaseStep.heldModifierKeys
+                }
             }
             return mergedStep
         }

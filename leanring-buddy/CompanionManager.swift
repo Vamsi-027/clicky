@@ -2154,6 +2154,59 @@ final class CompanionManager: ObservableObject {
                 self.ringReplayTarget(frameInCoreGraphicsCoordinates: locatedFrame, label: recordedTarget.anchorLabelText ?? recordedTarget.name)
             }
 
+        case .dragAndLetGo(let releaseOffsetFromPress, let startsOnSelectedItem):
+            // Press, drag, let go: ring where the drag starts (whatever is
+            // selected now when the item changes each time, else the
+            // recorded control), arrow to roughly where it was let go,
+            // and wait for the mouse to be let go after a drag. Never asks
+            // the model here: a look mid-drag would come too late.
+            let dragReleaseStep = stepPlan.dragReleaseRecordedStepIndex.map { taskReplay.savedTask.steps[$0] }
+            let releaseTarget = dragReleaseStep?.target ?? recordedStep.dragReleaseTarget
+            let releaseLabel = (releaseTarget?.name ?? releaseTarget?.anchorLabelText)
+                .map { RecordedControlTarget.shortened($0, maximumCharacterCount: 30) }
+            taskReplay.locateTask = Task { [weak self] in
+                guard let self else { return }
+                var dragStartFrame: CGRect?
+                if startsOnSelectedItem, let processIdentifier = self.processIdentifierForReplayStep(recordedStep) {
+                    dragStartFrame = await Task.detached(priority: .userInitiated) {
+                        SelectedItemLocator.selectedItemFrame(inApplicationWithProcessIdentifier: processIdentifier)
+                    }.value
+                    print("🔁 Task replay: drag starts on the selected item: \(dragStartFrame == nil ? "nothing selected found" : "found")")
+                } else if let recordedTarget = recordedStep.target {
+                    dragStartFrame = await self.locateRecordedControl(recordedTarget, of: recordedStep)
+                }
+                guard !Task.isCancelled, self.activeTaskReplay === taskReplay else { return }
+
+                if let dragStartFrame {
+                    let dragStartRectInAppKitCoordinates = self.ringReplayTarget(
+                        frameInCoreGraphicsCoordinates: dragStartFrame,
+                        label: "press here"
+                    )
+                    if let releaseOffsetFromPress {
+                        let dragStartCenter = CGPoint(x: dragStartRectInAppKitCoordinates.midX, y: dragStartRectInAppKitCoordinates.midY)
+                        // The offset is Core Graphics (y grows down); AppKit y grows up.
+                        let approximateReleasePoint = CGPoint(
+                            x: dragStartCenter.x + releaseOffsetFromPress.width,
+                            y: dragStartCenter.y - releaseOffsetFromPress.height
+                        )
+                        self.screenDrawingCanvas.addMark(
+                            shape: .arrow(from: dragStartCenter, to: approximateReleasePoint, label: releaseLabel ?? "let go"),
+                            drawStartDate: Date().addingTimeInterval(0.4),
+                            revealDurationInSeconds: 0.6
+                        )
+                    }
+                }
+                self.speakWalkthroughLine(spokenStepLine)
+                let allDisplaysFrame = NSScreen.screens.reduce(CGRect.null) { $0.union($1.frame) }
+                var walkthroughDragTarget = WalkthroughClickTarget(
+                    rectInAppKitCoordinates: allDisplaysFrame,
+                    label: releaseLabel,
+                    displayFrame: NSScreen.main?.frame ?? allDisplaysFrame
+                )
+                walkthroughDragTarget.countsOnlyMouseUpAfterDrag = true
+                clickAlongWalkthrough.startWaiting(for: .waitForClick(walkthroughDragTarget))
+            }
+
         case .clickOnRecordedControl:
             let expectedMenuItemPoint = expectedContextMenuItemPoint(for: recordedStep, in: taskReplay)
             taskReplay.locateTask = Task { [weak self] in

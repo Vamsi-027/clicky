@@ -39,6 +39,10 @@ nonisolated struct WalkthroughClickTarget: Equatable, Sendable {
     /// the menu's opener and letting go over the item. Letting go of the
     /// mouse inside the target counts as clicking it.
     var countsMouseUpInsideAsClick: Bool = false
+    /// Replaying a drag and drop: pressing doesn't finish the step; letting
+    /// go of the mouse away from where it was pressed does, wherever that
+    /// is (a wheel of choices appears in a different place each time).
+    var countsOnlyMouseUpAfterDrag: Bool = false
 }
 
 /// How one walkthrough reply ends.
@@ -359,6 +363,11 @@ final class ClickAlongWalkthrough {
         if let mouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
             let clickPointInAppKitCoordinates = NSEvent.mouseLocation
             MainActor.assumeIsolated {
+                self?.lastMouseDownPointInAppKitCoordinates = clickPointInAppKitCoordinates
+                if case .waitingForClick(let walkthroughClickTarget) = self?.waitingState,
+                   walkthroughClickTarget.countsOnlyMouseUpAfterDrag {
+                    return
+                }
                 self?.handleClick(at: clickPointInAppKitCoordinates)
             }
         }) {
@@ -420,7 +429,23 @@ final class ClickAlongWalkthrough {
         onUserPressedReturn?(manualStepHint)
     }
 
+    /// Where the mouse last went down, to tell a drag from a click.
+    private var lastMouseDownPointInAppKitCoordinates: CGPoint?
+
+    /// How far (points) the mouse must move between press and release for
+    /// a drag step to count.
+    private static let shortestDragInPoints: CGFloat = 6
+
     private func handleMouseUp(at releasePointInAppKitCoordinates: CGPoint) {
+        if case .waitingForClick(let walkthroughClickTarget) = waitingState,
+           walkthroughClickTarget.countsOnlyMouseUpAfterDrag {
+            guard let mouseDownPoint = lastMouseDownPointInAppKitCoordinates,
+                  hypot(releasePointInAppKitCoordinates.x - mouseDownPoint.x,
+                        releasePointInAppKitCoordinates.y - mouseDownPoint.y) > Self.shortestDragInPoints else { return }
+            print("🧭 Walkthrough: a drag was let go, counted as the step")
+            handleClick(at: releasePointInAppKitCoordinates, countsAsHitWherever: true)
+            return
+        }
         guard case .waitingForClick(let walkthroughClickTarget) = waitingState,
               walkthroughClickTarget.countsMouseUpInsideAsClick,
               walkthroughClickTarget.rectInAppKitCoordinates
@@ -430,7 +455,7 @@ final class ClickAlongWalkthrough {
         handleClick(at: releasePointInAppKitCoordinates)
     }
 
-    private func handleClick(at clickPointInAppKitCoordinates: CGPoint) {
+    private func handleClick(at clickPointInAppKitCoordinates: CGPoint, countsAsHitWherever: Bool = false) {
         guard case .waitingForClick(let walkthroughClickTarget) = waitingState,
               !shouldIgnoreClicks() else { return }
         markBusy()
@@ -439,7 +464,7 @@ final class ClickAlongWalkthrough {
         clickCheckTask = Task { [weak self] in
             let clickCheckStartDate = Date()
             let clickedControl = await Self.readClickedControl(atAppKitPoint: clickPointInAppKitCoordinates)
-            let isHit = WalkthroughClickHitTest.isHit(
+            let isHit = countsAsHitWherever || WalkthroughClickHitTest.isHit(
                 clickPointInAppKitCoordinates: clickPointInAppKitCoordinates,
                 targetRectInAppKitCoordinates: walkthroughClickTarget.rectInAppKitCoordinates,
                 clickedControlFrameInAppKitCoordinates: clickedControl?.frameInAppKitCoordinates

@@ -706,10 +706,16 @@ final class TaskRecorder {
     /// through a menu from a plain click.
     private var lastMouseDownPointInCoreGraphicsCoordinates: CGPoint?
 
-    /// Press on a file, drag into the menu that opens, let go on an item:
-    /// the item is chosen on mouse up, with no click of its own. Recorded
-    /// as a menu choice when the button is released inside an open menu,
-    /// away from where it went down.
+    /// A drag shorter than this (points) is a wobbly click, not a drag and
+    /// drop. Menus count from 6 pt: letting go on an item is a choice.
+    static let shortestDragAndDropInPoints: CGFloat = 24
+
+    /// Letting go of the mouse away from where it was pressed. Inside an
+    /// open menu (press on a file, drag into the menu that opens, let go on
+    /// an item) the item is chosen on mouse up, with no click of its own.
+    /// Anywhere else past a short distance it is the end of a drag and drop
+    /// (a file onto a folder or app, a picture onto a wheel of choices),
+    /// which replay must guide as one press-drag-release.
     private func recordMouseUpIfItChoseAMenuItem(atCoreGraphicsPoint releasePoint: CGPoint, heldModifierKeysText: String?) {
         guard isRecording, let mouseDownPoint = lastMouseDownPointInCoreGraphicsCoordinates else { return }
         lastMouseDownPointInCoreGraphicsCoordinates = nil
@@ -718,7 +724,20 @@ final class TaskRecorder {
         let isReleasedInsideOpenMenu = OnScreenWindowList.currentWindows().contains(where: {
             $0.windowLayer == OnScreenWindowList.popUpMenuWindowLayer && $0.frameOnScreen.contains(releasePoint)
         })
-        guard isReleasedInsideOpenMenu else { return }
+        guard isReleasedInsideOpenMenu else {
+            guard distanceFromMouseDown >= Self.shortestDragAndDropInPoints else { return }
+            print("🎬 Task recording: a drag ended \(Int(distanceFromMouseDown)) pt from where it started")
+            recordClick(
+                atCoreGraphicsPoint: releasePoint,
+                isRightClick: false,
+                clickCount: 1,
+                heldModifierKeysText: heldModifierKeysText,
+                wasChosenByReleasingMouse: true,
+                wasReleasedInsideOpenMenu: false,
+                dragStartPoint: mouseDownPoint
+            )
+            return
+        }
         // Read the item now, before the menu closes. This briefly waits on
         // the other app, at most menuReleaseMessagingTimeoutInSeconds a call.
         let menuItemReadAtRelease = RecordedControlReader.readMenuItemImmediately(atCoreGraphicsPoint: releasePoint)
@@ -729,6 +748,8 @@ final class TaskRecorder {
             clickCount: 1,
             heldModifierKeysText: heldModifierKeysText,
             wasChosenByReleasingMouse: true,
+            wasReleasedInsideOpenMenu: true,
+            dragStartPoint: mouseDownPoint,
             menuItemReadAtRelease: menuItemReadAtRelease
         )
     }
@@ -739,6 +760,8 @@ final class TaskRecorder {
         clickCount: Int,
         heldModifierKeysText: String?,
         wasChosenByReleasingMouse: Bool,
+        wasReleasedInsideOpenMenu: Bool = false,
+        dragStartPoint: CGPoint? = nil,
         menuItemReadAtRelease: RecordedControlTarget? = nil
     ) {
         guard isRecording else { return }
@@ -790,10 +813,11 @@ final class TaskRecorder {
             clickEvent.heldModifierKeys = heldModifierKeysText
             if wasChosenByReleasingMouse {
                 clickEvent.wasChosenByReleasingMouse = true
+                clickEvent.dragStartPointOnScreen = dragStartPoint
             }
             // A click inside a menu that was already open is choosing a
             // menu item, even when Accessibility couldn't name it.
-            clickEvent.clickedInsideOpenMenu = wasChosenByReleasingMouse || windowsBeforeClick.contains(where: {
+            clickEvent.clickedInsideOpenMenu = wasReleasedInsideOpenMenu || windowsBeforeClick.contains(where: {
                 $0.windowLayer == OnScreenWindowList.popUpMenuWindowLayer && $0.frameOnScreen.contains(clickPoint)
             })
             if clickEvent.applicationName == nil {

@@ -276,4 +276,89 @@ struct TaskReplayTests {
         #expect(question.contains("in Tangerine"))
         #expect(question.contains("target(...)"))
     }
+
+    // MARK: Drags and particular files
+
+    private let recordedScreenshotCell = RecordedControlTarget(
+        role: "AXCell",
+        anchorLabelText: "Screenshot 2026-11-23 at 3.11.20 PM.jpg",
+        accessibilityPath: []
+    )
+
+    private func makePressStep(_ instruction: String) -> RecordedTaskStep {
+        var pressStep = makeStep(instruction, kind: .click)
+        pressStep.target = recordedScreenshotCell
+        pressStep.clickPointOnScreen = CGPoint(x: 914, y: 274)
+        return pressStep
+    }
+
+    private func makeReleaseStep(_ instruction: String, dragStart: CGPoint?, insideMenu: Bool, target: RecordedControlTarget? = nil) -> RecordedTaskStep {
+        var releaseStep = makeStep(instruction, kind: .click)
+        releaseStep.wasChosenByReleasingMouse = true
+        releaseStep.clickedInsideOpenMenu = insideMenu
+        releaseStep.clickPointOnScreen = CGPoint(x: 880, y: 223)
+        releaseStep.dragStartPointOnScreen = dragStart
+        releaseStep.heldModifierKeys = "⇧"
+        releaseStep.target = target
+        return releaseStep
+    }
+
+    @Test func fileAndDatedNamesLookLikeOneParticularItem() {
+        #expect(TaskReplayItemNames.looksLikeFileOrDatedName("Screenshot 2026-11-23 at 3.11.20 PM.jpg"))
+        #expect(TaskReplayItemNames.looksLikeFileOrDatedName("report.pdf"))
+        #expect(TaskReplayItemNames.looksLikeFileOrDatedName("Notes 2025-01-05"))
+        #expect(!TaskReplayItemNames.looksLikeFileOrDatedName("Move Here"))
+        #expect(!TaskReplayItemNames.looksLikeFileOrDatedName("test"))
+        #expect(TaskReplayItemNames.looksLikeOneParticularItem(recordedScreenshotCell))
+        #expect(!TaskReplayItemNames.looksLikeOneParticularItem(RecordedControlTarget(role: "AXButton", name: "Save.pdf", accessibilityPath: [])))
+    }
+
+    @Test func aClickOnAParticularFileAcceptsAnyClick() {
+        let selectStep = makePressStep("Select the image you want to convert.")
+        let stepPlans = TaskReplayPlanner.makePlan(for: makeTask(named: "Convert", steps: [selectStep]))
+        #expect(stepPlans.map(\.waitKind) == [.clickAnywhere])
+        #expect(stepPlans[0].spokenInstruction.contains("whichever one you want"))
+    }
+
+    @Test func aPressAndTheReleaseThatEndedItsDragBecomeOneDragStep() {
+        let task = makeTask(named: "Convert an Image to PDF", steps: [
+            makePressStep("Select the image you want to convert."),
+            makePressStep("Press on the selected image and start dragging, then hold Shift to open the Tangerine wheel."),
+            makeReleaseStep("Keep holding Shift, drag to PDF on the wheel, and let go.", dragStart: nil, insideMenu: true)
+        ])
+        let stepPlans = TaskReplayPlanner.makePlan(for: task)
+        #expect(stepPlans.count == 2)
+        #expect(stepPlans[1].recordedStepIndex == 1)
+        #expect(stepPlans[1].dragReleaseRecordedStepIndex == 2)
+        #expect(stepPlans[1].waitKind == .dragAndLetGo(releaseOffsetFromPress: CGSize(width: -34, height: -51), startsOnSelectedItem: true))
+        #expect(stepPlans[1].spokenInstruction.contains("then keep holding Shift, drag to PDF"))
+    }
+
+    @Test func aReleaseThatStartedElsewhereIsNotFoldedIntoThePress() {
+        let steps = [
+            makePressStep("Click the image"),
+            makeReleaseStep("Drag to the spot shown and let go", dragStart: CGPoint(x: 100, y: 100), insideMenu: false)
+        ]
+        #expect(TaskReplayPlanner.dragReleaseStepIndex(forPressAt: 0, in: steps) == nil)
+        let stepPlans = TaskReplayPlanner.makePlan(for: makeTask(named: "Drag", steps: steps))
+        #expect(stepPlans.map(\.waitKind.isDrag) == [false, true])
+    }
+
+    @Test func aReadableMenuItemChosenByLettingGoKeepsItsOwnStep() {
+        let menuItem = RecordedControlTarget(role: "AXMenuItem", name: "Move Item", accessibilityPath: [])
+        let steps = [
+            makePressStep("Click the image"),
+            makeReleaseStep("Choose Move Item", dragStart: CGPoint(x: 914, y: 274), insideMenu: true, target: menuItem)
+        ]
+        #expect(TaskReplayPlanner.dragReleaseStepIndex(forPressAt: 0, in: steps) == nil)
+    }
+
+    @Test func aDragStepSaysTheHeldKeysAndWhereToLetGo() {
+        var pressStep = makePressStep("Click the image")
+        pressStep.target = RecordedControlTarget(role: "AXImage", name: "Photo", accessibilityPath: [])
+        let releaseStep = makeReleaseStep("Drag to the \"PDF\" item and let go", dragStart: nil, insideMenu: false)
+        let spokenLine = TaskReplaySpeech.spokenDragInstruction(pressStep: pressStep, releaseStep: releaseStep)
+        #expect(spokenLine.hasPrefix("Press on the image, then drag to"))
+        #expect(spokenLine.hasSuffix("holding shift while you drag"))
+    }
 }
