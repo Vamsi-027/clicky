@@ -252,6 +252,20 @@ final class ScreenDrawingCanvas: ObservableObject {
     /// Short, so the drawing never sits over what the user is working on.
     static let marksStayOnScreenInSeconds: TimeInterval = 3
 
+    /// True while a walkthrough waits for the user to click its target:
+    /// the drawing stays up (no automatic erase) so the ring is still there
+    /// when they find the button. Reset when the drawing is erased.
+    var keepsMarksUntilErased = false {
+        didSet {
+            guard keepsMarksUntilErased != oldValue else { return }
+            if keepsMarksUntilErased {
+                automaticEraseTask?.cancel()
+            } else if hasMarks {
+                scheduleAutomaticErase()
+            }
+        }
+    }
+
     private var nextMarkIdentifier = 0
     private var stopAnimatingTask: Task<Void, Never>?
     private var automaticEraseTask: Task<Void, Never>?
@@ -370,6 +384,7 @@ final class ScreenDrawingCanvas: ObservableObject {
         finishErasingTask?.cancel()
         marks.removeAll()
         erasingStartDate = nil
+        keepsMarksUntilErased = false
     }
 
     private func animateUntil(_ animationEndDate: Date) {
@@ -386,6 +401,7 @@ final class ScreenDrawingCanvas: ObservableObject {
 
     private func scheduleAutomaticErase() {
         automaticEraseTask?.cancel()
+        guard !keepsMarksUntilErased else { return }
         let lastRevealEndDate = marks.map(\.revealEndDate).max() ?? Date()
         let secondsUntilErase = max(0, lastRevealEndDate.timeIntervalSinceNow) + Self.marksStayOnScreenInSeconds
         automaticEraseTask = Task { [weak self] in

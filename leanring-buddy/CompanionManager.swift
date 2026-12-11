@@ -43,23 +43,20 @@ final class CompanionManager: ObservableObject {
     /// BlueCursorView uses this instead of a random pointer phrase.
     @Published var detectedElementBubbleText: String?
 
-    // MARK: - Onboarding Video State (shared across all screen overlays)
+    // MARK: - Onboarding Tour
 
-    @Published var onboardingVideoPlayer: AVPlayer?
-    @Published var showOnboardingVideo: Bool = false
-    @Published var onboardingVideoOpacity: Double = 0.0
-    private var onboardingVideoEndObserver: NSObjectProtocol?
-    private var onboardingDemoTimeObserver: Any?
+    /// The first-run tour: a card over the desktop for setup, then Clicky
+    /// shows off on the real screen and coaches a few practice questions.
+    /// See OnboardingTour.swift.
+    lazy var onboardingTour = OnboardingTourController(companionManager: self)
 
-    // MARK: - Onboarding Prompt Bubble
+    /// Where the menu bar icon is (AppKit global coordinates), so the tour's
+    /// finale can circle it. Set by the menu bar panel manager.
+    var menuBarIconFrameProvider: (@MainActor () -> CGRect?)?
 
-    /// Text streamed character-by-character on the cursor after the onboarding video ends.
-    @Published var onboardingPromptText: String = ""
-    @Published var onboardingPromptOpacity: Double = 0.0
-    @Published var showOnboardingPrompt: Bool = false
-
-    // MARK: - Onboarding Music
-
+    /// Whether the on-device voice model has finished downloading and
+    /// loading. Shown on the tour card while it downloads (about 330 MB).
+    @Published private(set) var isVoiceReadyToSpeak = false
 
     let buddyDictationManager = BuddyDictationManager()
     let globalPushToTalkShortcutMonitor = GlobalPushToTalkShortcutMonitor()
@@ -339,6 +336,39 @@ final class CompanionManager: ObservableObject {
     /// The page tour of the current answer, if it is one: scrolls the page
     /// for scrollTo(n), and stops the answer if the user scrolls.
     private var activePageTour: PageTourController?
+    /// A click-along walkthrough in progress, if any: waits for the user's
+    /// click on each step's target and asks for the next step (see
+    /// ClickAlongWalkthrough.swift). Survives push-to-talk, so "next" or
+    /// "i can't find it" go to the same walkthrough.
+    private var activeClickAlongWalkthrough: ClickAlongWalkthrough?
+    /// Replaying a saved task (Show me once, PR 3), if any. Rides on
+    /// `activeClickAlongWalkthrough` for click and key watching; each
+    /// click goes to the next recorded step instead of to the model.
+    private var activeTaskReplay: TaskReplay?
+    /// Set just before a replay step's model look, used by the next send.
+    private var pendingReplayReferencePicture: CompanionScreenCapture?
+
+    /// "Watch me do this" (Show me once, PR 2): the recording in progress,
+    /// if any. While it runs, push-to-talk is for notes and "done" (see
+    /// TaskRecorder.swift).
+    private var activeTaskRecorder: TaskRecorder?
+    /// While recording, the microphone stays on and each sentence becomes
+    /// a note (TaskRecordingNarration.swift).
+    private var taskRecordingNarrationListener: TaskRecordingNarrationListener?
+    /// The recording being reviewed after "done": its folder, events and
+    /// automatic steps, until the user saves or discards it.
+    private var taskRecordingAwaitingReview: TaskRecordingAwaitingReview?
+    private struct TaskRecordingAwaitingReview {
+        let recorder: TaskRecorder
+        let recordedEvents: [RecordedTaskEvent]
+        /// The automatic steps, replaced by the tidied ones once ready.
+        var steps: [RecordedTaskStep]
+    }
+    private var taskRecordingCleanUpTask: Task<Void, Never>?
+    /// The recording pill and the review card.
+    let taskRecordingPanelManager = TaskRecordingPanelManager()
+    /// True while Clicky is watching; the panel's row shows Stop then.
+    @Published private(set) var isRecordingTask: Bool = false
 
     private static let playDrawingSoundsUserDefaultsKey = "playDrawingSounds"
 
@@ -632,23 +662,18 @@ final class CompanionManager: ObservableObject {
         set { UserDefaults.standard.set(newValue, forKey: "hasCompletedOnboarding") }
     }
 
-    /// Whether the user has submitted their email during onboarding.
-    @Published var hasSubmittedEmail: Bool = UserDefaults.standard.bool(forKey: "hasSubmittedEmail")
-
-    /// Identifies the user in PostHog by the email they entered.
-    func submitEmail(_ email: String) {
-        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedEmail.isEmpty else { return }
-
-        hasSubmittedEmail = true
-        UserDefaults.standard.set(true, forKey: "hasSubmittedEmail")
-
-        // Identify user in PostHog (skipped while analytics are off, so the
-        // email never leaves the Mac)
-        guard ClickyAnalytics.isAnalyticsEnabled else { return }
-        PostHogSDK.shared.identify(trimmedEmail, userProperties: [
-            "email": trimmedEmail
-        ])
+    /// True when the selected provider can answer right now: signed in to
+    /// ChatGPT with plan usage allowed, or an API key saved. The tour's
+    /// "Continue" waits for this.
+    var isSelectedChatProviderReady: Bool {
+        switch selectedChatProviderKind {
+        case .chatGPTSignIn:
+            return chatGPTSignInManager.isSignedIn && chatGPTSignInManager.isPlanUsageEnabled
+        case .openAIAPIKey, .anthropicAPIKey, .geminiAPIKey:
+            return providerKindsWithSavedAPIKey.contains(selectedChatProviderKind)
+        case .clickyWorker:
+            return true
+        }
     }
 
     func start() {
@@ -661,8 +686,8 @@ final class CompanionManager: ObservableObject {
         bindChatGPTSignInStateObservation()
         startFollowingSystemPointerHiding()
         // Eagerly touch the Worker client so its TLS warmup handshake
-        // completes well before the onboarding demo fires at ~40s into the
-        // video. Only needed when the Worker is the selected provider.
+        // completes before the first question. Only needed when the Worker
+        // is the selected provider.
         if selectedChatProviderKind == .clickyWorker {
             _ = workerClaudeAPI
         }
@@ -688,34 +713,11 @@ final class CompanionManager: ObservableObject {
         }
     }
 
-    /// Called by BlueCursorView after the buddy finishes its pointing
-    /// animation and returns to cursor-following mode.
-    /// Triggers the onboarding sequence — dismisses the panel and restarts
-    /// the overlay so the welcome animation and intro video play.
-    func triggerOnboarding() {
-        // Post notification so the panel manager can dismiss the panel
-        NotificationCenter.default.post(name: .clickyDismissPanel, object: nil)
-
-        // Mark onboarding as completed so the Start button won't appear
-        // again on future launches — the cursor will auto-show instead
-        hasCompletedOnboarding = true
-
-        ClickyAnalytics.trackOnboardingStarted()
-
-        // Show the overlay for the first time — isFirstAppearance triggers
-        // the welcome animation and onboarding video
-        overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
-        isOverlayVisible = true
-    }
-
-    /// Replays the onboarding experience from the "Watch Onboarding Again"
-    /// footer link. Same flow as triggerOnboarding but the cursor overlay
-    /// is already visible so we just restart the welcome animation and video.
-    func replayOnboarding() {
-        NotificationCenter.default.post(name: .clickyDismissPanel, object: nil)
-        ClickyAnalytics.trackOnboardingReplayed()
-        // Tear down any existing overlays and recreate with isFirstAppearance = true
-        overlayWindowManager.hasShownOverlayBefore = false
+    /// Shows the blue cursor overlay for the tour's show-off and practice,
+    /// before onboarding is marked finished.
+    func showCursorOverlayForOnboarding() {
+        guard !isOverlayVisible || !overlayWindowManager.isShowingOverlay() else { return }
+        overlayWindowManager.hasShownOverlayBefore = true
         overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
         isOverlayVisible = true
     }
@@ -725,6 +727,8 @@ final class CompanionManager: ObservableObject {
     func stopScreenDrawingAndEraseMarks() {
         activeScreenDrawingConductor?.cancel()
         activeScreenDrawingConductor = nil
+        // A walkthrough target kept its ring up; let this erase go through.
+        screenDrawingCanvas.keepsMarksUntilErased = false
         screenDrawingCanvas.eraseAllMarks()
         activePageTour?.stopWatchingForUserScrolls()
         activePageTour = nil
@@ -790,6 +794,12 @@ final class CompanionManager: ObservableObject {
 
         let micAuthStatus = AVCaptureDevice.authorizationStatus(for: .audio)
         hasMicrophonePermission = micAuthStatus == .authorized
+
+        // Checked on the same timer, for the tour card's download note.
+        let voiceIsReadyNow = speechSynthesisProvider.isReadyToSpeak
+        if isVoiceReadyToSpeak != voiceIsReadyNow {
+            isVoiceReadyToSpeak = voiceIsReadyNow
+        }
 
         // Debug: log permission state on changes
         if previouslyHadAccessibility != hasAccessibilityPermission
@@ -943,8 +953,12 @@ final class CompanionManager: ObservableObject {
         switch transition {
         case .pressed:
             guard !buddyDictationManager.isDictationInProgress else { return }
-            // Don't register push-to-talk while the onboarding video is playing
-            guard !showOnboardingVideo else { return }
+            // Not while the user is reading a setup step of the tour or
+            // watching Clicky show off (the practice steps do use it).
+            guard !onboardingTour.isBlockingPushToTalk else { return }
+            // While teaching a task, this speech comes through push-to-talk,
+            // so the always-on listener skips it (no double notes).
+            taskRecordingNarrationListener?.setPushToTalkHeld(true)
 
             // Cancel any pending transient hide so the overlay stays visible
             transientHideTask?.cancel()
@@ -984,17 +998,6 @@ final class CompanionManager: ObservableObject {
             // previous question's trail.
             screenHighlightGestureRecorder.startRecording()
 
-            // Dismiss the onboarding prompt if it's showing
-            if showOnboardingPrompt {
-                withAnimation(.easeOut(duration: 0.3)) {
-                    onboardingPromptOpacity = 0.0
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                    self.showOnboardingPrompt = false
-                    self.onboardingPromptText = ""
-                }
-            }
-    
 
             ClickyAnalytics.trackPushToTalkStarted()
 
@@ -1019,6 +1022,7 @@ final class CompanionManager: ObservableObject {
             // Without this, a quick press-and-release drops the release event and
             // leaves the waveform overlay stuck on screen indefinitely.
             ClickyAnalytics.trackPushToTalkReleased()
+            taskRecordingNarrationListener?.setPushToTalkHeld(false)
             pendingKeyboardShortcutStartTask?.cancel()
             pendingKeyboardShortcutStartTask = nil
 
@@ -1145,6 +1149,19 @@ final class CompanionManager: ObservableObject {
     say("or press command option c anytime")
     ```
 
+    guiding step by step:
+    when the user asks how to do something that takes more than one click in an app on screen (for example "how do i make a new branch in xcode" or "how do i share this doc"), guide them one click at a time instead of describing every step up front. reply with only the first step: one or two short say lines, then one of these:
+    - target(x, y, width, height, "label")  rings the one control to click now and waits for the user to click it. clicky then looks at the screen again and asks you for the next step. x, y is the control's top-left corner, like ring.
+    - waitForUser("what to do")  instead of target, for a step done by hand, like typing a name. clicky waits until they press return or say next.
+    - done("closing words")  when the task is already finished.
+    only one target per reply, and don't also ring or point at the same control. for a one-click answer or a question that isn't a task, draw as usual without target.
+
+    example, user asks how to make a new branch in xcode:
+    ```draw
+    say("let's do it together. open the source control menu up top")
+    target(262, 2, 100, 18, "source control")
+    ```
+
     when you're not showing anything, reply in plain speech (no block), and if one quick point would help, you may instead end a plain reply with [POINT:x,y:label], or [POINT:x,y:label:screenN] for another screen. if nothing to show, end with [POINT:none].
     """
 
@@ -1155,7 +1172,52 @@ final class CompanionManager: ObservableObject {
     /// the spinner/processing state until TTS audio begins playing.
     /// Claude's response may include a [POINT:x,y:label] tag which triggers
     /// the buddy to fly to that element on screen.
-    private func sendTranscriptToClaudeWithScreenshot(transcript: String) {
+    private func sendTranscriptToClaudeWithScreenshot(transcript: String, walkthroughStepQuestion: String? = nil) {
+        // While recording a task, what the user says is a note about the
+        // step just done, or "done" / "cancel".
+        if walkthroughStepQuestion == nil, activeTaskRecorder != nil {
+            discardPendingKeyReleaseCaptures()
+            handleSpeechWhileRecordingTask(transcript)
+            return
+        }
+        // "Watch me make a new branch": start recording instead of answering.
+        if walkthroughStepQuestion == nil, activeClickAlongWalkthrough == nil,
+           TaskRecordingVoiceCommand.isAskingToStartRecording(transcript) {
+            discardPendingKeyReleaseCaptures()
+            startRecordingTask(spokenRequestToStart: transcript)
+            return
+        }
+        // "Replay convert and move a screenshot", "what tasks do you
+        // know?": guide a saved task instead of answering.
+        if walkthroughStepQuestion == nil, activeClickAlongWalkthrough == nil,
+           let taskReplayRequest = TaskReplayRequestDetector.classify(
+               transcript,
+               savedTasks: SavedTaskLibrary.loadAllSavedTasks()
+           ) {
+            discardPendingKeyReleaseCaptures()
+            handleTaskReplayRequest(taskReplayRequest)
+            return
+        }
+
+        // During a walkthrough, what the user says belongs to it: "stop"
+        // ends it, "next" goes on after a hand step, anything else ("i
+        // can't find it") goes to the model with the walkthrough's goal.
+        if walkthroughStepQuestion == nil, let activeClickAlongWalkthrough {
+            switch WalkthroughVoiceCommand.classify(transcript) {
+            case .stop:
+                stopWalkthroughNow(reason: "the user said \"\(transcript)\"", spokenGoodbye: "okay, stopping here.")
+            case .continueToNextStep:
+                var manualStepHint: String?
+                if case .waitingForUser(let hint) = activeClickAlongWalkthrough.waitingState {
+                    manualStepHint = hint
+                }
+                continueWalkthrough(after: .userContinued(manualStepHint: manualStepHint))
+            case .other:
+                continueWalkthrough(after: .userSaid(spokenWords: transcript))
+            }
+            return
+        }
+
         currentResponseTask?.cancel()
         speechSynthesisProvider.stopPlayback()
         stopScreenDrawingAndEraseMarks()
@@ -1191,7 +1253,9 @@ final class CompanionManager: ObservableObject {
                 // every part of it (see PageTour.swift).
                 var pageTour: PageTourController?
                 var pageTourScreenCaptures: [CompanionScreenCapture]?
+                let isWalkthroughStep = walkthroughStepQuestion != nil
                 let isAskingForPageTour = screenHighlightGesture == nil
+                    && !isWalkthroughStep
                     && PageTourRequestDetector.isAskingForPageTour(transcript)
                 print(isAskingForPageTour
                       ? "📜 Page tour: \"\(transcript)\" is about the whole page, looking for a browser page to read"
@@ -1276,6 +1340,14 @@ final class CompanionManager: ObservableObject {
                         snapshot: screenContextSnapshot,
                         reasonForLogs: "\"Always send all my screens\" is on"
                     )
+                } else if isWalkthroughStep {
+                    // The next step is on the screen the user just clicked
+                    // on (the mouse is there). The whole display, so a menu
+                    // or dialog that just opened is in the picture too.
+                    screenContextDecision = ScreenContextDecider.cursorDisplayDecision(
+                        snapshot: screenContextSnapshot,
+                        reasonForLogs: "walkthrough step: the screen the user is working on"
+                    )
                 } else {
                     screenContextDecision = screenContextDecider.decide(
                         transcript: transcript,
@@ -1303,7 +1375,7 @@ final class CompanionManager: ObservableObject {
                 }
                 guard !Task.isCancelled else { return }
 
-                let screenCaptures = pageTourScreenCaptures ?? SensitiveScreenAreaHiding.coveringSensitiveAreas(
+                var screenCaptures = pageTourScreenCaptures ?? SensitiveScreenAreaHiding.coveringSensitiveAreas(
                     sensitiveScreenAreas,
                     in: ScreenContextImageBuilder.makeImagesToSend(
                         for: screenContextDecision.targets,
@@ -1312,6 +1384,12 @@ final class CompanionManager: ObservableObject {
                     ),
                     snapshot: screenContextSnapshot
                 )
+                // Replay: the picture saved around the recorded click goes
+                // after the screens, so the model knows what to look for.
+                if isWalkthroughStep, let replayReferencePicture = pendingReplayReferencePicture {
+                    screenCaptures.append(replayReferencePicture)
+                }
+                pendingReplayReferencePicture = nil
                 Self.logScreenContextDecision(
                     screenContextDecision,
                     sentScreenCaptures: screenCaptures,
@@ -1333,7 +1411,7 @@ final class CompanionManager: ObservableObject {
 
                 // For a highlight, add what was marked and the text read
                 // there to the question, and let the model search the web.
-                var questionForModel = transcript
+                var questionForModel = walkthroughStepQuestion ?? transcript
                 var highlightNoteForSystemPrompt = ""
                 if isHighlightQuestion, let screenHighlightGesture {
                     var highlightedTextLines = await collectHighlightedText(
@@ -1349,7 +1427,7 @@ final class CompanionManager: ObservableObject {
                         }
                     }
                     guard !Task.isCancelled else { return }
-                    questionForModel = transcript + Self.highlightDetailsForUserPrompt(
+                    questionForModel = questionForModel + Self.highlightDetailsForUserPrompt(
                         screenHighlightGesture: screenHighlightGesture,
                         highlightedTextLines: highlightedTextLines
                     )
@@ -1362,6 +1440,8 @@ final class CompanionManager: ObservableObject {
                     highlightNoteForSystemPrompt: highlightNoteForSystemPrompt,
                     pageTourNoteForSystemPrompt: pageTour == nil ? "" : Self.pageTourNoteForSystemPrompt,
                     pageTour: pageTour,
+                    walkthroughNoteForSystemPrompt: isWalkthroughStep ? WalkthroughPrompt.systemPromptNote : "",
+                    isWalkthroughStep: isWalkthroughStep,
                     isHighlightQuestion: isHighlightQuestion,
                     historyForAPI: historyForAPI,
                     chatProvider: chatProvider,
@@ -1400,6 +1480,8 @@ final class CompanionManager: ObservableObject {
             // being spoken, so they don't overlap the error message.
             speechSynthesisProvider.stopPlayback()
             stopScreenDrawingAndEraseMarks()
+            // A walkthrough can't go on without its next step.
+            endWalkthrough(reason: "the request failed")
             if let setupError = error as? BuddyChatProviderSetupError {
                 // Something the user can fix, like signing in or adding
                 // a key, so tell them what to do.
@@ -1434,6 +1516,12 @@ final class CompanionManager: ObservableObject {
         /// The page tour that took the images, if any. It scrolls the page
         /// while the answer plays.
         let pageTour: PageTourController?
+        /// Explains the walkthrough's next-step reply; else empty.
+        let walkthroughNoteForSystemPrompt: String
+        /// A next-step request in a walkthrough (after a click or "next"),
+        /// not a question of its own: kept out of the history, which gets
+        /// one summary when the walkthrough ends.
+        let isWalkthroughStep: Bool
         let isHighlightQuestion: Bool
         let historyForAPI: [(userPlaceholder: String, assistantResponse: String)]
         let chatProvider: any BuddyChatProvider
@@ -1466,6 +1554,7 @@ final class CompanionManager: ObservableObject {
             systemPrompt: Self.companionVoiceResponseSystemPrompt
                 + preparedCompanionQuestion.highlightNoteForSystemPrompt
                 + preparedCompanionQuestion.pageTourNoteForSystemPrompt
+                + preparedCompanionQuestion.walkthroughNoteForSystemPrompt
                 + Self.screenContextNoteForSystemPrompt(
                     sentScreenCaptures: screenCaptures,
                     sendsLessThanEveryFullDisplay: preparedCompanionQuestion.sendsLessThanEveryFullDisplay,
@@ -1523,6 +1612,7 @@ final class CompanionManager: ObservableObject {
                 systemPrompt: Self.companionVoiceResponseSystemPrompt
                     + preparedCompanionQuestion.highlightNoteForSystemPrompt
                     + preparedCompanionQuestion.pageTourNoteForSystemPrompt
+                    + preparedCompanionQuestion.walkthroughNoteForSystemPrompt
                     + Self.screenContextNoteForSystemPrompt(
                         sentScreenCaptures: screenCaptures,
                         sendsLessThanEveryFullDisplay: everyFullDisplayQuestion.sendsLessThanEveryFullDisplay,
@@ -1547,12 +1637,22 @@ final class CompanionManager: ObservableObject {
         if screenDrawingConductor.isDrawingReply {
             let spokenTextForHistory = await screenDrawingConductor.finishDrawingReply(fullResponseText: fullResponseText)
             guard !Task.isCancelled else { return }
+            handleWalkthroughStepEnding(
+                screenDrawingConductor.walkthroughStepEnding,
+                ofAnswerTo: preparedCompanionQuestion
+            )
             await finishAnsweredQuestion(
                 preparedCompanionQuestion,
                 spokenTextForHistory: spokenTextForHistory,
                 speechStream: speechStream
             )
             return
+        }
+
+        // A plain reply in the middle of a walkthrough has no next step,
+        // so the walkthrough is over.
+        if preparedCompanionQuestion.isWalkthroughStep {
+            handleWalkthroughStepEnding(nil, ofAnswerTo: preparedCompanionQuestion)
         }
 
         // Parse the [POINT:...] tag from Claude's response
@@ -1576,11 +1676,13 @@ final class CompanionManager: ObservableObject {
         // falling back to the cursor screen, then to the only image
         // sent (which may be a window on another display).
         let targetScreenCapture: CompanionScreenCapture? = {
+            // A recorded reference picture is not a place on screen.
+            let pointableScreenCaptures = screenCaptures.filter { !$0.isRecordedReferencePicture }
             if let screenNumber = parseResult.screenNumber,
-               screenNumber >= 1 && screenNumber <= screenCaptures.count {
-                return screenCaptures[screenNumber - 1]
+               screenNumber >= 1 && screenNumber <= pointableScreenCaptures.count {
+                return pointableScreenCaptures[screenNumber - 1]
             }
-            return screenCaptures.first(where: { $0.isCursorScreen }) ?? screenCaptures.first
+            return pointableScreenCaptures.first(where: { $0.isCursorScreen }) ?? pointableScreenCaptures.first
         }()
 
         if let pointCoordinate = parseResult.coordinate,
@@ -1650,6 +1752,13 @@ final class CompanionManager: ObservableObject {
     ) async {
         let spokenText = spokenTextForHistory
 
+        // Walkthrough steps get one summary entry when the walkthrough
+        // ends instead of one entry per click.
+        if preparedCompanionQuestion.isWalkthroughStep {
+            await waitForFirstAudio(of: speechStream)
+            return
+        }
+
         // Save this exchange to conversation history (with the point tag
         // stripped so it doesn't confuse future context)
         conversationHistory.append((
@@ -1667,9 +1776,21 @@ final class CompanionManager: ObservableObject {
 
         ClickyAnalytics.trackAIResponseReceived(response: spokenText)
 
-        // The reply is already being spoken sentence by sentence. Keep
-        // this task (and the processing state) alive until the first
-        // sentence actually starts playing.
+        await waitForFirstAudio(of: speechStream)
+
+        // A practice step of the onboarding tour may be waiting for this.
+        if !Task.isCancelled {
+            onboardingTour.companionQuestionWasAnswered(
+                wasHighlightQuestion: preparedCompanionQuestion.isHighlightQuestion,
+                wasPageTour: preparedCompanionQuestion.pageTour != nil
+            )
+        }
+    }
+
+    /// The reply is already being spoken sentence by sentence. Keeps the
+    /// answer's task (and the processing state) alive until the first
+    /// sentence actually starts playing.
+    private func waitForFirstAudio(of speechStream: any BuddySpeechStream) async {
         do {
             try await speechStream.waitUntilFirstAudioStarts()
         } catch is CancellationError {
@@ -1679,6 +1800,923 @@ final class CompanionManager: ObservableObject {
             // on-device synthesis fails.
             ClickyAnalytics.trackTTSError(error: error.localizedDescription)
             print("⚠️ Speech synthesis error: \(error)")
+        }
+    }
+
+    // MARK: - Click-Along Walkthrough
+
+    /// After a drawing reply: starts or continues a walkthrough when the
+    /// reply ends with target(...) or waitForUser(...), ends it on done(...),
+    /// and also ends it when a next-step reply had neither (nil).
+    private func handleWalkthroughStepEnding(
+        _ walkthroughStepEnding: WalkthroughStepEnding?,
+        ofAnswerTo preparedCompanionQuestion: PreparedCompanionQuestion
+    ) {
+        guard let walkthroughStepEnding else {
+            if preparedCompanionQuestion.isWalkthroughStep {
+                endWalkthrough(reason: "the reply had no next step")
+            }
+            return
+        }
+
+        switch walkthroughStepEnding {
+        case .finished:
+            endWalkthrough(reason: "finished")
+        case .waitForClick, .waitForUser:
+            let clickAlongWalkthrough = activeClickAlongWalkthrough
+                ?? startClickAlongWalkthrough(goal: preparedCompanionQuestion.transcript)
+            // A saved task has its own length; the cap is for open-ended
+            // walkthroughs the model drives.
+            guard activeTaskReplay != nil
+                    || clickAlongWalkthrough.shownStepCount < ClickAlongWalkthrough.maximumStepCount else {
+                endWalkthrough(reason: "reached \(ClickAlongWalkthrough.maximumStepCount) steps")
+                speakWalkthroughLine("that's a lot of steps, so i'll stop guiding here. ask me again to keep going.")
+                return
+            }
+            clickAlongWalkthrough.startWaiting(for: walkthroughStepEnding)
+        }
+    }
+
+    private func startClickAlongWalkthrough(goal: String) -> ClickAlongWalkthrough {
+        let clickAlongWalkthrough = ClickAlongWalkthrough(goal: goal)
+        clickAlongWalkthrough.shouldIgnoreClicks = { [weak self] in
+            self?.buddyDictationManager.isDictationInProgress ?? false
+        }
+        clickAlongWalkthrough.onClickChecked = { [weak self] walkthroughEvent in
+            self?.continueWalkthrough(after: walkthroughEvent)
+        }
+        clickAlongWalkthrough.onUserPressedReturn = { [weak self] manualStepHint in
+            self?.continueWalkthrough(after: .userContinued(manualStepHint: manualStepHint))
+        }
+        clickAlongWalkthrough.onEscapePressed = { [weak self] in
+            self?.stopWalkthroughNow(reason: "the user pressed Escape", spokenGoodbye: nil)
+        }
+        clickAlongWalkthrough.onWaitedLong = { [weak self] waitingState in
+            switch waitingState {
+            case .waitingForClick(let walkthroughClickTarget):
+                let targetName = walkthroughClickTarget.label.map { "the circled \($0)" } ?? "the circled spot"
+                self?.speakWalkthroughLine("i'm still here. click \(targetName) when you're ready, or say stop.")
+            case .waitingForUser:
+                self?.speakWalkthroughLine("take your time. press return or say next when you're done.")
+            case .busy:
+                break
+            }
+        }
+        activeClickAlongWalkthrough = clickAlongWalkthrough
+        print("🧭 Walkthrough: started for \"\(goal)\"")
+        return clickAlongWalkthrough
+    }
+
+    /// Something happened (a click, Return, the user spoke): take a fresh
+    /// look at the screen and ask the model for the next step.
+    private func continueWalkthrough(after walkthroughEvent: WalkthroughEvent) {
+        guard let clickAlongWalkthrough = activeClickAlongWalkthrough else { return }
+        if activeTaskReplay != nil {
+            handleTaskReplayEvent(walkthroughEvent)
+            return
+        }
+        clickAlongWalkthrough.markBusy()
+        let nextStepQuestion = WalkthroughPrompt.questionForModel(
+            goal: clickAlongWalkthrough.goal,
+            completedStepDescriptions: clickAlongWalkthrough.completedStepDescriptions,
+            latestEvent: walkthroughEvent,
+            nextStepNumber: clickAlongWalkthrough.shownStepCount + 1
+        )
+        clickAlongWalkthrough.recordCompletedStep(walkthroughEvent)
+        print("🧭 Walkthrough: \(WalkthroughPrompt.eventDescription(walkthroughEvent)); asking for step \(clickAlongWalkthrough.shownStepCount + 1)")
+
+        // Bring the blue cursor back if it faded out while the user worked,
+        // so the spinner shows while the next step is prepared.
+        transientHideTask?.cancel()
+        transientHideTask = nil
+        if !isClickyCursorEnabled && !isOverlayVisible {
+            overlayWindowManager.hasShownOverlayBefore = true
+            overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
+            isOverlayVisible = true
+        }
+        clearDetectedElementLocation()
+
+        sendTranscriptToClaudeWithScreenshot(
+            transcript: clickAlongWalkthrough.goal,
+            walkthroughStepQuestion: nextStepQuestion
+        )
+    }
+
+    /// Ends the walkthrough right away (Escape, "stop"): the step being
+    /// spoken or prepared stops too.
+    private func stopWalkthroughNow(reason: String, spokenGoodbye: String?) {
+        guard activeClickAlongWalkthrough != nil else { return }
+        currentResponseTask?.cancel()
+        speechSynthesisProvider.stopPlayback()
+        clearDetectedElementLocation()
+        stopScreenDrawingAndEraseMarks()
+        endWalkthrough(reason: reason)
+        voiceState = .idle
+        if let spokenGoodbye {
+            speakWalkthroughLine(spokenGoodbye)
+        }
+        scheduleTransientHideIfNeeded()
+    }
+
+    /// Stops watching clicks and keys, lets a waiting target ring fade, and
+    /// adds one history entry for the whole walkthrough. The reply being
+    /// spoken (for example the done line) keeps playing.
+    private func endWalkthrough(reason: String) {
+        guard let clickAlongWalkthrough = activeClickAlongWalkthrough else { return }
+        clickAlongWalkthrough.stop()
+        activeClickAlongWalkthrough = nil
+        if let activeTaskReplay {
+            activeTaskReplay.cancel()
+            print("🔁 Task replay: ended at step \(activeTaskReplay.stepNumber) of \(activeTaskReplay.stepCount) (\(reason))")
+            self.activeTaskReplay = nil
+        }
+        screenDrawingCanvas.keepsMarksUntilErased = false
+
+        conversationHistory.append((
+            userTranscript: "(walkthrough of \"\(clickAlongWalkthrough.goal)\")",
+            assistantResponse: WalkthroughPrompt.historySummary(
+                completedStepDescriptions: clickAlongWalkthrough.completedStepDescriptions,
+                endReason: reason
+            )
+        ))
+        if conversationHistory.count > 10 {
+            conversationHistory.removeFirst(conversationHistory.count - 10)
+        }
+        print("🧭 Walkthrough: ended (\(reason)) after \(clickAlongWalkthrough.shownStepCount) step(s) in \(Int(Date().timeIntervalSince(clickAlongWalkthrough.startDate))) s")
+    }
+
+    /// A short line from Clicky itself (not the model), in the usual voice.
+    private func speakWalkthroughLine(_ spokenLine: String) {
+        let walkthroughLineSpeechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: {})
+        walkthroughLineSpeechStream.pushText(spokenLine)
+        walkthroughLineSpeechStream.finishInput()
+    }
+
+    // MARK: - Replay a Saved Task (Show me once, PR 3)
+
+    private func handleTaskReplayRequest(_ taskReplayRequest: TaskReplayRequest) {
+        currentResponseTask?.cancel()
+        speechSynthesisProvider.stopPlayback()
+        stopScreenDrawingAndEraseMarks()
+        voiceState = .idle
+        switch taskReplayRequest {
+        case .listSavedTasks:
+            let savedTaskNames = SavedTaskLibrary.loadAllSavedTasks().map(\.name)
+            print("🔁 Task replay: listed \(savedTaskNames.count) saved task(s)")
+            speakWalkthroughLine(TaskReplaySpeech.taskListLine(taskNames: savedTaskNames))
+            scheduleTransientHideIfNeeded()
+        case .askWhichTask:
+            let savedTaskNames = SavedTaskLibrary.loadAllSavedTasks().map(\.name)
+            speakWalkthroughLine("which one? " + TaskReplaySpeech.taskListLine(taskNames: savedTaskNames))
+            scheduleTransientHideIfNeeded()
+        case .replay(let savedTask):
+            startTaskReplay(savedTask)
+        }
+    }
+
+    private func startTaskReplay(_ savedTask: RecordedTask) {
+        let taskReplay = TaskReplay(savedTask: savedTask)
+        guard taskReplay.stepCount > 0 else {
+            speakWalkthroughLine("that task has no steps i can guide.")
+            return
+        }
+        let clickAlongWalkthrough = startClickAlongWalkthrough(goal: savedTask.name)
+        activeTaskReplay = taskReplay
+        print("🔁 Task replay: started \"\(savedTask.name)\" (\(taskReplay.stepCount) steps)")
+        presentCurrentReplayStep(
+            spokenLineBeforeStep: TaskReplaySpeech.openingLine(taskName: savedTask.name, stepCount: taskReplay.stepCount),
+            clickAlongWalkthrough: clickAlongWalkthrough
+        )
+    }
+
+    /// A click, Return, the step's keys, or words during a replay.
+    private func handleTaskReplayEvent(_ walkthroughEvent: WalkthroughEvent) {
+        guard let taskReplay = activeTaskReplay,
+              let clickAlongWalkthrough = activeClickAlongWalkthrough else { return }
+        clickAlongWalkthrough.markBusy()
+
+        switch walkthroughEvent {
+        case .clickedTarget:
+            let clickPointInCoreGraphicsCoordinates = clickAlongWalkthrough
+                .lastClickPointInAppKitCoordinates
+                .map(coreGraphicsPoint(fromAppKitPoint:))
+            Task { [weak self] in
+                guard let self else { return }
+                // Did the step do what it did when recorded? Apps can take
+                // a moment, so look a few times over about a second.
+                var missingResult: String?
+                if !taskReplay.hasRepeatedCurrentStepAfterFailedCheck {
+                    missingResult = self.missingResultOfCurrentReplayStep(in: taskReplay)
+                    var extraLookCount = 0
+                    while missingResult != nil, extraLookCount < 4 {
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                        guard self.activeTaskReplay === taskReplay else { return }
+                        missingResult = self.missingResultOfCurrentReplayStep(in: taskReplay)
+                        extraLookCount += 1
+                    }
+                }
+                guard self.activeTaskReplay === taskReplay else { return }
+                if let missingResult {
+                    // The click landed, but what it did last time didn't
+                    // happen: look again and repeat the step once.
+                    print("🔁 Task replay: step check: expected \(missingResult), not there; repeating the step")
+                    taskReplay.hasRepeatedCurrentStepAfterFailedCheck = true
+                    self.presentCurrentReplayStep(
+                        spokenLineBeforeStep: TaskReplayStepCheck.spokenRetryLine(missingResult: missingResult),
+                        clickAlongWalkthrough: clickAlongWalkthrough
+                    )
+                    return
+                }
+                clickAlongWalkthrough.recordCompletedStep(walkthroughEvent)
+                self.logAfterClickCheck(for: taskReplay.currentRecordedStep)
+                taskReplay.previousStepClickPointInCoreGraphicsCoordinates = clickPointInCoreGraphicsCoordinates
+                taskReplay.moveToNextStep()
+                self.presentCurrentReplayStep(spokenLineBeforeStep: nil, clickAlongWalkthrough: clickAlongWalkthrough)
+            }
+        case .userContinued:
+            clickAlongWalkthrough.recordCompletedStep(walkthroughEvent)
+            taskReplay.previousStepClickPointInCoreGraphicsCoordinates = nil
+            taskReplay.moveToNextStep()
+            presentCurrentReplayStep(spokenLineBeforeStep: nil, clickAlongWalkthrough: clickAlongWalkthrough)
+        case .clickedElsewhere:
+            clickAlongWalkthrough.recordCompletedStep(walkthroughEvent)
+            // Look again (the click may have moved things) and repeat it.
+            presentCurrentReplayStep(
+                spokenLineBeforeStep: "not that one. say next if you already did this step.",
+                clickAlongWalkthrough: clickAlongWalkthrough
+            )
+        case .userSaid(let spokenWords):
+            // "i can't find it", "it's not there": the model looks at the
+            // screen with the recorded step.
+            askModelToFindReplayStep(userWords: spokenWords, clickAlongWalkthrough: clickAlongWalkthrough)
+        }
+    }
+
+    /// Says the current step and waits for it: rings the recorded control
+    /// when Accessibility finds it, else asks the model.
+    private func presentCurrentReplayStep(spokenLineBeforeStep: String?, clickAlongWalkthrough: ClickAlongWalkthrough) {
+        guard let taskReplay = activeTaskReplay else { return }
+        guard let stepPlan = taskReplay.currentStepPlan,
+              let recordedStep = taskReplay.currentRecordedStep else {
+            finishTaskReplay()
+            return
+        }
+        showOverlayForReplayIfHidden()
+        screenDrawingCanvas.keepsMarksUntilErased = false
+        screenDrawingCanvas.eraseAllMarks()
+        taskReplay.windowNumbersWhenStepStarted = Set(OnScreenWindowList.currentWindows().map(\.windowNumber))
+        print("🔁 Task replay: step \(taskReplay.stepNumber) of \(taskReplay.stepCount): \(recordedStep.instruction)")
+
+        let spokenStepLine = [spokenLineBeforeStep, stepPlan.spokenInstruction]
+            .compactMap { $0 }
+            .joined(separator: " ")
+
+        switch stepPlan.waitKind {
+        case .clickAnywhere:
+            speakWalkthroughLine(spokenStepLine)
+            let allDisplaysFrame = NSScreen.screens.reduce(CGRect.null) { $0.union($1.frame) }
+            clickAlongWalkthrough.startWaiting(for: .waitForClick(WalkthroughClickTarget(
+                rectInAppKitCoordinates: allDisplaysFrame,
+                label: nil,
+                displayFrame: NSScreen.main?.frame ?? allDisplaysFrame
+            )))
+
+        case .pressKeys(let expectedKeysText):
+            speakWalkthroughLine(spokenStepLine)
+            clickAlongWalkthrough.startWaiting(
+                for: .waitForUser(hint: recordedStep.instruction),
+                finishingKeyPress: { keyCode, modifierFlags, charactersIgnoringModifiers in
+                    TaskReplayKeyMatching.pressedKeyMatches(
+                        expectedKeysText: expectedKeysText,
+                        keyCode: keyCode,
+                        hasControl: modifierFlags.contains(.control),
+                        hasOption: modifierFlags.contains(.option),
+                        hasShift: modifierFlags.contains(.shift),
+                        hasCommand: modifierFlags.contains(.command),
+                        charactersIgnoringModifiers: charactersIgnoringModifiers
+                    )
+                }
+            )
+
+        case .scroll(let scrollDirection):
+            speakWalkthroughLine(spokenStepLine)
+            clickAlongWalkthrough.startWaiting(
+                for: .waitForUser(hint: recordedStep.instruction),
+                finishingScrollDirection: scrollDirection
+            )
+
+        case .typeIntoField:
+            // Ring the field when it can be found, but the step goes on
+            // either way: Return or "next" finishes it.
+            speakWalkthroughLine(spokenStepLine)
+            clickAlongWalkthrough.startWaiting(for: .waitForUser(hint: recordedStep.instruction))
+            guard let recordedTarget = recordedStep.target else { return }
+            taskReplay.locateTask = Task { [weak self] in
+                guard let locatedFrame = await self?.locateRecordedControl(recordedTarget, of: recordedStep) else { return }
+                guard !Task.isCancelled, let self else { return }
+                self.ringReplayTarget(frameInCoreGraphicsCoordinates: locatedFrame, label: recordedTarget.anchorLabelText ?? recordedTarget.name)
+            }
+
+        case .dragAndLetGo(let releaseOffsetFromPress, let startsOnSelectedItem):
+            // Press, drag, let go: ring where the drag starts (whatever is
+            // selected now when the item changes each time, else the
+            // recorded control), arrow to roughly where it was let go,
+            // and wait for the mouse to be let go after a drag. Never asks
+            // the model here: a look mid-drag would come too late.
+            let dragReleaseStep = stepPlan.dragReleaseRecordedStepIndex.map { taskReplay.savedTask.steps[$0] }
+            let releaseTarget = dragReleaseStep?.target ?? recordedStep.dragReleaseTarget
+            let releaseLabel = (releaseTarget?.name ?? releaseTarget?.anchorLabelText)
+                .map { RecordedControlTarget.shortened($0, maximumCharacterCount: 30) }
+            taskReplay.locateTask = Task { [weak self] in
+                guard let self else { return }
+                var dragStartFrame: CGRect?
+                if startsOnSelectedItem, let processIdentifier = self.processIdentifierForReplayStep(recordedStep) {
+                    dragStartFrame = await Task.detached(priority: .userInitiated) {
+                        SelectedItemLocator.selectedItemFrame(inApplicationWithProcessIdentifier: processIdentifier)
+                    }.value
+                    print("🔁 Task replay: drag starts on the selected item: \(dragStartFrame == nil ? "nothing selected found" : "found")")
+                } else if let recordedTarget = recordedStep.target {
+                    dragStartFrame = await self.locateRecordedControl(recordedTarget, of: recordedStep)
+                }
+                guard !Task.isCancelled, self.activeTaskReplay === taskReplay else { return }
+
+                if let dragStartFrame {
+                    let dragStartRectInAppKitCoordinates = self.ringReplayTarget(
+                        frameInCoreGraphicsCoordinates: dragStartFrame,
+                        label: "press here"
+                    )
+                    if let releaseOffsetFromPress {
+                        let dragStartCenter = CGPoint(x: dragStartRectInAppKitCoordinates.midX, y: dragStartRectInAppKitCoordinates.midY)
+                        // The offset is Core Graphics (y grows down); AppKit y grows up.
+                        let approximateReleasePoint = CGPoint(
+                            x: dragStartCenter.x + releaseOffsetFromPress.width,
+                            y: dragStartCenter.y - releaseOffsetFromPress.height
+                        )
+                        self.screenDrawingCanvas.addMark(
+                            shape: .arrow(from: dragStartCenter, to: approximateReleasePoint, label: releaseLabel ?? "let go"),
+                            drawStartDate: Date().addingTimeInterval(0.4),
+                            revealDurationInSeconds: 0.6
+                        )
+                    }
+                }
+                self.speakWalkthroughLine(spokenStepLine)
+                let allDisplaysFrame = NSScreen.screens.reduce(CGRect.null) { $0.union($1.frame) }
+                var walkthroughDragTarget = WalkthroughClickTarget(
+                    rectInAppKitCoordinates: allDisplaysFrame,
+                    label: releaseLabel,
+                    displayFrame: NSScreen.main?.frame ?? allDisplaysFrame
+                )
+                walkthroughDragTarget.countsOnlyMouseUpAfterDrag = true
+                clickAlongWalkthrough.startWaiting(for: .waitForClick(walkthroughDragTarget))
+            }
+
+        case .clickOnRecordedControl:
+            let expectedMenuItemPoint = expectedContextMenuItemPoint(for: recordedStep, in: taskReplay)
+            taskReplay.locateTask = Task { [weak self] in
+                guard let self else { return }
+                var locatedFrame: CGRect?
+                if let recordedTarget = recordedStep.target {
+                    locatedFrame = await self.locateRecordedControl(recordedTarget, of: recordedStep)
+                }
+                // An unnamed context menu item: the control at the same
+                // place relative to this time's right-click.
+                if locatedFrame == nil, let expectedMenuItemPoint {
+                    locatedFrame = await Task.detached(priority: .userInitiated) {
+                        PrecisePointingSnapper.pointableControl(atCoreGraphicsPoint: expectedMenuItemPoint)
+                    }.value
+                        .flatMap { $0.role == "AXMenuItem" ? $0.frameInCoreGraphicsCoordinates : nil }
+                    if locatedFrame != nil {
+                        print("🔁 Task replay: found the menu item at the same place relative to the right-click")
+                    }
+                }
+                // No name to look for through Accessibility (the recorder
+                // couldn't read one): look on screen for its picture.
+                if locatedFrame == nil, recordedStep.target == nil {
+                    locatedFrame = await self.locateRecordedStepOnScreen(recordedStep)
+                }
+                guard !Task.isCancelled, self.activeTaskReplay === taskReplay else { return }
+
+                guard let locatedFrame else {
+                    // The model's reply says the step itself (a line
+                    // spoken here would be cut off when it starts).
+                    self.askModelToFindReplayStep(userWords: nil, clickAlongWalkthrough: clickAlongWalkthrough)
+                    return
+                }
+
+                let ringLabel = recordedStep.target?.name ?? recordedStep.target?.anchorLabelText
+                let ringRectInAppKitCoordinates = self.ringReplayTarget(
+                    frameInCoreGraphicsCoordinates: locatedFrame,
+                    label: ringLabel
+                )
+                self.speakWalkthroughLine(spokenStepLine)
+                let isMenuChoice = recordedStep.wasChosenByReleasingMouse == true
+                    || recordedStep.clickedInsideOpenMenu == true
+                    || recordedStep.target?.role == "AXMenuItem"
+                var walkthroughClickTarget = WalkthroughClickTarget(
+                    rectInAppKitCoordinates: ringRectInAppKitCoordinates,
+                    label: ringLabel,
+                    displayFrame: NSScreen.screens.first(where: { $0.frame.intersects(ringRectInAppKitCoordinates) })?.frame
+                        ?? NSScreen.main?.frame
+                        ?? ringRectInAppKitCoordinates
+                )
+                walkthroughClickTarget.countsMouseUpInsideAsClick = isMenuChoice
+                clickAlongWalkthrough.startWaiting(for: .waitForClick(walkthroughClickTarget))
+            }
+        }
+    }
+
+    /// Finds the recorded control in its app through Accessibility, a few
+    /// tries apart so a window or menu that is still opening can appear.
+    /// Core Graphics coordinates; nil when it isn't there.
+    private func locateRecordedControl(_ recordedTarget: RecordedControlTarget, of recordedStep: RecordedTaskStep) async -> CGRect? {
+        guard let processIdentifier = processIdentifierForReplayStep(recordedStep) else {
+            print("🔁 Task replay: \(recordedStep.applicationName ?? "the app") isn't running")
+            return nil
+        }
+        let recordedWindowTitle = recordedStep.windowTitle
+        for attemptNumber in 1...3 {
+            let locatedControl = await Task.detached(priority: .userInitiated) {
+                ReplayTargetLocator.locate(
+                    recordedTarget: recordedTarget,
+                    recordedWindowTitle: recordedWindowTitle,
+                    inApplicationWithProcessIdentifier: processIdentifier
+                )
+            }.value
+            if let locatedControl {
+                return locatedControl.frameOnScreen
+            }
+            guard attemptNumber < 3, !Task.isCancelled else { break }
+            try? await Task.sleep(nanoseconds: 350_000_000)
+        }
+        guard !Task.isCancelled else { return nil }
+        // Accessibility doesn't describe it (a canvas, a custom control,
+        // a web app): look at the screen for its words or its picture.
+        return await locateRecordedStepOnScreen(recordedStep)
+    }
+
+    /// The on-device visual look (ReplayVisualLocator.swift): the
+    /// control's recorded name read on screen, else the picture saved
+    /// around the click matched on screen. Core Graphics coordinates.
+    private func locateRecordedStepOnScreen(_ recordedStep: RecordedTaskStep) async -> CGRect? {
+        guard let taskReplay = activeTaskReplay else { return nil }
+        let recordedName = recordedStep.target?.name
+        let recordedClickPicture = recordedStep.clickCropFileName.flatMap {
+            ReplayVisualLocator.loadRecordedPicture(fileName: $0, taskIdentifier: taskReplay.savedTask.id)
+        }
+        guard recordedName != nil || recordedClickPicture != nil else { return nil }
+        guard let currentSnapshot = try? await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendListEntries),
+              !Task.isCancelled else { return nil }
+        let searchDisplays = currentSnapshot.capturedDisplays.map {
+            ReplayVisualSearchDisplay(
+                displayImage: $0.screenshotImage,
+                displayFrameInCoreGraphicsCoordinates: $0.displayFrameInCoreGraphicsCoordinates,
+                isCursorScreen: $0.isCursorScreen
+            )
+        }
+        let pictureSize = ReplayVisualLocator.recordedPictureSizeInPoints
+        let searchRequest = ReplayVisualSearchRequest(
+            recordedName: recordedName,
+            recordedClickPicture: recordedClickPicture,
+            clickPointInRecordedPicture: recordedStep.clickPointInClickPicture
+                ?? CGPoint(x: pictureSize.width / 2, y: pictureSize.height / 2),
+            recordedClickPointOnScreen: recordedStep.clickPointOnScreen,
+            recordedControlSize: recordedStep.target?.frameInWindow?.size
+        )
+        let searchStartDate = Date()
+        let visualMatch = await Task.detached(priority: .userInitiated) {
+            ReplayVisualLocator.locate(searchRequest, on: searchDisplays)
+        }.value
+        let searchMilliseconds = Int(Date().timeIntervalSince(searchStartDate) * 1000)
+        if let visualMatch {
+            print("🔁 Task replay: found step \(taskReplay.stepNumber) by \(visualMatch.howItWasFound) in \(searchMilliseconds) ms")
+        } else {
+            print("🔁 Task replay: didn't find step \(taskReplay.stepNumber) on screen either (\(searchMilliseconds) ms)")
+        }
+        return visualMatch?.frameOnScreen
+    }
+
+    /// The app the step was recorded in, by name; the front app when the
+    /// name is unknown. Never Clicky itself.
+    private func processIdentifierForReplayStep(_ recordedStep: RecordedTaskStep) -> pid_t? {
+        let ownProcessIdentifier = ProcessInfo.processInfo.processIdentifier
+        if let applicationName = recordedStep.applicationName {
+            let runningApplicationsWithThatName = NSWorkspace.shared.runningApplications.filter {
+                $0.localizedName == applicationName && $0.processIdentifier != ownProcessIdentifier
+            }
+            if let frontmostMatch = runningApplicationsWithThatName.first(where: { $0.isActive }) {
+                return frontmostMatch.processIdentifier
+            }
+            return runningApplicationsWithThatName.first?.processIdentifier
+        }
+        guard let frontmostApplication = NSWorkspace.shared.frontmostApplication,
+              frontmostApplication.processIdentifier != ownProcessIdentifier else { return nil }
+        return frontmostApplication.processIdentifier
+    }
+
+    /// For a menu item chosen from a context menu: where it should be now,
+    /// from its recorded offset to the right-click that opened the menu.
+    private func expectedContextMenuItemPoint(for recordedStep: RecordedTaskStep, in taskReplay: TaskReplay) -> CGPoint? {
+        guard recordedStep.clickedInsideOpenMenu == true || recordedStep.wasChosenByReleasingMouse == true,
+              let recordedMenuItemClickPoint = recordedStep.clickPointOnScreen,
+              let previousRecordedStep = taskReplay.previousRecordedStep,
+              previousRecordedStep.kind == .rightClick
+                || previousRecordedStep.heldModifierKeys?.contains("⌃") == true,
+              let recordedOpeningClickPoint = previousRecordedStep.clickPointOnScreen,
+              let openingClickPointNow = taskReplay.previousStepClickPointInCoreGraphicsCoordinates else { return nil }
+        return ReplayTargetScoring.expectedMenuItemPoint(
+            recordedOpeningClickPoint: recordedOpeningClickPoint,
+            recordedMenuItemClickPoint: recordedMenuItemClickPoint,
+            openingClickPointNow: openingClickPointNow
+        )
+    }
+
+    /// Draws the ring around a found control and keeps it up until the
+    /// step is done. Returns the control's box in AppKit coordinates.
+    @discardableResult
+    private func ringReplayTarget(frameInCoreGraphicsCoordinates controlFrame: CGRect, label: String?) -> CGRect {
+        let mainDisplayHeight = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.height
+            ?? NSScreen.main?.frame.height
+            ?? 0
+        let controlRectInAppKitCoordinates = CGRect(
+            x: controlFrame.minX,
+            y: mainDisplayHeight - controlFrame.maxY,
+            width: controlFrame.width,
+            height: controlFrame.height
+        )
+        screenDrawingCanvas.addMark(
+            shape: .ring(rect: controlRectInAppKitCoordinates.insetBy(dx: -6, dy: -6), label: label.map { RecordedControlTarget.shortened($0, maximumCharacterCount: 40) }),
+            drawStartDate: Date(),
+            revealDurationInSeconds: 0.6
+        )
+        screenDrawingCanvas.keepsMarksUntilErased = true
+        return controlRectInAppKitCoordinates
+    }
+
+    private func coreGraphicsPoint(fromAppKitPoint appKitPoint: CGPoint) -> CGPoint {
+        let mainDisplayHeight = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.height
+            ?? NSScreen.main?.frame.height
+            ?? 0
+        return CGPoint(x: appKitPoint.x, y: mainDisplayHeight - appKitPoint.y)
+    }
+
+    /// Accessibility couldn't find the step (or the user said something):
+    /// the model sees the screen and the recorded step, and rings it with
+    /// target(...) or says what to do first with waitForUser(...).
+    private func askModelToFindReplayStep(userWords: String?, clickAlongWalkthrough: ClickAlongWalkthrough) {
+        guard let taskReplay = activeTaskReplay, let stepPlan = taskReplay.currentStepPlan else { return }
+        clickAlongWalkthrough.markBusy()
+        print("🔁 Task replay: asking the model to find step \(taskReplay.stepNumber)")
+        let findStepQuestion = TaskReplayPrompt.findStepQuestion(
+            savedTask: taskReplay.savedTask,
+            stepPlan: stepPlan,
+            stepNumber: taskReplay.stepNumber,
+            stepCount: taskReplay.stepCount,
+            userWords: userWords
+        )
+        pendingReplayReferencePicture = taskReplay.currentRecordedStep.flatMap {
+            makeReplayReferencePicture(for: $0, taskIdentifier: taskReplay.savedTask.id)
+        }
+        clearDetectedElementLocation()
+        sendTranscriptToClaudeWithScreenshot(
+            transcript: taskReplay.savedTask.name,
+            walkthroughStepQuestion: findStepQuestion
+        )
+    }
+
+    /// The recorded click picture as an extra image for the model, labeled
+    /// so it isn't taken for a screen.
+    private func makeReplayReferencePicture(for recordedStep: RecordedTaskStep, taskIdentifier: String) -> CompanionScreenCapture? {
+        guard let clickCropFileName = recordedStep.clickCropFileName else { return nil }
+        let pictureURL = RecordedTaskStore.taskFolderURL(forTaskIdentifier: taskIdentifier)
+            .appendingPathComponent(RecordedTaskStore.picturesFolderName, isDirectory: true)
+            .appendingPathComponent(clickCropFileName)
+        guard let pictureData = try? Data(contentsOf: pictureURL),
+              let pictureImage = ReplayVisualLocator.loadRecordedPicture(fileName: clickCropFileName, taskIdentifier: taskIdentifier) else { return nil }
+        let pictureSize = ReplayVisualLocator.recordedPictureSizeInPoints
+        let clickPoint = recordedStep.clickPointInClickPicture ?? CGPoint(x: pictureSize.width / 2, y: pictureSize.height / 2)
+        let cursorScreenFrame = NSScreen.main?.frame ?? .zero
+        return CompanionScreenCapture(
+            imageData: pictureData,
+            label: "reference picture from when the user recorded this step (\(pictureImage.width)x\(pictureImage.height) pixels, "
+                + "the click was at about \(Int(clickPoint.x / pictureSize.width * 100))% across and \(Int(clickPoint.y / pictureSize.height * 100))% down). "
+                + "this is NOT a screen: find the same control on the screens above, and never point or draw on this picture",
+            isCursorScreen: false,
+            displayWidthInPoints: Int(cursorScreenFrame.width),
+            displayHeightInPoints: Int(cursorScreenFrame.height),
+            displayFrame: cursorScreenFrame,
+            screenshotWidthInPixels: pictureImage.width,
+            screenshotHeightInPixels: pictureImage.height,
+            descriptionForUser: "Recorded step picture",
+            isRecordedReferencePicture: true
+        )
+    }
+
+    private func finishTaskReplay() {
+        guard let taskReplay = activeTaskReplay else { return }
+        screenDrawingCanvas.keepsMarksUntilErased = false
+        screenDrawingCanvas.eraseAllMarks()
+        endWalkthrough(reason: "finished the saved task")
+        speakWalkthroughLine(TaskReplaySpeech.closingLine(taskName: taskReplay.savedTask.name))
+        scheduleTransientHideIfNeeded()
+    }
+
+    /// What the recording saw after this step that isn't on screen now
+    /// (checked right after the click is counted, 0.4 s after it). For a
+    /// drag, what happened after letting go is what counts.
+    private func missingResultOfCurrentReplayStep(in taskReplay: TaskReplay) -> String? {
+        guard let stepPlan = taskReplay.currentStepPlan,
+              let recordedStep = taskReplay.currentRecordedStep else { return nil }
+        let stepThatEndedTheAction = stepPlan.dragReleaseRecordedStepIndex.map { taskReplay.savedTask.steps[$0] } ?? recordedStep
+        return TaskReplayStepCheck.missingResult(
+            expectedAfterClick: stepThatEndedTheAction.afterClick,
+            recordedApplicationName: stepThatEndedTheAction.applicationName,
+            windowNumbersWhenStepStarted: taskReplay.windowNumbersWhenStepStarted,
+            windowsNow: OnScreenWindowList.currentWindows(),
+            frontApplicationNameNow: NSWorkspace.shared.frontmostApplication?.localizedName
+        )
+    }
+
+    /// Logs whether what the recording saw after this click (a menu, a new
+    /// window) happened again. Only a log for now: apps differ too much
+    /// to stop a replay on it.
+    private func logAfterClickCheck(for recordedStep: RecordedTaskStep?) {
+        guard let recordedAfterClick = recordedStep?.afterClick else { return }
+        let popUpMenuIsOpen = OnScreenWindowList.currentWindows().contains { $0.windowLayer == OnScreenWindowList.popUpMenuWindowLayer }
+        if recordedAfterClick.menuOpened {
+            print("🔁 Task replay: after-click check: a menu \(popUpMenuIsOpen ? "opened, as recorded" : "was expected but isn't open")")
+        }
+    }
+
+    private func showOverlayForReplayIfHidden() {
+        transientHideTask?.cancel()
+        transientHideTask = nil
+        if !isClickyCursorEnabled && !isOverlayVisible {
+            overlayWindowManager.hasShownOverlayBefore = true
+            overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
+            isOverlayVisible = true
+        }
+    }
+
+    // MARK: - Watch Me Do This (Task Recording)
+
+    /// Push-to-talk captures the screens at key release; a transcript that
+    /// isn't sent as a question drops them so a later question can't reuse
+    /// an old capture.
+    private func discardPendingKeyReleaseCaptures() {
+        pendingScreenContextSnapshotTask?.cancel()
+        pendingScreenContextSnapshotTask = nil
+        pendingSensitiveScreenAreasTask?.cancel()
+        pendingSensitiveScreenAreasTask = nil
+        pendingScreenHighlightGesture = nil
+        pendingHighlightAccessibilityTextTask?.cancel()
+        pendingHighlightAccessibilityTextTask = nil
+    }
+
+    /// From the panel's "Teach Clicky a task" row.
+    func startRecordingTaskFromPanel() {
+        startRecordingTask(spokenRequestToStart: nil)
+    }
+
+    /// From the panel row while recording (same as the pill's Done).
+    func stopRecordingTaskFromPanel() {
+        stopRecordingTaskAndReview()
+    }
+
+    private func startRecordingTask(spokenRequestToStart: String?) {
+        guard activeTaskRecorder == nil else { return }
+        // A walkthrough or answer in progress would talk over the recording.
+        if activeClickAlongWalkthrough != nil {
+            stopWalkthroughNow(reason: "the user started recording a task", spokenGoodbye: nil)
+        }
+        currentResponseTask?.cancel()
+        speechSynthesisProvider.stopPlayback()
+        stopScreenDrawingAndEraseMarks()
+        // An unsaved recording still on the review card is discarded.
+        if taskRecordingAwaitingReview != nil {
+            discardReviewedTaskRecording(spokenLine: nil)
+        }
+
+        let taskRecorder: TaskRecorder
+        do {
+            taskRecorder = try TaskRecorder(
+                spokenRequestToStart: spokenRequestToStart,
+                neverSendListEntries: neverSendListEntries
+            )
+        } catch {
+            print("⚠️ Task recording: couldn't create the task folder: \(error.localizedDescription)")
+            speakWalkthroughLine("sorry, i couldn't start recording.")
+            return
+        }
+        taskRecorder.onEventCountChanged = { [weak self] recordedEventCount in
+            self?.taskRecordingPanelManager.updateRecordedEventCount(recordedEventCount)
+        }
+        taskRecorder.onReachedLimit = { [weak self] in
+            self?.stopRecordingTaskAndReview()
+        }
+
+        let panelState = taskRecordingPanelManager.panelState
+        panelState.onStopRecordingPressed = { [weak self] in
+            self?.stopRecordingTaskAndReview()
+        }
+        panelState.onCancelRecordingPressed = { [weak self] in
+            self?.cancelRecordingTask()
+        }
+        panelState.onSavePressed = { [weak self] in
+            self?.saveReviewedTaskRecording()
+        }
+        panelState.onDiscardPressed = { [weak self] in
+            self?.discardReviewedTaskRecording(spokenLine: nil)
+        }
+
+        activeTaskRecorder = taskRecorder
+        isRecordingTask = true
+        taskRecorder.startRecording()
+        taskRecordingPanelManager.showRecordingPill()
+        voiceState = .idle
+        speakWalkthroughLine("okay, i'm watching. talk me through it if you like, and say done when you're finished.")
+        startListeningForNarration(whileRecordingWith: taskRecorder)
+    }
+
+    /// Turns the microphone on for the whole recording once Clicky has
+    /// finished speaking (it would otherwise note its own words).
+    private func startListeningForNarration(whileRecordingWith taskRecorder: TaskRecorder) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            for _ in 0..<40 {
+                guard let self, self.speechSynthesisProvider.isPlaying else { break }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            guard let self, self.activeTaskRecorder === taskRecorder, self.taskRecordingNarrationListener == nil else { return }
+
+            let narrationListener = TaskRecordingNarrationListener(
+                transcriptionProvider: self.buddyDictationManager.transcriptionProvider
+            )
+            narrationListener.onNoteHeard = { [weak self] heardNoteText in
+                print("🎬 Task recording: heard \"\(heardNoteText)\"")
+                self?.handleSpeechWhileRecordingTask(heardNoteText)
+            }
+            self.taskRecordingNarrationListener = narrationListener
+            do {
+                try await narrationListener.startListening()
+                guard self.activeTaskRecorder === taskRecorder else {
+                    narrationListener.stopListening()
+                    return
+                }
+                self.taskRecordingPanelManager.setListeningForNarration(true)
+            } catch {
+                print("⚠️ Task recording: couldn't keep the microphone on (\(error.localizedDescription)); hold control and option to add notes")
+                self.taskRecordingNarrationListener = nil
+            }
+        }
+    }
+
+    private func stopListeningForNarration() {
+        taskRecordingNarrationListener?.stopListening()
+        taskRecordingNarrationListener = nil
+        taskRecordingPanelManager.setListeningForNarration(false)
+    }
+
+    private func handleSpeechWhileRecordingTask(_ transcript: String) {
+        guard let activeTaskRecorder else { return }
+        switch TaskRecordingVoiceCommand.classifyWhileRecording(transcript) {
+        case .stopAndReview:
+            stopRecordingTaskAndReview()
+        case .cancelRecording:
+            cancelRecordingTask()
+        case .note(let noteText):
+            guard !noteText.isEmpty else { return }
+            activeTaskRecorder.addSpokenNote(noteText)
+            // Shown, not spoken: the microphone is on, so Clicky would
+            // hear itself and note that too.
+            taskRecordingPanelManager.showHeardNote(noteText)
+        }
+    }
+
+    private func cancelRecordingTask() {
+        guard let activeTaskRecorder else { return }
+        stopListeningForNarration()
+        activeTaskRecorder.cancelRecording()
+        self.activeTaskRecorder = nil
+        isRecordingTask = false
+        taskRecordingPanelManager.hidePanel()
+        speakWalkthroughLine("okay, i didn't keep that one.")
+    }
+
+    /// Stops watching, shows the automatic steps on the review card right
+    /// away, and asks the model (text only) to name the task and tidy the
+    /// steps in the background.
+    private func stopRecordingTaskAndReview() {
+        guard let taskRecorder = activeTaskRecorder else { return }
+        stopListeningForNarration()
+        activeTaskRecorder = nil
+        isRecordingTask = false
+
+        Task { @MainActor [weak self] in
+            let recordedEvents = await taskRecorder.stopRecording()
+            guard let self else { return }
+            let automaticSteps = RecordedTaskStepBuilder.buildSteps(from: recordedEvents)
+            guard !automaticSteps.isEmpty else {
+                RecordedTaskStore.deleteTaskFolder(taskRecorder.taskFolderURL)
+                self.taskRecordingPanelManager.hidePanel()
+                self.speakWalkthroughLine("i didn't see any clicks or keys, so there's nothing to save.")
+                return
+            }
+
+            self.taskRecordingAwaitingReview = TaskRecordingAwaitingReview(
+                recorder: taskRecorder,
+                recordedEvents: recordedEvents,
+                steps: automaticSteps
+            )
+            let spokenGoal = taskRecorder.spokenRequestToStart.flatMap { TaskRecordingVoiceCommand.spokenGoal(fromStartRequest: $0) }
+            let temporaryTaskName = spokenGoal.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "New task"
+            self.taskRecordingPanelManager.showReviewCard(taskName: temporaryTaskName, steps: automaticSteps)
+            self.speakWalkthroughLine("got it, \(automaticSteps.count) \(automaticSteps.count == 1 ? "step" : "steps"). have a look, then save.")
+            self.cleanUpRecordedSteps(automaticSteps, spokenRequestToStart: taskRecorder.spokenRequestToStart)
+        }
+    }
+
+    private func cleanUpRecordedSteps(_ automaticSteps: [RecordedTaskStep], spokenRequestToStart: String?) {
+        taskRecordingCleanUpTask?.cancel()
+        taskRecordingCleanUpTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let cleanUpStartDate = Date()
+            do {
+                let chatProvider = try self.makeChatProviderForCurrentSelection()
+                let (cleanUpResponseText, _) = try await chatProvider.analyzeImageStreaming(
+                    images: [],
+                    systemPrompt: RecordedTaskCleanUp.systemPrompt,
+                    conversationHistory: [],
+                    userPrompt: RecordedTaskCleanUp.userPrompt(
+                        spokenRequestToStart: spokenRequestToStart,
+                        steps: automaticSteps
+                    ),
+                    onTextChunk: { _ in }
+                )
+                guard !Task.isCancelled, self.taskRecordingAwaitingReview != nil else { return }
+                guard let cleanUpResult = RecordedTaskCleanUp.parseResponse(
+                    cleanUpResponseText,
+                    originalStepCount: automaticSteps.count
+                ) else {
+                    print("⚠️ Task recording: clean-up reply didn't follow the rules, keeping the automatic steps")
+                    self.taskRecordingPanelManager.showCleanUpProblem("Kept the steps as recorded")
+                    return
+                }
+                let cleanedSteps = RecordedTaskCleanUp.applying(cleanUpResult, to: automaticSteps)
+                self.taskRecordingAwaitingReview?.steps = cleanedSteps
+                self.taskRecordingPanelManager.showCleanedUpSteps(
+                    taskName: cleanUpResult.taskName,
+                    summary: cleanUpResult.summary,
+                    steps: cleanedSteps
+                )
+                print("🎬 Task recording: tidied \(automaticSteps.count) step(s) into \(cleanedSteps.count) as \"\(cleanUpResult.taskName)\" in \(Int(Date().timeIntervalSince(cleanUpStartDate) * 1000)) ms")
+            } catch {
+                guard !Task.isCancelled else { return }
+                print("⚠️ Task recording: clean-up call failed: \(error.localizedDescription)")
+                self.taskRecordingPanelManager.showCleanUpProblem("Couldn't tidy the steps; kept them as recorded")
+            }
+        }
+    }
+
+    private func saveReviewedTaskRecording() {
+        guard let taskRecordingAwaitingReview else { return }
+        let panelState = taskRecordingPanelManager.panelState
+        let taskName = panelState.taskName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !taskName.isEmpty, !panelState.reviewSteps.isEmpty else { return }
+
+        let recordedTask = RecordedTask(
+            id: taskRecordingAwaitingReview.recorder.taskIdentifier,
+            name: taskName,
+            summary: panelState.taskSummary,
+            createdDate: taskRecordingAwaitingReview.recorder.recordingStartDate,
+            steps: panelState.reviewSteps,
+            cleanedUpByModel: !panelState.isCleaningUpSteps && panelState.cleanUpProblemText == nil,
+            spokenRequestToStart: taskRecordingAwaitingReview.recorder.spokenRequestToStart
+        )
+        do {
+            try RecordedTaskStore.writeTask(recordedTask, toTaskFolder: taskRecordingAwaitingReview.recorder.taskFolderURL)
+        } catch {
+            print("⚠️ Task recording: couldn't save task.json: \(error.localizedDescription)")
+            taskRecordingPanelManager.showCleanUpProblem("Couldn't save. Try again.")
+            return
+        }
+        taskRecordingCleanUpTask?.cancel()
+        taskRecordingCleanUpTask = nil
+        self.taskRecordingAwaitingReview = nil
+        taskRecordingPanelManager.hidePanel()
+        print("🎬 Task recording: saved \"\(taskName)\" with \(recordedTask.steps.count) step(s) to \(taskRecordingAwaitingReview.recorder.taskFolderURL.path)")
+        speakWalkthroughLine("saved \(taskName).")
+    }
+
+    private func discardReviewedTaskRecording(spokenLine: String?) {
+        guard let taskRecordingAwaitingReview else { return }
+        taskRecordingCleanUpTask?.cancel()
+        taskRecordingCleanUpTask = nil
+        RecordedTaskStore.deleteTaskFolder(taskRecordingAwaitingReview.recorder.taskFolderURL)
+        self.taskRecordingAwaitingReview = nil
+        taskRecordingPanelManager.hidePanel()
+        print("🎬 Task recording: discarded")
+        if let spokenLine {
+            speakWalkthroughLine(spokenLine)
         }
     }
 
@@ -2087,44 +3125,7 @@ final class CompanionManager: ObservableObject {
         // Plain replies are spoken as before (everything from the first "["
         // is held back, so a [NEED_SCREEN] reply is never spoken). A reply
         // with a ```draw block is spoken line by line and drawn on screen.
-        activeScreenDrawingConductor?.cancel()
-        let screenDrawingConductor = ScreenDrawingConductor(
-            speechStream: speechStream,
-            screenCaptures: screenCaptures,
-            screenDrawingCanvas: screenDrawingCanvas,
-            snapPointToControl: { modelPointInAppKitCoordinates, modelLabel in
-                await Self.snappingToNearestControl(
-                    modelGlobalLocationInAppKitCoordinates: modelPointInAppKitCoordinates,
-                    modelLabel: modelLabel
-                )
-            },
-            snapRectToControl: { modelRectInAppKitCoordinates, modelLabel in
-                await Self.snappingRectToNearestControl(
-                    modelRectInAppKitCoordinates: modelRectInAppKitCoordinates,
-                    modelLabel: modelLabel
-                )
-            },
-            pointCursor: { [weak self] targetInAppKitCoordinates, displayFrame, label in
-                guard let self else { return }
-                // The triangle is hidden behind the spinner while
-                // processing, so the flight would be invisible.
-                if self.voiceState == .processing {
-                    self.voiceState = .idle
-                }
-                self.detectedElementBubbleText = label
-                self.detectedElementDisplayFrame = displayFrame
-                self.detectedElementScreenLocation = targetInAppKitCoordinates
-                ClickyAnalytics.trackElementPointed(elementLabel: label)
-            },
-            shouldPlayPenSounds: { [weak self] in
-                self?.isPlayingDrawingSounds ?? false
-            },
-            scrollPageToPosition: screenCaptures.contains(where: { $0.pageTourScrollPosition != nil })
-                ? { [weak self] pageTourScrollPosition in
-                    await self?.activePageTour?.scrollPage(to: pageTourScrollPosition) ?? 0
-                }
-                : nil
-        )
+        let screenDrawingConductor = makeScreenDrawingConductor(speechStream: speechStream, screenCaptures: screenCaptures)
         activeScreenDrawingConductor = screenDrawingConductor
 
         let replyTextArrivalTracker = ReplyTextArrivalTracker()
@@ -2183,6 +3184,55 @@ final class CompanionManager: ObservableObject {
             speechStream: speechStream,
             screenDrawingConductor: screenDrawingConductor
         )
+    }
+
+    /// The conductor that speaks and draws one reply on these screenshots
+    /// (also used by the onboarding tour's show-off and finale). Replaces
+    /// any conductor still running.
+    func makeScreenDrawingConductor(
+        speechStream: any BuddySpeechStream,
+        screenCaptures: [CompanionScreenCapture]
+    ) -> ScreenDrawingConductor {
+        activeScreenDrawingConductor?.cancel()
+        let screenDrawingConductor = ScreenDrawingConductor(
+            speechStream: speechStream,
+            screenCaptures: screenCaptures,
+            screenDrawingCanvas: screenDrawingCanvas,
+            snapPointToControl: { modelPointInAppKitCoordinates, modelLabel in
+                await Self.snappingToNearestControl(
+                    modelGlobalLocationInAppKitCoordinates: modelPointInAppKitCoordinates,
+                    modelLabel: modelLabel
+                )
+            },
+            snapRectToControl: { modelRectInAppKitCoordinates, modelLabel in
+                await Self.snappingRectToNearestControl(
+                    modelRectInAppKitCoordinates: modelRectInAppKitCoordinates,
+                    modelLabel: modelLabel
+                )
+            },
+            pointCursor: { [weak self] targetInAppKitCoordinates, displayFrame, label in
+                guard let self else { return }
+                // The triangle is hidden behind the spinner while
+                // processing, so the flight would be invisible.
+                if self.voiceState == .processing {
+                    self.voiceState = .idle
+                }
+                self.detectedElementBubbleText = label
+                self.detectedElementDisplayFrame = displayFrame
+                self.detectedElementScreenLocation = targetInAppKitCoordinates
+                ClickyAnalytics.trackElementPointed(elementLabel: label)
+            },
+            shouldPlayPenSounds: { [weak self] in
+                self?.isPlayingDrawingSounds ?? false
+            },
+            scrollPageToPosition: screenCaptures.contains(where: { $0.pageTourScrollPosition != nil })
+                ? { [weak self] pageTourScrollPosition in
+                    await self?.activePageTour?.scrollPage(to: pageTourScrollPosition) ?? 0
+                }
+                : nil
+        )
+        activeScreenDrawingConductor = screenDrawingConductor
+        return screenDrawingConductor
     }
 
     /// Remembers whether any reply text arrived, so a failed web search
@@ -2657,148 +3707,698 @@ final class CompanionManager: ObservableObject {
         )
     }
 
-    // MARK: - Onboarding Demo Sequence
+    // MARK: - Onboarding Tour: Show Off
 
-    /// Runs the onboarding sequence that follows the welcome text: Clicky
-    /// points at something on screen, then the "try talking" prompt streams
-    /// in. This used to play an intro video hosted on the original author's
-    /// video account (with the pointing demo 40s in); that video was removed.
-    func startOnboardingDemoSequence() {
-        ClickyAnalytics.trackOnboardingDemoTriggered()
-        performOnboardingDemoInteraction()
+    /// Clicky's first performance, right after setup (the user pressed
+    /// "Show me" on the tour card). It looks at the screen the user is on
+    /// and, with its voice and the drawing pen, rings what they are looking
+    /// at, highlights a line and writes a note beside it, spotlights a real
+    /// button and flies the cursor onto it, then puts up three sticky notes
+    /// of what it can do. The model writes the drawing from one screenshot
+    /// of that display (secrets covered, like every question). If that
+    /// fails for any reason, a built-in drawing plays instead, so the
+    /// moment never fails silently.
+    func performOnboardingShowOff() async {
+        currentResponseTask?.cancel()
+        speechSynthesisProvider.stopPlayback()
+        stopScreenDrawingAndEraseMarks()
+        clearDetectedElementLocation()
+        showCursorOverlayForOnboarding()
+        voiceState = .processing
 
-        // Give the pointing demo time to capture the screen, ask Claude, fly
-        // to its target and show its comment before inviting the user to talk.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 12.0) { [weak self] in
-            self?.startOnboardingPromptStream()
+        // A line to fill the few seconds while the model looks (only with
+        // the voice ready: a silent notice would just be a pause).
+        var lookingNoticeSpeechStream: (any BuddySpeechStream)?
+        if speechSynthesisProvider.isReadyToSpeak {
+            let noticeSpeechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: { [weak self] in
+                guard let self, self.voiceState == .processing else { return }
+                self.voiceState = .responding
+            })
+            noticeSpeechStream.pushText("okay, let me take a look at your screen.")
+            noticeSpeechStream.finishInput()
+            lookingNoticeSpeechStream = noticeSpeechStream
         }
+
+        let showOffScreenCapture = await captureCursorScreenForOnboardingShowOff()
+        let geometryScreenCapture = showOffScreenCapture ?? Self.makeGeometryOnlyScreenCapture(for: Self.screenUnderMouse())
+        // The other displays, by geometry only (never sent to the model):
+        // Clicky waves on each of them too. They are screens 2, 3, … of the
+        // drawing, so `screen: 2` lands on the first of them.
+        let otherDisplayScreenCaptures = Self.otherDisplaysGeometryOnlyScreenCaptures(excluding: geometryScreenCapture)
+
+        var showOffDrawingScript: String?
+        if let showOffScreenCapture, isSelectedChatProviderReady {
+            showOffDrawingScript = await askModelForOnboardingShowOffScript(
+                screenCapture: showOffScreenCapture,
+                otherDisplayScreenCaptures: otherDisplayScreenCaptures
+            )
+        }
+        if showOffDrawingScript == nil {
+            print("🎓 Onboarding show-off: playing the built-in drawing")
+            showOffDrawingScript = Self.builtInOnboardingShowOffScript(
+                for: geometryScreenCapture,
+                otherDisplayScreenCaptures: otherDisplayScreenCaptures
+            )
+        }
+
+        // Let the "let me take a look" line finish before the performance
+        // (a new voice stream would cut it off).
+        if let lookingNoticeSpeechStream {
+            try? await lookingNoticeSpeechStream.waitUntilFirstAudioStarts()
+            await waitUntilVoiceFinishesSpeaking()
+        }
+        guard !Task.isCancelled, let showOffDrawingScript else {
+            voiceState = .idle
+            return
+        }
+
+        voiceState = .processing
+        await playOnboardingDrawingScript(
+            showOffDrawingScript,
+            screenCaptures: [geometryScreenCapture] + otherDisplayScreenCaptures
+        )
     }
 
-    func tearDownOnboardingVideo() {
-        showOnboardingVideo = false
-        if let timeObserver = onboardingDemoTimeObserver {
-            onboardingVideoPlayer?.removeTimeObserver(timeObserver)
-            onboardingDemoTimeObserver = nil
-        }
-        onboardingVideoPlayer?.pause()
-        onboardingVideoPlayer = nil
-        if let observer = onboardingVideoEndObserver {
-            NotificationCenter.default.removeObserver(observer)
-            onboardingVideoEndObserver = nil
-        }
-    }
+    /// One screenshot of the display under the mouse, built like a normal
+    /// question's: Clicky's own windows and never-send apps left out, and
+    /// secrets covered when auto-hide is on.
+    private func captureCursorScreenForOnboardingShowOff() async -> CompanionScreenCapture? {
+        do {
+            let screenContextSnapshot = try await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendListEntries)
+            let cursorDisplayTarget = [ScreenContextTarget.wholeDisplay(displayIndex: screenContextSnapshot.cursorDisplayIndex)]
 
-    private func startOnboardingPromptStream() {
-        let message = "press control + option and introduce yourself"
-        onboardingPromptText = ""
-        showOnboardingPrompt = true
-        onboardingPromptOpacity = 0.0
-
-        withAnimation(.easeIn(duration: 0.4)) {
-            onboardingPromptOpacity = 1.0
-        }
-
-        var currentIndex = 0
-        Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { timer in
-            guard currentIndex < message.count else {
-                timer.invalidate()
-                // Auto-dismiss after 10 seconds
-                DispatchQueue.main.asyncAfter(deadline: .now() + 10.0) {
-                    guard self.showOnboardingPrompt else { return }
-                    withAnimation(.easeOut(duration: 0.3)) {
-                        self.onboardingPromptOpacity = 0.0
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        self.showOnboardingPrompt = false
-                        self.onboardingPromptText = ""
-                    }
-                }
-                return
+            var sensitiveScreenAreas: [SensitiveScreenArea] = screenContextSnapshot.leftOutWindowAreas
+            if isHidingSensitiveInfoBeforeSending {
+                sensitiveScreenAreas += await Self.findSensitiveScreenAreas(in: screenContextSnapshot)
             }
-            let index = message.index(message.startIndex, offsetBy: currentIndex)
-            self.onboardingPromptText.append(message[index])
-            currentIndex += 1
+            let screenCaptures = SensitiveScreenAreaHiding.coveringSensitiveAreas(
+                sensitiveScreenAreas,
+                in: ScreenContextImageBuilder.makeImagesToSend(for: cursorDisplayTarget, from: screenContextSnapshot),
+                snapshot: screenContextSnapshot
+            )
+            Self.saveSentImagesForDebugging(
+                screenCaptures,
+                question: "(onboarding show-off)",
+                reasonForLogs: "onboarding show-off: the display under the mouse"
+            )
+            return screenCaptures.first
+        } catch {
+            print("⚠️ Onboarding show-off: couldn't capture the screen: \(error)")
+            return nil
         }
     }
 
-    // MARK: - Onboarding Demo Interaction
+    /// Asks the model for the show-off drawing. Returns nil when the
+    /// request fails, takes too long, or the reply isn't a usable drawing.
+    private func askModelForOnboardingShowOffScript(
+        screenCapture: CompanionScreenCapture,
+        otherDisplayScreenCaptures: [CompanionScreenCapture]
+    ) async -> String? {
+        guard let chatProvider = try? makeChatProviderForCurrentSelection() else { return nil }
 
-    private static let onboardingDemoSystemPrompt = """
-    you're clicky, a small blue cursor buddy living on the user's screen. you're showing off during onboarding — look at their screen and find ONE specific, concrete thing to point at. pick something with a clear name or identity: a specific app icon (say its name), a specific word or phrase of text you can read, a specific filename, a specific button label, a specific tab title, a specific image you can describe. do NOT point at vague things like "a window" or "some text" — be specific about exactly what you see.
+        let imageLabel = screenCapture.label + " (image dimensions: \(screenCapture.screenshotWidthInPixels)x\(screenCapture.screenshotHeightInPixels) pixels)"
+        let systemPrompt = Self.onboardingShowOffSystemPrompt(
+            for: screenCapture,
+            otherDisplayScreenCaptures: otherDisplayScreenCaptures
+        )
+        let requestStartDate = Date()
 
-    make a short quirky 3-6 word observation about the specific thing you picked — something fun, playful, or curious that shows you actually read/recognized it. no emojis ever. NEVER quote or repeat text you see on screen — just react to it. keep it to 6 words max, no exceptions.
+        let modelRequestTask = Task<String, Error> { @MainActor in
+            let streamedReply = try await chatProvider.analyzeImageStreaming(
+                images: [(data: screenCapture.imageData, label: imageLabel)],
+                systemPrompt: systemPrompt,
+                conversationHistory: [],
+                userPrompt: "i just set you up. show me what you can do, right here on my screen.",
+                onTextChunk: { _ in }
+            )
+            return streamedReply.text
+        }
+        // A first impression shouldn't hang: past this, the built-in
+        // drawing plays instead.
+        let timeoutTask = Task {
+            try await Task.sleep(nanoseconds: 25_000_000_000)
+            modelRequestTask.cancel()
+        }
+        defer { timeoutTask.cancel() }
 
-    CRITICAL COORDINATE RULE: you MUST only pick elements near the CENTER of the screen. your x coordinate must be between 20%-80% of the image width. your y coordinate must be between 20%-80% of the image height. do NOT pick anything in the top 20%, bottom 20%, left 20%, or right 20% of the screen. no menu bar items, no dock icons, no sidebar items, no items near any edge. only things clearly in the middle area of the screen. if the only interesting things are near the edges, pick something boring in the center instead.
+        do {
+            let replyText = try await modelRequestTask.value
+            print("🎓 Onboarding show-off: drawing written in \(String(format: "%.1f", Date().timeIntervalSince(requestStartDate))) s")
+            guard Self.isUsableOnboardingShowOffScript(replyText) else {
+                print("🎓 Onboarding show-off: the reply wasn't a usable drawing: \(replyText.prefix(200))")
+                return nil
+            }
+            return replyText
+        } catch {
+            print("⚠️ Onboarding show-off: the model request failed: \(error)")
+            return nil
+        }
+    }
 
-    respond with ONLY your short comment followed by the coordinate tag. nothing else. all lowercase.
+    /// A drawing block with a few spoken lines and marks.
+    static func isUsableOnboardingShowOffScript(_ replyText: String) -> Bool {
+        guard replyText.contains("```draw") else { return false }
+        let spokenLineCount = replyText.components(separatedBy: "say(").count - 1
+        let markNames = ["ring(", "highlight(", "write(", "spotlight(", "point(", "sticky(", "underline(", "arrow(", "connect(", "trace(", "frame("]
+        let markCount = markNames.reduce(0) { countSoFar, markName in
+            countSoFar + replyText.components(separatedBy: markName).count - 1
+        }
+        return spokenLineCount >= 3 && markCount >= 3
+    }
 
-    format: your comment [POINT:x,y:label]
+    /// Where the three "what I can do" sticky notes go, in screenshot
+    /// pixels: side by side across the middle of the screen. Shared by the
+    /// model's prompt and the built-in drawing so both end the same way.
+    private struct OnboardingStickyNotePlacement {
+        let topLeftInPixels: CGPoint
+        let checkMarkInPixels: CGPoint
+        let text: String
+    }
 
-    the screenshot images are labeled with their pixel dimensions. use those dimensions as the coordinate space. origin (0,0) is top-left. x increases rightward, y increases downward.
-    """
+    private static let onboardingStickyNoteTexts = [
+        "ask me about anything on your screen",
+        "circle something and i'll look it up",
+        "i'll walk you through a whole page"
+    ]
 
-    /// Captures a screenshot and asks Claude to find something interesting to
-    /// point at, then triggers the buddy's flight animation. Used during
-    /// onboarding to demo the pointing feature.
-    func performOnboardingDemoInteraction() {
-        // Don't interrupt an active voice response
-        guard voiceState == .idle || voiceState == .responding else { return }
+    private static func onboardingStickyNotePlacements(for screenCapture: CompanionScreenCapture) -> [OnboardingStickyNotePlacement] {
+        let screenshotWidth = CGFloat(screenCapture.screenshotWidthInPixels)
+        let screenshotHeight = CGFloat(screenCapture.screenshotHeightInPixels)
+        // Sticky notes are sized in screen points, so convert to pixels.
+        let capturedWidthInPoints = screenCapture.capturedRegionInDisplayPointsTopLeftOrigin?.width
+            ?? CGFloat(screenCapture.displayWidthInPoints)
+        let pixelsPerPoint = capturedWidthInPoints > 0 ? screenshotWidth / capturedWidthInPoints : 1
 
-        Task {
+        let stickyNoteWidthInPixels = ScreenDrawingMarkPathBuilder.stickyNoteWidthInPoints * pixelsPerPoint
+        let gapBetweenNotesInPixels = 36 * pixelsPerPoint
+        let rowWidthInPixels = stickyNoteWidthInPixels * 3 + gapBetweenNotesInPixels * 2
+        let firstNoteLeftInPixels = (screenshotWidth - rowWidthInPixels) / 2
+        let notesTopInPixels = screenshotHeight * 0.34
+
+        return onboardingStickyNoteTexts.enumerated().map { noteIndex, noteText in
+            let noteLeftInPixels = firstNoteLeftInPixels + CGFloat(noteIndex) * (stickyNoteWidthInPixels + gapBetweenNotesInPixels)
+            return OnboardingStickyNotePlacement(
+                topLeftInPixels: CGPoint(x: noteLeftInPixels.rounded(), y: notesTopInPixels.rounded()),
+                // The green check sits at the note's top-right corner.
+                checkMarkInPixels: CGPoint(
+                    x: (noteLeftInPixels + stickyNoteWidthInPixels - 22 * pixelsPerPoint).rounded(),
+                    y: (notesTopInPixels + 18 * pixelsPerPoint).rounded()
+                ),
+                text: noteText
+            )
+        }
+    }
+
+    private static func stickyNoteDrawingLines(for screenCapture: CompanionScreenCapture) -> String {
+        onboardingStickyNotePlacements(for: screenCapture).map { stickyNotePlacement in
+            let noteLine = "sticky(\(Int(stickyNotePlacement.topLeftInPixels.x)), \(Int(stickyNotePlacement.topLeftInPixels.y)), \"\(stickyNotePlacement.text)\")"
+            let checkLine = "check(\(Int(stickyNotePlacement.checkMarkInPixels.x)), \(Int(stickyNotePlacement.checkMarkInPixels.y)))"
+            return noteLine + "\n" + checkLine
+        }.joined(separator: "\n")
+    }
+
+    private static func onboardingShowOffSystemPrompt(
+        for screenCapture: CompanionScreenCapture,
+        otherDisplayScreenCaptures: [CompanionScreenCapture]
+    ) -> String {
+        let screenshotWidth = screenCapture.screenshotWidthInPixels
+        let screenshotHeight = screenCapture.screenshotHeightInPixels
+
+        // The other-displays beat is written by Clicky (the model never sees
+        // those displays), so the model copies it as is, or skips it when
+        // there is only one display.
+        let otherDisplaysBeat: String
+        let otherDisplaysDrawingLines = otherDisplaysWaveDrawingLines(for: otherDisplayScreenCaptures)
+        if otherDisplaysDrawingLines.isEmpty {
+            otherDisplaysBeat = "5. (skip this beat: there is only one display.)"
+        } else {
+            otherDisplaysBeat = """
+            5. copy exactly these lines, unchanged:
+            \(otherDisplaysDrawingLines)
+            """
+        }
+
+        return """
+        you're clicky, a small blue cursor buddy that lives on the user's mac. they just finished setting you up and pressed "show me". this is your big first impression: show off everything you can do on their real screen, so they're amazed. warm, curious and a little playful, never cringe. your reply is spoken aloud and drawn on their screen at the same time, like a teacher sketching on a whiteboard while talking.
+
+        reply with one drawing block and nothing else. it starts with ```draw on its own line and ends with ``` on its own line. each line inside is exactly one call. the marks after a say line are drawn while that line is spoken.
+
+        follow these beats, in this order:
+        1. say one line that names what they're looking at, specifically (the app and the page, document or project). then ring(x, y, width, height, "label") around the window title, tab or heading that shows it, with a one to three word label.
+        2. say one line reacting to one specific piece of text you can read. then highlight(x, y, width, height) over that line, and write(x, y, "words") a short friendly note, eight words at most, in empty space right beside it.
+        3. say one line about how two things on the screen relate (for example a button and what it changes, or a heading and its section). then connect(x1, y1, x2, y2, "label", color: "orange") from the first to the second, with a one to three word label.
+        4. say("and i can point at the exact button you need.") then spotlight(x, y, width, height) around one real clickable control (a button, tab, link or menu), and point(x, y, "label") at its center with a one to three word label.
+        \(otherDisplaysBeat)
+        6. clear()
+        7. say("here's what i can do for you.") then exactly these lines, unchanged:
+        \(stickyNoteDrawingLines(for: screenCapture))
+        8. say("your turn. hold control and option, and ask me anything.")
+
+        rules:
+        - every say line is all lowercase speech, six to twelve words, no emojis, no markdown.
+        - coordinates are integer pixels of the screenshot, which is \(screenshotWidth)x\(screenshotHeight), with (0, 0) at its top-left, x to the right and y down. aim carefully at real things in the image.
+        - ring and spotlight boxes start at their top-left corner. keep beats 1 to 4 on four different things.
+        - never read out private details: names or words in messages and emails, numbers, addresses, or anything under a dark box (those were hidden on purpose). if the screen is personal, talk about the app instead of its content.
+        - if the screen is mostly empty (a bare desktop), ring something in the menu bar or the dock instead, and keep it short.
+        """
+    }
+
+    /// For each other display: Clicky flies the cursor over and writes a
+    /// note there, so the user sees it isn't stuck on one screen. Uses
+    /// `screen: N` (2 for the first other display), in that display's
+    /// points, since those captures carry no image.
+    private static func otherDisplaysWaveDrawingLines(for otherDisplayScreenCaptures: [CompanionScreenCapture]) -> String {
+        guard !otherDisplayScreenCaptures.isEmpty else { return "" }
+        var drawingLines = ["say(\"and i'm not stuck on this screen, i can see all of them.\")"]
+        for (otherDisplayIndex, otherDisplayScreenCapture) in otherDisplayScreenCaptures.enumerated() {
+            // Screen 1 is the display the user is on.
+            let screenNumber = otherDisplayIndex + 2
+            let displayWidth = CGFloat(otherDisplayScreenCapture.screenshotWidthInPixels)
+            let displayHeight = CGFloat(otherDisplayScreenCapture.screenshotHeightInPixels)
+            let pointX = Int(displayWidth * 0.5)
+            let pointY = Int(displayHeight * 0.42)
+            let noteLeft = Int(displayWidth * 0.5 - 110)
+            let noteTop = Int(displayHeight * 0.42 + 40)
+            drawingLines.append("point(\(pointX), \(pointY), \"over here too\", screen: \(screenNumber))")
+            drawingLines.append("write(\(noteLeft), \(noteTop), \"hello from screen \(screenNumber)!\", screen: \(screenNumber), color: \"purple\")")
+        }
+        return drawingLines.joined(separator: "\n")
+    }
+
+    /// The show-off without a model: a curvy line, a note written letter by
+    /// letter, an arrow, a pointer, the other displays, then the same three
+    /// sticky notes. Placed in empty-ish parts of the screen by proportion,
+    /// since nothing on it was read.
+    static func builtInOnboardingShowOffScript(
+        for screenCapture: CompanionScreenCapture,
+        otherDisplayScreenCaptures: [CompanionScreenCapture] = []
+    ) -> String {
+        let screenshotWidth = CGFloat(screenCapture.screenshotWidthInPixels)
+        let screenshotHeight = CGFloat(screenCapture.screenshotHeightInPixels)
+        func pixelX(_ fractionOfWidth: CGFloat) -> Int { Int((screenshotWidth * fractionOfWidth).rounded()) }
+        func pixelY(_ fractionOfHeight: CGFloat) -> Int { Int((screenshotHeight * fractionOfHeight).rounded()) }
+
+        var drawingLines = [
+            "```draw",
+            "say(\"i can draw right on your screen while we talk.\")",
+            "trace(\(pixelX(0.22)), \(pixelY(0.42)), \(pixelX(0.36)), \(pixelY(0.33)), \(pixelX(0.5)), \(pixelY(0.43)), \(pixelX(0.64)), \(pixelY(0.33)), \(pixelX(0.78)), \(pixelY(0.42)), \"like this\")",
+            "say(\"i can write you little notes, letter by letter.\")",
+            "write(\(pixelX(0.32)), \(pixelY(0.52)), \"nice to meet you!\", id: \"note\")",
+            "say(\"connect the dots between things,\")",
+            "connect(\(pixelX(0.3)), \(pixelY(0.7)), \(pixelX(0.31)), \(pixelY(0.58)), \"from here\", color: \"orange\")",
+            "color(\"note\", \"green\")",
+            "say(\"and point at the exact button you need.\")",
+            "point(\(pixelX(0.66)), \(pixelY(0.62)), \"right here\")"
+        ]
+        let otherDisplaysDrawingLines = otherDisplaysWaveDrawingLines(for: otherDisplayScreenCaptures)
+        if !otherDisplaysDrawingLines.isEmpty {
+            drawingLines.append(otherDisplaysDrawingLines)
+        }
+        drawingLines.append(contentsOf: [
+            "clear()",
+            "say(\"here's what i can do for you.\")",
+            stickyNoteDrawingLines(for: screenCapture),
+            "say(\"your turn. hold control and option, and ask me anything.\")",
+            "```"
+        ])
+        return drawingLines.joined(separator: "\n")
+    }
+
+    // MARK: - Onboarding Tour: Opening
+
+    /// The very first moment of the tour, before any card: the blue cursor
+    /// appears and Clicky waves by handwriting a big "hi" across the screen,
+    /// writes who it is, points, circles its own "hi" and leaves a sticky
+    /// note, then the welcome card appears. Nothing is captured or sent.
+    /// On first launch the voice is usually still downloading, so this
+    /// plays silently on the same timing (the notes carry the words).
+    func performOnboardingOpening() async {
+        prepareForOnboardingPerformance()
+        let openingScreen = Self.screenUnderMouse()
+        let geometryScreenCapture = Self.makeGeometryOnlyScreenCapture(for: openingScreen)
+        voiceState = .processing
+        await playOnboardingDrawingScript(
+            Self.onboardingOpeningScript(for: geometryScreenCapture),
+            screenCaptures: [geometryScreenCapture]
+        )
+    }
+
+    /// The opening drawing, in the display's points (a geometry-only
+    /// capture). The "hi" is three pen strokes (h, the i's stem and its
+    /// dot), scaled to the display's height.
+    static func onboardingOpeningScript(for screenCapture: CompanionScreenCapture) -> String {
+        let displayWidth = CGFloat(screenCapture.screenshotWidthInPixels)
+        let displayHeight = CGFloat(screenCapture.screenshotHeightInPixels)
+        let letterScale = min(1.4, max(0.8, displayHeight / 900))
+
+        // Top-left of the handwritten "hi": a bit left of center, so the
+        // written note fits to its right.
+        let handwritingLeft = displayWidth * 0.5 - 250 * letterScale
+        let handwritingTop = displayHeight * 0.3
+
+        /// One handwriting point, given in the letters' own 0-150 box.
+        func handwritingPoint(_ letterX: CGFloat, _ letterY: CGFloat) -> String {
+            "\(Int(handwritingLeft + letterX * letterScale)), \(Int(handwritingTop + letterY * letterScale))"
+        }
+
+        let letterHStroke = [
+            handwritingPoint(0, 0), handwritingPoint(0, 150), handwritingPoint(0, 96),
+            handwritingPoint(22, 70), handwritingPoint(52, 66), handwritingPoint(74, 90), handwritingPoint(74, 150)
+        ].joined(separator: ", ")
+        let letterIStemStroke = [handwritingPoint(116, 78), handwritingPoint(116, 150)].joined(separator: ", ")
+        let letterIDotStroke = [handwritingPoint(114, 40), handwritingPoint(118, 46)].joined(separator: ", ")
+
+        let noteLeft = Int(handwritingLeft + 170 * letterScale)
+        let noteTop = Int(handwritingTop + 60 * letterScale)
+        let ringLeft = Int(handwritingLeft - 26 * letterScale)
+        let ringTop = Int(handwritingTop - 26 * letterScale)
+        let ringSize = Int(200 * letterScale)
+        let stickyLeft = Int(displayWidth * 0.5 + 40)
+        let stickyTop = Int(handwritingTop + 210 * letterScale)
+        let stickyCheckX = stickyLeft + Int(ScreenDrawingMarkPathBuilder.stickyNoteWidthInPoints) - 22
+        let stickyCheckY = stickyTop + 18
+
+        return """
+        ```draw
+        say("hi there! it's so nice to meet you.")
+        trace(\(letterHStroke))
+        trace(\(letterIStemStroke))
+        trace(\(letterIDotStroke))
+        say("i'm clicky, and i live right here on your screen.")
+        write(\(noteLeft), \(noteTop), "i'm clicky, your new screen buddy")
+        say("i can point at anything,")
+        point(\(Int(displayWidth * 0.78)), \(Int(displayHeight * 0.24)), "like this")
+        say("circle what matters,")
+        ring(\(ringLeft), \(ringTop), \(ringSize), \(ringSize), "that's me", color: "orange")
+        say("and leave you little notes.")
+        sticky(\(stickyLeft), \(stickyTop), "let's get you set up")
+        check(\(stickyCheckX), \(stickyCheckY))
+        say("let's get you set up. it only takes a minute.")
+        ```
+        """
+    }
+
+    // MARK: - Onboarding Tour: Pointing in System Settings
+
+    /// During the permissions step, once Clicky can read other apps
+    /// (Accessibility is granted): waits for System Settings to show
+    /// Clicky's row, then circles its switch and flies the cursor onto it,
+    /// so the user sees exactly what to flip. Gives up quietly after about
+    /// 20 seconds (for example while macOS's own prompt is still up).
+    func pointAtClickySwitchInSystemSettings(spokenLine: String) async {
+        guard AXIsProcessTrusted() else { return }
+        let clickyAppName = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? "Clicky"
+
+        var switchFrameInCoreGraphicsCoordinates: CGRect?
+        for _ in 0..<40 {
+            // System Settings takes a moment to open and lay out its list.
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if Task.isCancelled { return }
+            switchFrameInCoreGraphicsCoordinates = await Task.detached(priority: .userInitiated) {
+                SystemSettingsAppSwitchFinder.findSwitchFrame(forAppNamed: clickyAppName, timeBudgetInSeconds: 0.6)
+            }.value
+            if switchFrameInCoreGraphicsCoordinates != nil { break }
+        }
+        guard let switchFrameInCoreGraphicsCoordinates, !Task.isCancelled else {
+            print("🎓 Onboarding tour: didn't find Clicky's switch in System Settings")
+            return
+        }
+
+        // Accessibility frames are top-left-origin global points measured
+        // from the primary display; AppKit's grow upward from its bottom.
+        let primaryDisplayHeight = NSScreen.screens.first?.frame.height ?? 0
+        let switchFrameInAppKitCoordinates = CGRect(
+            x: switchFrameInCoreGraphicsCoordinates.minX,
+            y: primaryDisplayHeight - switchFrameInCoreGraphicsCoordinates.maxY,
+            width: switchFrameInCoreGraphicsCoordinates.width,
+            height: switchFrameInCoreGraphicsCoordinates.height
+        )
+        let switchScreen = NSScreen.screens.first(where: { $0.frame.intersects(switchFrameInAppKitCoordinates) }) ?? Self.screenUnderMouse()
+        let geometryScreenCapture = Self.makeGeometryOnlyScreenCapture(for: switchScreen)
+
+        // In that display's points, top-left origin.
+        let switchLeft = switchFrameInAppKitCoordinates.minX - switchScreen.frame.minX
+        let switchTop = switchScreen.frame.maxY - switchFrameInAppKitCoordinates.maxY
+        let switchWidth = switchFrameInAppKitCoordinates.width
+        let switchHeight = switchFrameInAppKitCoordinates.height
+        let ringPadding: CGFloat = 8
+        print("🎓 Onboarding tour: pointing at Clicky's switch in System Settings")
+
+        let pointingDrawingScript = """
+        ```draw
+        say("\(spokenLine)")
+        ring(\(Int(switchLeft - ringPadding)), \(Int(switchTop - ringPadding)), \(Int(switchWidth + ringPadding * 2)), \(Int(switchHeight + ringPadding * 2)), "turn this on", color: "green")
+        point(\(Int(switchLeft + switchWidth / 2)), \(Int(switchTop + switchHeight / 2)), "flip me")
+        ```
+        """
+        prepareForOnboardingPerformance()
+        voiceState = .processing
+        await playOnboardingDrawingScript(pointingDrawingScript, screenCaptures: [geometryScreenCapture])
+    }
+
+    // MARK: - Onboarding Tour: Finale
+
+    /// The tour's last beat: Clicky writes "you're all set" with a big
+    /// green check, sweeps a line up to its own menu bar icon, circles it,
+    /// flies the cursor there and says how to call it.
+    func performOnboardingFinale() async {
+        prepareForOnboardingPerformance()
+
+        let finaleScreen: NSScreen
+        let menuBarIconFrame = menuBarIconFrameProvider?()
+        if let menuBarIconFrame,
+           let screenWithMenuBarIcon = NSScreen.screens.first(where: { $0.frame.intersects(menuBarIconFrame) }) {
+            finaleScreen = screenWithMenuBarIcon
+        } else {
+            finaleScreen = Self.screenUnderMouse()
+        }
+        // Screenshot pixels are screen points here, since no image is sent.
+        let geometryScreenCapture = Self.makeGeometryOnlyScreenCapture(for: finaleScreen)
+        let displayWidth = finaleScreen.frame.width
+        let displayHeight = finaleScreen.frame.height
+
+        let noteLeft = displayWidth * 0.5 - 90
+        let noteTop = displayHeight * 0.42
+        // A big hand-drawn check beside the note.
+        let checkLeft = noteLeft + 210
+        let checkTop = noteTop - 30
+        let bigCheckStroke = [
+            "\(Int(checkLeft)), \(Int(checkTop + 40))",
+            "\(Int(checkLeft + 26)), \(Int(checkTop + 68))",
+            "\(Int(checkLeft + 84)), \(Int(checkTop))"
+        ].joined(separator: ", ")
+
+        var finaleDrawingLines: [String] = [
+            "```draw",
+            "say(\"that's it. you're all set!\")",
+            "write(\(Int(noteLeft)), \(Int(noteTop)), \"you're all set!\", color: \"green\")",
+            "trace(\(bigCheckStroke), color: \"green\")",
+            "say(\"you'll find me up here in your menu bar.\")"
+        ]
+        if let menuBarIconFrame {
+            let iconCenterX = menuBarIconFrame.midX - finaleScreen.frame.minX
+            let iconCenterYFromTop = finaleScreen.frame.maxY - menuBarIconFrame.midY
+            // A loop a bit bigger than the small icon reads better.
+            let ringWidth: CGFloat = 44
+            let ringHeight: CGFloat = 30
+            // A sweeping line from the note up to just under the icon.
+            let sweepStartX = noteLeft + 80
+            let sweepStartY = noteTop - 12
+            let sweepEndY = iconCenterYFromTop + ringHeight / 2 + 14
+            let sweepStroke = [
+                "\(Int(sweepStartX)), \(Int(sweepStartY))",
+                "\(Int((sweepStartX + iconCenterX) / 2 - 60)), \(Int((sweepStartY + sweepEndY) / 2))",
+                "\(Int(iconCenterX)), \(Int(sweepEndY))"
+            ].joined(separator: ", ")
+            finaleDrawingLines.append("trace(\(sweepStroke), color: \"purple\")")
+            finaleDrawingLines.append("ring(\(Int(iconCenterX - ringWidth / 2)), \(Int(max(1, iconCenterYFromTop - ringHeight / 2))), \(Int(ringWidth)), \(Int(ringHeight)))")
+            finaleDrawingLines.append("point(\(Int(iconCenterX)), \(Int(iconCenterYFromTop + ringHeight / 2 + 6)), \"i live up here\")")
+        }
+        finaleDrawingLines.append("say(\"hold control and option anytime, and ask me anything.\")")
+        finaleDrawingLines.append("```")
+
+        voiceState = .processing
+        await playOnboardingDrawingScript(finaleDrawingLines.joined(separator: "\n"), screenCaptures: [geometryScreenCapture])
+    }
+
+    // MARK: - Onboarding Tour: Helpers
+
+    /// Stops whatever Clicky was saying or drawing and shows the cursor,
+    /// before one of the tour's own performances.
+    private func prepareForOnboardingPerformance() {
+        currentResponseTask?.cancel()
+        speechSynthesisProvider.stopPlayback()
+        stopScreenDrawingAndEraseMarks()
+        clearDetectedElementLocation()
+        showCursorOverlayForOnboarding()
+    }
+
+    /// Speaks and draws a complete drawing script, then waits until the
+    /// voice is done and the last marks had a moment on screen. While the
+    /// voice is still downloading (first launch), it draws on the same
+    /// timing without sound instead of waiting for the download.
+    private func playOnboardingDrawingScript(_ drawingScriptText: String, screenCaptures: [CompanionScreenCapture]) async {
+        let speechStream: any BuddySpeechStream
+        var silentTimedSpeechStream: SilentTimedSpeechStream?
+        if speechSynthesisProvider.isReadyToSpeak {
+            speechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: { [weak self] in
+                guard let self, self.voiceState == .processing else { return }
+                self.voiceState = .responding
+            })
+        } else {
+            print("🎓 Onboarding drawing: the voice isn't ready yet, drawing without sound")
+            let silentStream = SilentTimedSpeechStream()
+            silentTimedSpeechStream = silentStream
+            speechStream = silentStream
+            voiceState = .responding
+        }
+
+        let screenDrawingConductor = makeScreenDrawingConductor(speechStream: speechStream, screenCaptures: screenCaptures)
+        screenDrawingConductor.handleAccumulatedReplyText(drawingScriptText)
+        _ = await screenDrawingConductor.finishDrawingReply(fullResponseText: drawingScriptText)
+
+        if let silentTimedSpeechStream {
+            let secondsUntilSilentTimelineEnds = silentTimedSpeechStream.silentTimelineEndDate.timeIntervalSinceNow
+            if secondsUntilSilentTimelineEnds > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(secondsUntilSilentTimelineEnds * 1_000_000_000))
+            }
+        } else {
             do {
-                let screenCaptures = try await CompanionScreenCaptureUtility.captureAllScreensAsJPEG()
-
-                // Only send the cursor screen so Claude can't pick something
-                // on a different monitor that we can't point at.
-                guard let cursorScreenCapture = screenCaptures.first(where: { $0.isCursorScreen }) else {
-                    print("🎯 Onboarding demo: no cursor screen found")
-                    return
-                }
-
-                let dimensionInfo = " (image dimensions: \(cursorScreenCapture.screenshotWidthInPixels)x\(cursorScreenCapture.screenshotHeightInPixels) pixels)"
-                let labeledImages = [(data: cursorScreenCapture.imageData, label: cursorScreenCapture.label + dimensionInfo)]
-
-                let chatProvider = try makeChatProviderForCurrentSelection()
-                let (fullResponseText, _) = try await chatProvider.analyzeImageStreaming(
-                    images: labeledImages,
-                    systemPrompt: Self.onboardingDemoSystemPrompt,
-                    conversationHistory: [],
-                    userPrompt: "look around my screen and find something interesting to point at",
-                    onTextChunk: { _ in }
-                )
-
-                let parseResult = Self.parsePointingCoordinates(from: fullResponseText)
-
-                guard let pointCoordinate = parseResult.coordinate else {
-                    print("🎯 Onboarding demo: no element to point at")
-                    return
-                }
-
-                let screenshotWidth = CGFloat(cursorScreenCapture.screenshotWidthInPixels)
-                let screenshotHeight = CGFloat(cursorScreenCapture.screenshotHeightInPixels)
-                let displayWidth = CGFloat(cursorScreenCapture.displayWidthInPoints)
-                let displayHeight = CGFloat(cursorScreenCapture.displayHeightInPoints)
-                let displayFrame = cursorScreenCapture.displayFrame
-
-                let clampedX = max(0, min(pointCoordinate.x, screenshotWidth))
-                let clampedY = max(0, min(pointCoordinate.y, screenshotHeight))
-                let displayLocalX = clampedX * (displayWidth / screenshotWidth)
-                let displayLocalY = clampedY * (displayHeight / screenshotHeight)
-                let appKitY = displayHeight - displayLocalY
-                let globalLocation = CGPoint(
-                    x: displayLocalX + displayFrame.origin.x,
-                    y: appKitY + displayFrame.origin.y
-                )
-
-                // Set custom bubble text so the pointing animation uses Claude's
-                // comment instead of a random phrase
-                detectedElementBubbleText = parseResult.spokenText
-                detectedElementScreenLocation = globalLocation
-                detectedElementDisplayFrame = displayFrame
-                print("🎯 Onboarding demo: pointing at \"\(parseResult.elementLabel ?? "element")\" — \"\(parseResult.spokenText)\"")
+                try await speechStream.waitUntilFirstAudioStarts()
             } catch {
-                print("⚠️ Onboarding demo error: \(error)")
+                print("⚠️ Onboarding drawing: the voice didn't start: \(error)")
+            }
+            await waitUntilVoiceFinishesSpeaking()
+        }
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        if voiceState == .responding || voiceState == .processing {
+            voiceState = .idle
+        }
+    }
+
+    /// Returns once nothing is being spoken (or after two minutes, so a
+    /// stuck voice can't hold the tour forever).
+    func waitUntilVoiceFinishesSpeaking() async {
+        let waitStartDate = Date()
+        while speechSynthesisProvider.isPlaying && Date().timeIntervalSince(waitStartDate) < 120 {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            if Task.isCancelled { return }
+        }
+    }
+
+    /// A screen "capture" with no image, only the display's geometry, for
+    /// drawings placed by Clicky itself rather than by the model. Its pixels
+    /// are the display's points.
+    static func makeGeometryOnlyScreenCapture(for screen: NSScreen, isCursorScreen: Bool = true) -> CompanionScreenCapture {
+        let displayFrame = screen.frame
+        return CompanionScreenCapture(
+            imageData: Data(),
+            label: "",
+            isCursorScreen: isCursorScreen,
+            displayWidthInPoints: Int(displayFrame.width),
+            displayHeightInPoints: Int(displayFrame.height),
+            displayFrame: displayFrame,
+            screenshotWidthInPixels: Int(displayFrame.width),
+            screenshotHeightInPixels: Int(displayFrame.height)
+        )
+    }
+
+    /// Geometry-only captures of every display except the one in
+    /// `screenCapture` (matched by frame).
+    private static func otherDisplaysGeometryOnlyScreenCaptures(excluding screenCapture: CompanionScreenCapture) -> [CompanionScreenCapture] {
+        NSScreen.screens
+            .filter { $0.frame != screenCapture.displayFrame }
+            .map { otherScreen in makeGeometryOnlyScreenCapture(for: otherScreen, isCursorScreen: false) }
+    }
+
+    private static func screenUnderMouse() -> NSScreen {
+        let mouseLocation = NSEvent.mouseLocation
+        return NSScreen.screens.first(where: { $0.frame.contains(mouseLocation) })
+            ?? NSScreen.main
+            ?? NSScreen.screens[0]
+    }
+}
+
+// MARK: - System Settings Switch Finder
+
+/// Finds the on/off switch next to an app's name in System Settings
+/// (Privacy & Security lists such as Screen & System Audio Recording)
+/// through Accessibility. Works off the main thread, with a time budget.
+nonisolated enum SystemSettingsAppSwitchFinder {
+    static let systemSettingsBundleIdentifier = "com.apple.systempreferences"
+    private static let maximumElementsToVisit = 4000
+
+    /// The switch's frame in global top-left-origin points, or nil when
+    /// System Settings isn't open or doesn't show the app's row yet.
+    static func findSwitchFrame(forAppNamed appName: String, timeBudgetInSeconds: TimeInterval) -> CGRect? {
+        guard let systemSettingsApplication = NSRunningApplication
+            .runningApplications(withBundleIdentifier: systemSettingsBundleIdentifier).first else { return nil }
+        let systemSettingsElement = AXUIElementCreateApplication(systemSettingsApplication.processIdentifier)
+        AccessibilityElementReading.setShortMessagingTimeout(on: systemSettingsElement)
+
+        let searchDeadline = Date().addingTimeInterval(timeBudgetInSeconds)
+        var appNameTextFrames: [CGRect] = []
+        var switchFramesWithNames: [(frame: CGRect, name: String)] = []
+        var elementsToVisit = AccessibilityElementReading.windows(of: systemSettingsElement)
+        var visitedElementCount = 0
+
+        while let element = elementsToVisit.popLast(),
+              visitedElementCount < maximumElementsToVisit,
+              Date() < searchDeadline {
+            visitedElementCount += 1
+            let elementRole = AccessibilityElementReading.stringAttribute(kAXRoleAttribute, of: element) ?? ""
+            let elementSubrole = AccessibilityElementReading.stringAttribute(kAXSubroleAttribute, of: element) ?? ""
+
+            if elementRole == kAXCheckBoxRole || elementSubrole == "AXSwitch" {
+                if let switchFrame = AccessibilityElementReading.frameInCoreGraphicsCoordinates(of: element) {
+                    let switchName = [
+                        AccessibilityElementReading.stringAttribute(kAXTitleAttribute, of: element),
+                        AccessibilityElementReading.stringAttribute(kAXDescriptionAttribute, of: element)
+                    ].compactMap { $0 }.joined(separator: " ")
+                    switchFramesWithNames.append((switchFrame, switchName))
+                }
+            } else if elementRole == kAXStaticTextRole {
+                let visibleText = AccessibilityElementReading.stringAttribute(kAXValueAttribute, of: element)
+                    ?? AccessibilityElementReading.stringAttribute(kAXTitleAttribute, of: element)
+                    ?? ""
+                if visibleText.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(appName) == .orderedSame,
+                   let textFrame = AccessibilityElementReading.frameInCoreGraphicsCoordinates(of: element) {
+                    appNameTextFrames.append(textFrame)
+                }
+            }
+            elementsToVisit.append(contentsOf: AccessibilityElementReading.children(of: element))
+        }
+
+        return switchFrame(
+            forAppNamed: appName,
+            appNameTextFrames: appNameTextFrames,
+            switchFramesWithNames: switchFramesWithNames
+        )
+    }
+
+    /// The rule, kept apart so it can be tested with made-up frames: a
+    /// switch named after the app wins; otherwise the nearest switch to the
+    /// right of the app's name on the same row.
+    static func switchFrame(
+        forAppNamed appName: String,
+        appNameTextFrames: [CGRect],
+        switchFramesWithNames: [(frame: CGRect, name: String)]
+    ) -> CGRect? {
+        if let switchNamedAfterApp = switchFramesWithNames.first(where: { $0.name.localizedCaseInsensitiveContains(appName) }) {
+            return switchNamedAfterApp.frame
+        }
+        let maximumRowCenterDifferenceInPoints: CGFloat = 16
+        for appNameTextFrame in appNameTextFrames {
+            let switchesOnTheSameRow = switchFramesWithNames.filter { switchFrameWithName in
+                abs(switchFrameWithName.frame.midY - appNameTextFrame.midY) <= maximumRowCenterDifferenceInPoints
+                    && switchFrameWithName.frame.minX >= appNameTextFrame.maxX
+            }
+            if let nearestSwitch = switchesOnTheSameRow.min(by: { $0.frame.minX < $1.frame.minX }) {
+                return nearestSwitch.frame
             }
         }
+        return nil
     }
 }

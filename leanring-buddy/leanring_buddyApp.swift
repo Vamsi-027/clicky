@@ -42,11 +42,23 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
         ClickyAnalytics.configure()
         ClickyAnalytics.trackAppOpened()
 
-        menuBarPanelManager = MenuBarPanelManager(companionManager: companionManager)
+        let newMenuBarPanelManager = MenuBarPanelManager(companionManager: companionManager)
+        menuBarPanelManager = newMenuBarPanelManager
+        // The onboarding finale circles the menu bar icon, so it needs to
+        // know where the icon is.
+        companionManager.menuBarIconFrameProvider = { [weak newMenuBarPanelManager] in
+            newMenuBarPanelManager?.statusItemFrameInScreenCoordinates
+        }
         companionManager.start()
-        // Auto-open the panel if the user still needs to do something:
-        // either they haven't onboarded yet, or permissions were revoked.
-        if !companionManager.hasCompletedOnboarding || !companionManager.allPermissionsGranted {
+
+        if !companionManager.hasCompletedOnboarding {
+            // First launch (or the relaunch after Screen Recording): the
+            // tour card opens by itself, on the step the user was on.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [companionManager] in
+                companionManager.onboardingTour.startOrResume()
+            }
+        } else if !companionManager.allPermissionsGranted {
+            // Permissions were revoked since: the panel shows what's missing.
             menuBarPanelManager?.showPanelOnLaunch()
         }
         registerAsLoginItemIfNeeded()
