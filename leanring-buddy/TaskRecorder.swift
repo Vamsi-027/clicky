@@ -169,7 +169,18 @@ nonisolated enum RecordedControlReader {
            let windowValue, CFGetTypeID(windowValue) == AXUIElementGetTypeID() {
             return (windowValue as! AXUIElement)
         }
-        // Menus have no AXWindow; the path then starts at the menu bar or menu.
+        // Some apps (sheets, open panels, column browsers) don't report
+        // AXWindow on deep elements, so walk up to the window instead.
+        // Menus have none at all; their path starts at the menu bar or menu.
+        var currentElement: AXUIElement? = parent(of: element)
+        for _ in 0..<maximumPathDepth {
+            guard let ancestorElement = currentElement else { return nil }
+            AccessibilityElementReading.setShortMessagingTimeout(on: ancestorElement)
+            let ancestorRole = AccessibilityElementReading.stringAttribute(kAXRoleAttribute, of: ancestorElement)
+            if ancestorRole == "AXWindow" { return ancestorElement }
+            if ancestorRole == "AXApplication" { return nil }
+            currentElement = parent(of: ancestorElement)
+        }
         return nil
     }
 
