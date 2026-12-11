@@ -242,6 +242,42 @@ struct TaskRecordingTests {
         #expect(cleanedSteps[1].inputName == "branch name")
     }
 
+    private func makeDropEvent(at secondsSinceStart: Double) -> RecordedTaskEvent {
+        var dropEvent = makeClick(on: makeButtonTarget(named: "Applications"), at: secondsSinceStart)
+        dropEvent.wasChosenByReleasingMouse = true
+        dropEvent.clickedInsideOpenMenu = false
+        dropEvent.heldModifierKeys = "⌥"
+        dropEvent.dragStartPointOnScreen = CGPoint(x: 10, y: 10)
+        dropEvent.clickPointOnScreen = CGPoint(x: 300, y: 200)
+        return dropEvent
+    }
+
+    @Test func aReleaseAwayFromThePressReadsAsADrop() {
+        let steps = RecordedTaskStepBuilder.buildSteps(from: [makeDropEvent(at: 1)])
+        #expect(steps[0].instruction == "Holding Option, drag to the \"Applications\" button in Xcode and let go")
+        #expect(steps[0].dragStartPointOnScreen == CGPoint(x: 10, y: 10))
+        let prompt = RecordedTaskCleanUp.userPrompt(spokenRequestToStart: nil, steps: steps)
+        #expect(prompt.contains("the end of a drag"))
+    }
+
+    @Test func mergingAPressWithItsReleaseKeepsWhereItWasLetGo() {
+        var pressEvent = makeClick(on: makeButtonTarget(named: "Photo"), at: 1)
+        pressEvent.clickPointOnScreen = CGPoint(x: 10, y: 10)
+        let automaticSteps = RecordedTaskStepBuilder.buildSteps(from: [pressEvent, makeDropEvent(at: 2)])
+        let cleanUpResult = RecordedTaskCleanUpResult(
+            taskName: "Install",
+            summary: nil,
+            cleanedSteps: [.init(originalStepNumbers: [1, 2], instruction: "Drag the photo onto Applications", changesEachTime: false, inputName: nil)]
+        )
+        let cleanedSteps = RecordedTaskCleanUp.applying(cleanUpResult, to: automaticSteps)
+        #expect(cleanedSteps.count == 1)
+        #expect(cleanedSteps[0].dragReleasePointOnScreen == CGPoint(x: 300, y: 200))
+        #expect(cleanedSteps[0].dragReleaseTarget?.name == "Applications")
+        #expect(cleanedSteps[0].heldModifierKeys == "⌥")
+        let stepPlans = TaskReplayPlanner.makePlan(for: RecordedTask(id: "x", name: "Install", createdDate: Date(), steps: cleanedSteps, spokenRequestToStart: nil))
+        #expect(stepPlans[0].waitKind == .dragAndLetGo(releaseOffsetFromPress: CGSize(width: 290, height: 190), startsOnSelectedItem: false))
+    }
+
     @Test func promptNeverContainsTypedText() {
         let steps = RecordedTaskStepBuilder.buildSteps(from: [makeTyping(into: "Message", characterCount: 12, at: 1)])
         let prompt = RecordedTaskCleanUp.userPrompt(spokenRequestToStart: "watch me send a message", steps: steps)

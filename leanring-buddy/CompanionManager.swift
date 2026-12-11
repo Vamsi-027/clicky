@@ -346,6 +346,12 @@ final class CompanionManager: ObservableObject {
     /// ClickAlongWalkthrough.swift). Survives push-to-talk, so "next" or
     /// "i can't find it" go to the same walkthrough.
     private var activeClickAlongWalkthrough: ClickAlongWalkthrough?
+    /// Replaying a saved task (Show me once, PR 3), if any. Rides on
+    /// `activeClickAlongWalkthrough` for click and key watching; each
+    /// click goes to the next recorded step instead of to the model.
+    private var activeTaskReplay: TaskReplay?
+    /// Set just before a replay step's model look, used by the next send.
+    private var pendingReplayReferencePicture: CompanionScreenCapture?
 
     /// "Watch me do this" (Show me once, PR 2): the recording in progress,
     /// if any. While it runs, push-to-talk is for notes and "done" (see
@@ -1273,6 +1279,17 @@ final class CompanionManager: ObservableObject {
             startRecordingTask(spokenRequestToStart: transcript)
             return
         }
+        // "Replay convert and move a screenshot", "what tasks do you
+        // know?": guide a saved task instead of answering.
+        if walkthroughStepQuestion == nil, activeClickAlongWalkthrough == nil,
+           let taskReplayRequest = TaskReplayRequestDetector.classify(
+               transcript,
+               savedTasks: SavedTaskLibrary.loadAllSavedTasks()
+           ) {
+            discardPendingKeyReleaseCaptures()
+            handleTaskReplayRequest(taskReplayRequest)
+            return
+        }
 
         // During a walkthrough, what the user says belongs to it: "stop"
         // ends it, "next" goes on after a hand step, anything else ("i
@@ -1450,7 +1467,7 @@ final class CompanionManager: ObservableObject {
                 }
                 guard !Task.isCancelled else { return }
 
-                let screenCaptures = pageTourScreenCaptures ?? SensitiveScreenAreaHiding.coveringSensitiveAreas(
+                var screenCaptures = pageTourScreenCaptures ?? SensitiveScreenAreaHiding.coveringSensitiveAreas(
                     sensitiveScreenAreas,
                     in: ScreenContextImageBuilder.makeImagesToSend(
                         for: screenContextDecision.targets,
@@ -1459,6 +1476,12 @@ final class CompanionManager: ObservableObject {
                     ),
                     snapshot: screenContextSnapshot
                 )
+                // Replay: the picture saved around the recorded click goes
+                // after the screens, so the model knows what to look for.
+                if isWalkthroughStep, let replayReferencePicture = pendingReplayReferencePicture {
+                    screenCaptures.append(replayReferencePicture)
+                }
+                pendingReplayReferencePicture = nil
                 Self.logScreenContextDecision(
                     screenContextDecision,
                     sentScreenCaptures: screenCaptures,
@@ -1745,11 +1768,13 @@ final class CompanionManager: ObservableObject {
         // falling back to the cursor screen, then to the only image
         // sent (which may be a window on another display).
         let targetScreenCapture: CompanionScreenCapture? = {
+            // A recorded reference picture is not a place on screen.
+            let pointableScreenCaptures = screenCaptures.filter { !$0.isRecordedReferencePicture }
             if let screenNumber = parseResult.screenNumber,
-               screenNumber >= 1 && screenNumber <= screenCaptures.count {
-                return screenCaptures[screenNumber - 1]
+               screenNumber >= 1 && screenNumber <= pointableScreenCaptures.count {
+                return pointableScreenCaptures[screenNumber - 1]
             }
-            return screenCaptures.first(where: { $0.isCursorScreen }) ?? screenCaptures.first
+            return pointableScreenCaptures.first(where: { $0.isCursorScreen }) ?? pointableScreenCaptures.first
         }()
 
         if let pointCoordinate = parseResult.coordinate,
@@ -1884,7 +1909,10 @@ final class CompanionManager: ObservableObject {
         case .waitForClick, .waitForUser:
             let clickAlongWalkthrough = activeClickAlongWalkthrough
                 ?? startClickAlongWalkthrough(goal: preparedCompanionQuestion.transcript)
-            guard clickAlongWalkthrough.shownStepCount < ClickAlongWalkthrough.maximumStepCount else {
+            // A saved task has its own length; the cap is for open-ended
+            // walkthroughs the model drives.
+            guard activeTaskReplay != nil
+                    || clickAlongWalkthrough.shownStepCount < ClickAlongWalkthrough.maximumStepCount else {
                 endWalkthrough(reason: "reached \(ClickAlongWalkthrough.maximumStepCount) steps")
                 speakWalkthroughLine("that's a lot of steps, so i'll stop guiding here. ask me again to keep going.")
                 return
@@ -1927,6 +1955,10 @@ final class CompanionManager: ObservableObject {
     /// look at the screen and ask the model for the next step.
     private func continueWalkthrough(after walkthroughEvent: WalkthroughEvent) {
         guard let clickAlongWalkthrough = activeClickAlongWalkthrough else { return }
+        if activeTaskReplay != nil {
+            handleTaskReplayEvent(walkthroughEvent)
+            return
+        }
         clickAlongWalkthrough.markBusy()
         let nextStepQuestion = WalkthroughPrompt.questionForModel(
             goal: clickAlongWalkthrough.goal,
@@ -1977,6 +2009,11 @@ final class CompanionManager: ObservableObject {
         guard let clickAlongWalkthrough = activeClickAlongWalkthrough else { return }
         clickAlongWalkthrough.stop()
         activeClickAlongWalkthrough = nil
+        if let activeTaskReplay {
+            activeTaskReplay.cancel()
+            print("🔁 Task replay: ended at step \(activeTaskReplay.stepNumber) of \(activeTaskReplay.stepCount) (\(reason))")
+            self.activeTaskReplay = nil
+        }
         screenDrawingCanvas.keepsMarksUntilErased = false
 
         conversationHistory.append((
@@ -1997,6 +2034,511 @@ final class CompanionManager: ObservableObject {
         let walkthroughLineSpeechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: {})
         walkthroughLineSpeechStream.pushText(spokenLine)
         walkthroughLineSpeechStream.finishInput()
+    }
+
+    // MARK: - Replay a Saved Task (Show me once, PR 3)
+
+    private func handleTaskReplayRequest(_ taskReplayRequest: TaskReplayRequest) {
+        currentResponseTask?.cancel()
+        speechSynthesisProvider.stopPlayback()
+        stopScreenDrawingAndEraseMarks()
+        voiceState = .idle
+        switch taskReplayRequest {
+        case .listSavedTasks:
+            let savedTaskNames = SavedTaskLibrary.loadAllSavedTasks().map(\.name)
+            print("🔁 Task replay: listed \(savedTaskNames.count) saved task(s)")
+            speakWalkthroughLine(TaskReplaySpeech.taskListLine(taskNames: savedTaskNames))
+            scheduleTransientHideIfNeeded()
+        case .askWhichTask:
+            let savedTaskNames = SavedTaskLibrary.loadAllSavedTasks().map(\.name)
+            speakWalkthroughLine("which one? " + TaskReplaySpeech.taskListLine(taskNames: savedTaskNames))
+            scheduleTransientHideIfNeeded()
+        case .replay(let savedTask):
+            startTaskReplay(savedTask)
+        }
+    }
+
+    private func startTaskReplay(_ savedTask: RecordedTask) {
+        let taskReplay = TaskReplay(savedTask: savedTask)
+        guard taskReplay.stepCount > 0 else {
+            speakWalkthroughLine("that task has no steps i can guide.")
+            return
+        }
+        let clickAlongWalkthrough = startClickAlongWalkthrough(goal: savedTask.name)
+        activeTaskReplay = taskReplay
+        print("🔁 Task replay: started \"\(savedTask.name)\" (\(taskReplay.stepCount) steps)")
+        presentCurrentReplayStep(
+            spokenLineBeforeStep: TaskReplaySpeech.openingLine(taskName: savedTask.name, stepCount: taskReplay.stepCount),
+            clickAlongWalkthrough: clickAlongWalkthrough
+        )
+    }
+
+    /// A click, Return, the step's keys, or words during a replay.
+    private func handleTaskReplayEvent(_ walkthroughEvent: WalkthroughEvent) {
+        guard let taskReplay = activeTaskReplay,
+              let clickAlongWalkthrough = activeClickAlongWalkthrough else { return }
+        clickAlongWalkthrough.markBusy()
+
+        switch walkthroughEvent {
+        case .clickedTarget:
+            let clickPointInCoreGraphicsCoordinates = clickAlongWalkthrough
+                .lastClickPointInAppKitCoordinates
+                .map(coreGraphicsPoint(fromAppKitPoint:))
+            Task { [weak self] in
+                guard let self else { return }
+                // Did the step do what it did when recorded? Apps can take
+                // a moment, so look a few times over about a second.
+                var missingResult: String?
+                if !taskReplay.hasRepeatedCurrentStepAfterFailedCheck {
+                    missingResult = self.missingResultOfCurrentReplayStep(in: taskReplay)
+                    var extraLookCount = 0
+                    while missingResult != nil, extraLookCount < 4 {
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                        guard self.activeTaskReplay === taskReplay else { return }
+                        missingResult = self.missingResultOfCurrentReplayStep(in: taskReplay)
+                        extraLookCount += 1
+                    }
+                }
+                guard self.activeTaskReplay === taskReplay else { return }
+                if let missingResult {
+                    // The click landed, but what it did last time didn't
+                    // happen: look again and repeat the step once.
+                    print("🔁 Task replay: step check: expected \(missingResult), not there; repeating the step")
+                    taskReplay.hasRepeatedCurrentStepAfterFailedCheck = true
+                    self.presentCurrentReplayStep(
+                        spokenLineBeforeStep: TaskReplayStepCheck.spokenRetryLine(missingResult: missingResult),
+                        clickAlongWalkthrough: clickAlongWalkthrough
+                    )
+                    return
+                }
+                clickAlongWalkthrough.recordCompletedStep(walkthroughEvent)
+                self.logAfterClickCheck(for: taskReplay.currentRecordedStep)
+                taskReplay.previousStepClickPointInCoreGraphicsCoordinates = clickPointInCoreGraphicsCoordinates
+                taskReplay.moveToNextStep()
+                self.presentCurrentReplayStep(spokenLineBeforeStep: nil, clickAlongWalkthrough: clickAlongWalkthrough)
+            }
+        case .userContinued:
+            clickAlongWalkthrough.recordCompletedStep(walkthroughEvent)
+            taskReplay.previousStepClickPointInCoreGraphicsCoordinates = nil
+            taskReplay.moveToNextStep()
+            presentCurrentReplayStep(spokenLineBeforeStep: nil, clickAlongWalkthrough: clickAlongWalkthrough)
+        case .clickedElsewhere:
+            clickAlongWalkthrough.recordCompletedStep(walkthroughEvent)
+            // Look again (the click may have moved things) and repeat it.
+            presentCurrentReplayStep(
+                spokenLineBeforeStep: "not that one. say next if you already did this step.",
+                clickAlongWalkthrough: clickAlongWalkthrough
+            )
+        case .userSaid(let spokenWords):
+            // "i can't find it", "it's not there": the model looks at the
+            // screen with the recorded step.
+            askModelToFindReplayStep(userWords: spokenWords, clickAlongWalkthrough: clickAlongWalkthrough)
+        }
+    }
+
+    /// Says the current step and waits for it: rings the recorded control
+    /// when Accessibility finds it, else asks the model.
+    private func presentCurrentReplayStep(spokenLineBeforeStep: String?, clickAlongWalkthrough: ClickAlongWalkthrough) {
+        guard let taskReplay = activeTaskReplay else { return }
+        guard let stepPlan = taskReplay.currentStepPlan,
+              let recordedStep = taskReplay.currentRecordedStep else {
+            finishTaskReplay()
+            return
+        }
+        showOverlayForReplayIfHidden()
+        screenDrawingCanvas.keepsMarksUntilErased = false
+        screenDrawingCanvas.eraseAllMarks()
+        taskReplay.windowNumbersWhenStepStarted = Set(OnScreenWindowList.currentWindows().map(\.windowNumber))
+        print("🔁 Task replay: step \(taskReplay.stepNumber) of \(taskReplay.stepCount): \(recordedStep.instruction)")
+
+        let spokenStepLine = [spokenLineBeforeStep, stepPlan.spokenInstruction]
+            .compactMap { $0 }
+            .joined(separator: " ")
+
+        switch stepPlan.waitKind {
+        case .clickAnywhere:
+            speakWalkthroughLine(spokenStepLine)
+            let allDisplaysFrame = NSScreen.screens.reduce(CGRect.null) { $0.union($1.frame) }
+            clickAlongWalkthrough.startWaiting(for: .waitForClick(WalkthroughClickTarget(
+                rectInAppKitCoordinates: allDisplaysFrame,
+                label: nil,
+                displayFrame: NSScreen.main?.frame ?? allDisplaysFrame
+            )))
+
+        case .pressKeys(let expectedKeysText):
+            speakWalkthroughLine(spokenStepLine)
+            clickAlongWalkthrough.startWaiting(
+                for: .waitForUser(hint: recordedStep.instruction),
+                finishingKeyPress: { keyCode, modifierFlags, charactersIgnoringModifiers in
+                    TaskReplayKeyMatching.pressedKeyMatches(
+                        expectedKeysText: expectedKeysText,
+                        keyCode: keyCode,
+                        hasControl: modifierFlags.contains(.control),
+                        hasOption: modifierFlags.contains(.option),
+                        hasShift: modifierFlags.contains(.shift),
+                        hasCommand: modifierFlags.contains(.command),
+                        charactersIgnoringModifiers: charactersIgnoringModifiers
+                    )
+                }
+            )
+
+        case .scroll(let scrollDirection):
+            speakWalkthroughLine(spokenStepLine)
+            clickAlongWalkthrough.startWaiting(
+                for: .waitForUser(hint: recordedStep.instruction),
+                finishingScrollDirection: scrollDirection
+            )
+
+        case .typeIntoField:
+            // Ring the field when it can be found, but the step goes on
+            // either way: Return or "next" finishes it.
+            speakWalkthroughLine(spokenStepLine)
+            clickAlongWalkthrough.startWaiting(for: .waitForUser(hint: recordedStep.instruction))
+            guard let recordedTarget = recordedStep.target else { return }
+            taskReplay.locateTask = Task { [weak self] in
+                guard let locatedFrame = await self?.locateRecordedControl(recordedTarget, of: recordedStep) else { return }
+                guard !Task.isCancelled, let self else { return }
+                self.ringReplayTarget(frameInCoreGraphicsCoordinates: locatedFrame, label: recordedTarget.anchorLabelText ?? recordedTarget.name)
+            }
+
+        case .dragAndLetGo(let releaseOffsetFromPress, let startsOnSelectedItem):
+            // Press, drag, let go: ring where the drag starts (whatever is
+            // selected now when the item changes each time, else the
+            // recorded control), arrow to roughly where it was let go,
+            // and wait for the mouse to be let go after a drag. Never asks
+            // the model here: a look mid-drag would come too late.
+            let dragReleaseStep = stepPlan.dragReleaseRecordedStepIndex.map { taskReplay.savedTask.steps[$0] }
+            let releaseTarget = dragReleaseStep?.target ?? recordedStep.dragReleaseTarget
+            let releaseLabel = (releaseTarget?.name ?? releaseTarget?.anchorLabelText)
+                .map { RecordedControlTarget.shortened($0, maximumCharacterCount: 30) }
+            taskReplay.locateTask = Task { [weak self] in
+                guard let self else { return }
+                var dragStartFrame: CGRect?
+                if startsOnSelectedItem, let processIdentifier = self.processIdentifierForReplayStep(recordedStep) {
+                    dragStartFrame = await Task.detached(priority: .userInitiated) {
+                        SelectedItemLocator.selectedItemFrame(inApplicationWithProcessIdentifier: processIdentifier)
+                    }.value
+                    print("🔁 Task replay: drag starts on the selected item: \(dragStartFrame == nil ? "nothing selected found" : "found")")
+                } else if let recordedTarget = recordedStep.target {
+                    dragStartFrame = await self.locateRecordedControl(recordedTarget, of: recordedStep)
+                }
+                guard !Task.isCancelled, self.activeTaskReplay === taskReplay else { return }
+
+                if let dragStartFrame {
+                    let dragStartRectInAppKitCoordinates = self.ringReplayTarget(
+                        frameInCoreGraphicsCoordinates: dragStartFrame,
+                        label: "press here"
+                    )
+                    if let releaseOffsetFromPress {
+                        let dragStartCenter = CGPoint(x: dragStartRectInAppKitCoordinates.midX, y: dragStartRectInAppKitCoordinates.midY)
+                        // The offset is Core Graphics (y grows down); AppKit y grows up.
+                        let approximateReleasePoint = CGPoint(
+                            x: dragStartCenter.x + releaseOffsetFromPress.width,
+                            y: dragStartCenter.y - releaseOffsetFromPress.height
+                        )
+                        self.screenDrawingCanvas.addMark(
+                            shape: .arrow(from: dragStartCenter, to: approximateReleasePoint, label: releaseLabel ?? "let go"),
+                            drawStartDate: Date().addingTimeInterval(0.4),
+                            revealDurationInSeconds: 0.6
+                        )
+                    }
+                }
+                self.speakWalkthroughLine(spokenStepLine)
+                let allDisplaysFrame = NSScreen.screens.reduce(CGRect.null) { $0.union($1.frame) }
+                var walkthroughDragTarget = WalkthroughClickTarget(
+                    rectInAppKitCoordinates: allDisplaysFrame,
+                    label: releaseLabel,
+                    displayFrame: NSScreen.main?.frame ?? allDisplaysFrame
+                )
+                walkthroughDragTarget.countsOnlyMouseUpAfterDrag = true
+                clickAlongWalkthrough.startWaiting(for: .waitForClick(walkthroughDragTarget))
+            }
+
+        case .clickOnRecordedControl:
+            let expectedMenuItemPoint = expectedContextMenuItemPoint(for: recordedStep, in: taskReplay)
+            taskReplay.locateTask = Task { [weak self] in
+                guard let self else { return }
+                var locatedFrame: CGRect?
+                if let recordedTarget = recordedStep.target {
+                    locatedFrame = await self.locateRecordedControl(recordedTarget, of: recordedStep)
+                }
+                // An unnamed context menu item: the control at the same
+                // place relative to this time's right-click.
+                if locatedFrame == nil, let expectedMenuItemPoint {
+                    locatedFrame = await Task.detached(priority: .userInitiated) {
+                        PrecisePointingSnapper.pointableControl(atCoreGraphicsPoint: expectedMenuItemPoint)
+                    }.value
+                        .flatMap { $0.role == "AXMenuItem" ? $0.frameInCoreGraphicsCoordinates : nil }
+                    if locatedFrame != nil {
+                        print("🔁 Task replay: found the menu item at the same place relative to the right-click")
+                    }
+                }
+                // No name to look for through Accessibility (the recorder
+                // couldn't read one): look on screen for its picture.
+                if locatedFrame == nil, recordedStep.target == nil {
+                    locatedFrame = await self.locateRecordedStepOnScreen(recordedStep)
+                }
+                guard !Task.isCancelled, self.activeTaskReplay === taskReplay else { return }
+
+                guard let locatedFrame else {
+                    // The model's reply says the step itself (a line
+                    // spoken here would be cut off when it starts).
+                    self.askModelToFindReplayStep(userWords: nil, clickAlongWalkthrough: clickAlongWalkthrough)
+                    return
+                }
+
+                let ringLabel = recordedStep.target?.name ?? recordedStep.target?.anchorLabelText
+                let ringRectInAppKitCoordinates = self.ringReplayTarget(
+                    frameInCoreGraphicsCoordinates: locatedFrame,
+                    label: ringLabel
+                )
+                self.speakWalkthroughLine(spokenStepLine)
+                let isMenuChoice = recordedStep.wasChosenByReleasingMouse == true
+                    || recordedStep.clickedInsideOpenMenu == true
+                    || recordedStep.target?.role == "AXMenuItem"
+                var walkthroughClickTarget = WalkthroughClickTarget(
+                    rectInAppKitCoordinates: ringRectInAppKitCoordinates,
+                    label: ringLabel,
+                    displayFrame: NSScreen.screens.first(where: { $0.frame.intersects(ringRectInAppKitCoordinates) })?.frame
+                        ?? NSScreen.main?.frame
+                        ?? ringRectInAppKitCoordinates
+                )
+                walkthroughClickTarget.countsMouseUpInsideAsClick = isMenuChoice
+                clickAlongWalkthrough.startWaiting(for: .waitForClick(walkthroughClickTarget))
+            }
+        }
+    }
+
+    /// Finds the recorded control in its app through Accessibility, a few
+    /// tries apart so a window or menu that is still opening can appear.
+    /// Core Graphics coordinates; nil when it isn't there.
+    private func locateRecordedControl(_ recordedTarget: RecordedControlTarget, of recordedStep: RecordedTaskStep) async -> CGRect? {
+        guard let processIdentifier = processIdentifierForReplayStep(recordedStep) else {
+            print("🔁 Task replay: \(recordedStep.applicationName ?? "the app") isn't running")
+            return nil
+        }
+        let recordedWindowTitle = recordedStep.windowTitle
+        for attemptNumber in 1...3 {
+            let locatedControl = await Task.detached(priority: .userInitiated) {
+                ReplayTargetLocator.locate(
+                    recordedTarget: recordedTarget,
+                    recordedWindowTitle: recordedWindowTitle,
+                    inApplicationWithProcessIdentifier: processIdentifier
+                )
+            }.value
+            if let locatedControl {
+                return locatedControl.frameOnScreen
+            }
+            guard attemptNumber < 3, !Task.isCancelled else { break }
+            try? await Task.sleep(nanoseconds: 350_000_000)
+        }
+        guard !Task.isCancelled else { return nil }
+        // Accessibility doesn't describe it (a canvas, a custom control,
+        // a web app): look at the screen for its words or its picture.
+        return await locateRecordedStepOnScreen(recordedStep)
+    }
+
+    /// The on-device visual look (ReplayVisualLocator.swift): the
+    /// control's recorded name read on screen, else the picture saved
+    /// around the click matched on screen. Core Graphics coordinates.
+    private func locateRecordedStepOnScreen(_ recordedStep: RecordedTaskStep) async -> CGRect? {
+        guard let taskReplay = activeTaskReplay else { return nil }
+        let recordedName = recordedStep.target?.name
+        let recordedClickPicture = recordedStep.clickCropFileName.flatMap {
+            ReplayVisualLocator.loadRecordedPicture(fileName: $0, taskIdentifier: taskReplay.savedTask.id)
+        }
+        guard recordedName != nil || recordedClickPicture != nil else { return nil }
+        guard let currentSnapshot = try? await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendListEntries),
+              !Task.isCancelled else { return nil }
+        let searchDisplays = currentSnapshot.capturedDisplays.map {
+            ReplayVisualSearchDisplay(
+                displayImage: $0.screenshotImage,
+                displayFrameInCoreGraphicsCoordinates: $0.displayFrameInCoreGraphicsCoordinates,
+                isCursorScreen: $0.isCursorScreen
+            )
+        }
+        let pictureSize = ReplayVisualLocator.recordedPictureSizeInPoints
+        let searchRequest = ReplayVisualSearchRequest(
+            recordedName: recordedName,
+            recordedClickPicture: recordedClickPicture,
+            clickPointInRecordedPicture: recordedStep.clickPointInClickPicture
+                ?? CGPoint(x: pictureSize.width / 2, y: pictureSize.height / 2),
+            recordedClickPointOnScreen: recordedStep.clickPointOnScreen,
+            recordedControlSize: recordedStep.target?.frameInWindow?.size
+        )
+        let searchStartDate = Date()
+        let visualMatch = await Task.detached(priority: .userInitiated) {
+            ReplayVisualLocator.locate(searchRequest, on: searchDisplays)
+        }.value
+        let searchMilliseconds = Int(Date().timeIntervalSince(searchStartDate) * 1000)
+        if let visualMatch {
+            print("🔁 Task replay: found step \(taskReplay.stepNumber) by \(visualMatch.howItWasFound) in \(searchMilliseconds) ms")
+        } else {
+            print("🔁 Task replay: didn't find step \(taskReplay.stepNumber) on screen either (\(searchMilliseconds) ms)")
+        }
+        return visualMatch?.frameOnScreen
+    }
+
+    /// The app the step was recorded in, by name; the front app when the
+    /// name is unknown. Never Clicky itself.
+    private func processIdentifierForReplayStep(_ recordedStep: RecordedTaskStep) -> pid_t? {
+        let ownProcessIdentifier = ProcessInfo.processInfo.processIdentifier
+        if let applicationName = recordedStep.applicationName {
+            let runningApplicationsWithThatName = NSWorkspace.shared.runningApplications.filter {
+                $0.localizedName == applicationName && $0.processIdentifier != ownProcessIdentifier
+            }
+            if let frontmostMatch = runningApplicationsWithThatName.first(where: { $0.isActive }) {
+                return frontmostMatch.processIdentifier
+            }
+            return runningApplicationsWithThatName.first?.processIdentifier
+        }
+        guard let frontmostApplication = NSWorkspace.shared.frontmostApplication,
+              frontmostApplication.processIdentifier != ownProcessIdentifier else { return nil }
+        return frontmostApplication.processIdentifier
+    }
+
+    /// For a menu item chosen from a context menu: where it should be now,
+    /// from its recorded offset to the right-click that opened the menu.
+    private func expectedContextMenuItemPoint(for recordedStep: RecordedTaskStep, in taskReplay: TaskReplay) -> CGPoint? {
+        guard recordedStep.clickedInsideOpenMenu == true || recordedStep.wasChosenByReleasingMouse == true,
+              let recordedMenuItemClickPoint = recordedStep.clickPointOnScreen,
+              let previousRecordedStep = taskReplay.previousRecordedStep,
+              previousRecordedStep.kind == .rightClick
+                || previousRecordedStep.heldModifierKeys?.contains("⌃") == true,
+              let recordedOpeningClickPoint = previousRecordedStep.clickPointOnScreen,
+              let openingClickPointNow = taskReplay.previousStepClickPointInCoreGraphicsCoordinates else { return nil }
+        return ReplayTargetScoring.expectedMenuItemPoint(
+            recordedOpeningClickPoint: recordedOpeningClickPoint,
+            recordedMenuItemClickPoint: recordedMenuItemClickPoint,
+            openingClickPointNow: openingClickPointNow
+        )
+    }
+
+    /// Draws the ring around a found control and keeps it up until the
+    /// step is done. Returns the control's box in AppKit coordinates.
+    @discardableResult
+    private func ringReplayTarget(frameInCoreGraphicsCoordinates controlFrame: CGRect, label: String?) -> CGRect {
+        let mainDisplayHeight = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.height
+            ?? NSScreen.main?.frame.height
+            ?? 0
+        let controlRectInAppKitCoordinates = CGRect(
+            x: controlFrame.minX,
+            y: mainDisplayHeight - controlFrame.maxY,
+            width: controlFrame.width,
+            height: controlFrame.height
+        )
+        screenDrawingCanvas.addMark(
+            shape: .ring(rect: controlRectInAppKitCoordinates.insetBy(dx: -6, dy: -6), label: label.map { RecordedControlTarget.shortened($0, maximumCharacterCount: 40) }),
+            drawStartDate: Date(),
+            revealDurationInSeconds: 0.6
+        )
+        screenDrawingCanvas.keepsMarksUntilErased = true
+        return controlRectInAppKitCoordinates
+    }
+
+    private func coreGraphicsPoint(fromAppKitPoint appKitPoint: CGPoint) -> CGPoint {
+        let mainDisplayHeight = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.height
+            ?? NSScreen.main?.frame.height
+            ?? 0
+        return CGPoint(x: appKitPoint.x, y: mainDisplayHeight - appKitPoint.y)
+    }
+
+    /// Accessibility couldn't find the step (or the user said something):
+    /// the model sees the screen and the recorded step, and rings it with
+    /// target(...) or says what to do first with waitForUser(...).
+    private func askModelToFindReplayStep(userWords: String?, clickAlongWalkthrough: ClickAlongWalkthrough) {
+        guard let taskReplay = activeTaskReplay, let stepPlan = taskReplay.currentStepPlan else { return }
+        clickAlongWalkthrough.markBusy()
+        print("🔁 Task replay: asking the model to find step \(taskReplay.stepNumber)")
+        let findStepQuestion = TaskReplayPrompt.findStepQuestion(
+            savedTask: taskReplay.savedTask,
+            stepPlan: stepPlan,
+            stepNumber: taskReplay.stepNumber,
+            stepCount: taskReplay.stepCount,
+            userWords: userWords
+        )
+        pendingReplayReferencePicture = taskReplay.currentRecordedStep.flatMap {
+            makeReplayReferencePicture(for: $0, taskIdentifier: taskReplay.savedTask.id)
+        }
+        clearDetectedElementLocation()
+        sendTranscriptToClaudeWithScreenshot(
+            transcript: taskReplay.savedTask.name,
+            walkthroughStepQuestion: findStepQuestion
+        )
+    }
+
+    /// The recorded click picture as an extra image for the model, labeled
+    /// so it isn't taken for a screen.
+    private func makeReplayReferencePicture(for recordedStep: RecordedTaskStep, taskIdentifier: String) -> CompanionScreenCapture? {
+        guard let clickCropFileName = recordedStep.clickCropFileName else { return nil }
+        let pictureURL = RecordedTaskStore.taskFolderURL(forTaskIdentifier: taskIdentifier)
+            .appendingPathComponent(RecordedTaskStore.picturesFolderName, isDirectory: true)
+            .appendingPathComponent(clickCropFileName)
+        guard let pictureData = try? Data(contentsOf: pictureURL),
+              let pictureImage = ReplayVisualLocator.loadRecordedPicture(fileName: clickCropFileName, taskIdentifier: taskIdentifier) else { return nil }
+        let pictureSize = ReplayVisualLocator.recordedPictureSizeInPoints
+        let clickPoint = recordedStep.clickPointInClickPicture ?? CGPoint(x: pictureSize.width / 2, y: pictureSize.height / 2)
+        let cursorScreenFrame = NSScreen.main?.frame ?? .zero
+        return CompanionScreenCapture(
+            imageData: pictureData,
+            label: "reference picture from when the user recorded this step (\(pictureImage.width)x\(pictureImage.height) pixels, "
+                + "the click was at about \(Int(clickPoint.x / pictureSize.width * 100))% across and \(Int(clickPoint.y / pictureSize.height * 100))% down). "
+                + "this is NOT a screen: find the same control on the screens above, and never point or draw on this picture",
+            isCursorScreen: false,
+            displayWidthInPoints: Int(cursorScreenFrame.width),
+            displayHeightInPoints: Int(cursorScreenFrame.height),
+            displayFrame: cursorScreenFrame,
+            screenshotWidthInPixels: pictureImage.width,
+            screenshotHeightInPixels: pictureImage.height,
+            descriptionForUser: "Recorded step picture",
+            isRecordedReferencePicture: true
+        )
+    }
+
+    private func finishTaskReplay() {
+        guard let taskReplay = activeTaskReplay else { return }
+        screenDrawingCanvas.keepsMarksUntilErased = false
+        screenDrawingCanvas.eraseAllMarks()
+        endWalkthrough(reason: "finished the saved task")
+        speakWalkthroughLine(TaskReplaySpeech.closingLine(taskName: taskReplay.savedTask.name))
+        scheduleTransientHideIfNeeded()
+    }
+
+    /// What the recording saw after this step that isn't on screen now
+    /// (checked right after the click is counted, 0.4 s after it). For a
+    /// drag, what happened after letting go is what counts.
+    private func missingResultOfCurrentReplayStep(in taskReplay: TaskReplay) -> String? {
+        guard let stepPlan = taskReplay.currentStepPlan,
+              let recordedStep = taskReplay.currentRecordedStep else { return nil }
+        let stepThatEndedTheAction = stepPlan.dragReleaseRecordedStepIndex.map { taskReplay.savedTask.steps[$0] } ?? recordedStep
+        return TaskReplayStepCheck.missingResult(
+            expectedAfterClick: stepThatEndedTheAction.afterClick,
+            recordedApplicationName: stepThatEndedTheAction.applicationName,
+            windowNumbersWhenStepStarted: taskReplay.windowNumbersWhenStepStarted,
+            windowsNow: OnScreenWindowList.currentWindows(),
+            frontApplicationNameNow: NSWorkspace.shared.frontmostApplication?.localizedName
+        )
+    }
+
+    /// Logs whether what the recording saw after this click (a menu, a new
+    /// window) happened again. Only a log for now: apps differ too much
+    /// to stop a replay on it.
+    private func logAfterClickCheck(for recordedStep: RecordedTaskStep?) {
+        guard let recordedAfterClick = recordedStep?.afterClick else { return }
+        let popUpMenuIsOpen = OnScreenWindowList.currentWindows().contains { $0.windowLayer == OnScreenWindowList.popUpMenuWindowLayer }
+        if recordedAfterClick.menuOpened {
+            print("🔁 Task replay: after-click check: a menu \(popUpMenuIsOpen ? "opened, as recorded" : "was expected but isn't open")")
+        }
+    }
+
+    private func showOverlayForReplayIfHidden() {
+        transientHideTask?.cancel()
+        transientHideTask = nil
+        if !isClickyCursorEnabled && !isOverlayVisible {
+            overlayWindowManager.hasShownOverlayBefore = true
+            overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
+            isOverlayVisible = true
+        }
     }
 
     // MARK: - Watch Me Do This (Task Recording)

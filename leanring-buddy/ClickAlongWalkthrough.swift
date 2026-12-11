@@ -35,6 +35,14 @@ nonisolated struct WalkthroughClickTarget: Equatable, Sendable {
     let rectInAppKitCoordinates: CGRect
     let label: String?
     let displayFrame: CGRect
+    /// Replaying a saved task: a menu item the user chose by pressing on
+    /// the menu's opener and letting go over the item. Letting go of the
+    /// mouse inside the target counts as clicking it.
+    var countsMouseUpInsideAsClick: Bool = false
+    /// Replaying a drag and drop: pressing doesn't finish the step; letting
+    /// go of the mouse away from where it was pressed does, wherever that
+    /// is (a wheel of choices appears in a different place each time).
+    var countsOnlyMouseUpAfterDrag: Bool = false
 }
 
 /// How one walkthrough reply ends.
@@ -284,6 +292,21 @@ final class ClickAlongWalkthrough {
     var onWaitedLong: ((WaitingState) -> Void)?
     /// Clicks are ignored while this is true (push-to-talk held).
     var shouldIgnoreClicks: () -> Bool = { false }
+    /// Where the last checked click landed, AppKit global coordinates.
+    /// Replay uses it to find a menu item relative to the right-click that
+    /// opened the menu.
+    private(set) var lastClickPointInAppKitCoordinates: CGPoint?
+    /// Replaying a saved task: a hand step that is finished by a key press
+    /// (the recorded shortcut, Tab, Escape…). Set per step by
+    /// `startWaiting(for:finishingKeyPress:)`; returns true for the key.
+    private var finishingKeyPressMatcher: ((_ keyCode: UInt16, _ modifierFlags: NSEvent.ModifierFlags, _ charactersIgnoringModifiers: String?) -> Bool)?
+    /// A hand step that finishes by scrolling this way ("down"), then pausing.
+    private var finishingScrollDirection: String?
+    private var scrolledDistanceTowardFinishingDirection: Double = 0
+    private var scrollPauseTask: Task<Void, Never>?
+    /// Scrolling this far the right way, then stopping, finishes the step.
+    private static let scrollDistanceThatFinishesStepInPoints: Double = 60
+    private static let scrollPauseThatFinishesStepInSeconds: Double = 0.7
 
     private var eventMonitors: [Any] = []
     private var nudgeTask: Task<Void, Never>?
@@ -294,7 +317,17 @@ final class ClickAlongWalkthrough {
     }
 
     /// Starts waiting for the user after a step was given.
-    func startWaiting(for stepEnding: WalkthroughStepEnding) {
+    /// `finishingKeyPress` (replay only): a key press that also finishes a
+    /// hand step, checked before Escape and Return.
+    func startWaiting(
+        for stepEnding: WalkthroughStepEnding,
+        finishingKeyPress: ((_ keyCode: UInt16, _ modifierFlags: NSEvent.ModifierFlags, _ charactersIgnoringModifiers: String?) -> Bool)? = nil,
+        finishingScrollDirection: String? = nil
+    ) {
+        finishingKeyPressMatcher = finishingKeyPress
+        self.finishingScrollDirection = finishingScrollDirection
+        scrolledDistanceTowardFinishingDirection = 0
+        scrollPauseTask?.cancel()
         switch stepEnding {
         case .waitForClick(let walkthroughClickTarget):
             waitingState = .waitingForClick(walkthroughClickTarget)
@@ -341,16 +374,47 @@ final class ClickAlongWalkthrough {
         if let mouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
             let clickPointInAppKitCoordinates = NSEvent.mouseLocation
             MainActor.assumeIsolated {
+                self?.lastMouseDownPointInAppKitCoordinates = clickPointInAppKitCoordinates
+                if case .waitingForClick(let walkthroughClickTarget) = self?.waitingState,
+                   walkthroughClickTarget.countsOnlyMouseUpAfterDrag {
+                    return
+                }
                 self?.handleClick(at: clickPointInAppKitCoordinates)
             }
         }) {
             eventMonitors.append(mouseDownMonitor)
         }
 
+        // Replay: a menu item chosen by letting go of the mouse over it.
+        if let mouseUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp, .rightMouseUp], handler: { [weak self] _ in
+            let releasePointInAppKitCoordinates = NSEvent.mouseLocation
+            MainActor.assumeIsolated {
+                self?.handleMouseUp(at: releasePointInAppKitCoordinates)
+            }
+        }) {
+            eventMonitors.append(mouseUpMonitor)
+        }
+
+        if let scrollWheelMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel, handler: { [weak self] scrollEvent in
+            let horizontalDeltaInPoints = Double(scrollEvent.hasPreciseScrollingDeltas ? scrollEvent.scrollingDeltaX : scrollEvent.scrollingDeltaX * 10)
+            let verticalDeltaInPoints = Double(scrollEvent.hasPreciseScrollingDeltas ? scrollEvent.scrollingDeltaY : scrollEvent.scrollingDeltaY * 10)
+            MainActor.assumeIsolated {
+                self?.handleScroll(horizontalDeltaInPoints: horizontalDeltaInPoints, verticalDeltaInPoints: verticalDeltaInPoints)
+            }
+        }) {
+            eventMonitors.append(scrollWheelMonitor)
+        }
+
         if let keyDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] keyDownEvent in
             let pressedKeyCode = keyDownEvent.keyCode
+            let pressedModifierFlags = keyDownEvent.modifierFlags
+            let pressedCharactersIgnoringModifiers = keyDownEvent.charactersIgnoringModifiers
             MainActor.assumeIsolated {
-                self?.handleKeyDown(keyCode: pressedKeyCode)
+                self?.handleKeyDown(
+                    keyCode: pressedKeyCode,
+                    modifierFlags: pressedModifierFlags,
+                    charactersIgnoringModifiers: pressedCharactersIgnoringModifiers
+                )
             }
         }) {
             eventMonitors.append(keyDownMonitor)
@@ -361,7 +425,46 @@ final class ClickAlongWalkthrough {
     private static let returnKeyCode: UInt16 = 36
     private static let keypadEnterKeyCode: UInt16 = 76
 
-    private func handleKeyDown(keyCode: UInt16) {
+    /// A scroll step: count scrolling the recorded way (content deltas,
+    /// see TaskRecordingScrollRules), and finish once it pauses.
+    private func handleScroll(horizontalDeltaInPoints: Double, verticalDeltaInPoints: Double) {
+        guard case .waitingForUser(let manualStepHint) = waitingState,
+              let finishingScrollDirection else { return }
+        let distanceTowardDirection: Double
+        switch finishingScrollDirection {
+        case "up": distanceTowardDirection = verticalDeltaInPoints
+        case "left": distanceTowardDirection = horizontalDeltaInPoints
+        case "right": distanceTowardDirection = -horizontalDeltaInPoints
+        default: distanceTowardDirection = -verticalDeltaInPoints
+        }
+        guard distanceTowardDirection > 0 else { return }
+        scrolledDistanceTowardFinishingDirection += distanceTowardDirection
+        guard scrolledDistanceTowardFinishingDirection >= Self.scrollDistanceThatFinishesStepInPoints else { return }
+        scrollPauseTask?.cancel()
+        scrollPauseTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.scrollPauseThatFinishesStepInSeconds * 1_000_000_000))
+            guard !Task.isCancelled, let self,
+                  case .waitingForUser = self.waitingState else { return }
+            self.markBusy()
+            print("🧭 Walkthrough: scrolled \(finishingScrollDirection), going on to the next step")
+            self.onUserPressedReturn?(manualStepHint)
+        }
+    }
+
+    private func handleKeyDown(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags, charactersIgnoringModifiers: String?) {
+        if case .waitingForUser(let manualStepHint) = waitingState,
+           let finishingKeyPressMatcher,
+           finishingKeyPressMatcher(keyCode, modifierFlags, charactersIgnoringModifiers) {
+            markBusy()
+            print("🧭 Walkthrough: the step's key was pressed, going on to the next step")
+            // Let the app react to the key (a window opening) first.
+            clickCheckTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(Self.waitAfterClickBeforeLookingInSeconds * 1_000_000_000))
+                guard !Task.isCancelled, let self else { return }
+                self.onUserPressedReturn?(manualStepHint)
+            }
+            return
+        }
         if keyCode == Self.escapeKeyCode {
             onEscapePressed?()
             return
@@ -373,15 +476,42 @@ final class ClickAlongWalkthrough {
         onUserPressedReturn?(manualStepHint)
     }
 
-    private func handleClick(at clickPointInAppKitCoordinates: CGPoint) {
+    /// Where the mouse last went down, to tell a drag from a click.
+    private var lastMouseDownPointInAppKitCoordinates: CGPoint?
+
+    /// How far (points) the mouse must move between press and release for
+    /// a drag step to count.
+    private static let shortestDragInPoints: CGFloat = 6
+
+    private func handleMouseUp(at releasePointInAppKitCoordinates: CGPoint) {
+        if case .waitingForClick(let walkthroughClickTarget) = waitingState,
+           walkthroughClickTarget.countsOnlyMouseUpAfterDrag {
+            guard let mouseDownPoint = lastMouseDownPointInAppKitCoordinates,
+                  hypot(releasePointInAppKitCoordinates.x - mouseDownPoint.x,
+                        releasePointInAppKitCoordinates.y - mouseDownPoint.y) > Self.shortestDragInPoints else { return }
+            print("🧭 Walkthrough: a drag was let go, counted as the step")
+            handleClick(at: releasePointInAppKitCoordinates, countsAsHitWherever: true)
+            return
+        }
+        guard case .waitingForClick(let walkthroughClickTarget) = waitingState,
+              walkthroughClickTarget.countsMouseUpInsideAsClick,
+              walkthroughClickTarget.rectInAppKitCoordinates
+                .insetBy(dx: -WalkthroughClickHitTest.slackInPoints, dy: -WalkthroughClickHitTest.slackInPoints)
+                .contains(releasePointInAppKitCoordinates) else { return }
+        print("🧭 Walkthrough: mouse let go over the target, counted as a click")
+        handleClick(at: releasePointInAppKitCoordinates)
+    }
+
+    private func handleClick(at clickPointInAppKitCoordinates: CGPoint, countsAsHitWherever: Bool = false) {
         guard case .waitingForClick(let walkthroughClickTarget) = waitingState,
               !shouldIgnoreClicks() else { return }
         markBusy()
+        lastClickPointInAppKitCoordinates = clickPointInAppKitCoordinates
 
         clickCheckTask = Task { [weak self] in
             let clickCheckStartDate = Date()
             let clickedControl = await Self.readClickedControl(atAppKitPoint: clickPointInAppKitCoordinates)
-            let isHit = WalkthroughClickHitTest.isHit(
+            let isHit = countsAsHitWherever || WalkthroughClickHitTest.isHit(
                 clickPointInAppKitCoordinates: clickPointInAppKitCoordinates,
                 targetRectInAppKitCoordinates: walkthroughClickTarget.rectInAppKitCoordinates,
                 clickedControlFrameInAppKitCoordinates: clickedControl?.frameInAppKitCoordinates

@@ -497,6 +497,7 @@ final class TaskRecorder {
 
     private var mouseDownMonitor: Any?
     private var keyDownMonitor: Any?
+    private var scrollWheelMonitor: Any?
     private var recordingLimitTask: Task<Void, Never>?
 
     /// Events in the order they happened. A click's slot is filled once its
@@ -577,6 +578,22 @@ final class TaskRecorder {
             }
         }
 
+        scrollWheelMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] scrollEvent in
+            // The coasting after a trackpad flick is the system's, not the user's.
+            let isMomentumScroll = scrollEvent.momentumPhase != []
+            let horizontalDeltaInPoints = Double(scrollEvent.hasPreciseScrollingDeltas ? scrollEvent.scrollingDeltaX : scrollEvent.scrollingDeltaX * 10)
+            let verticalDeltaInPoints = Double(scrollEvent.hasPreciseScrollingDeltas ? scrollEvent.scrollingDeltaY : scrollEvent.scrollingDeltaY * 10)
+            let pointerLocationInCoreGraphicsCoordinates = scrollEvent.cgEvent?.location ?? .zero
+            MainActor.assumeIsolated {
+                guard !isMomentumScroll else { return }
+                self?.recordScroll(
+                    horizontalDeltaInPoints: horizontalDeltaInPoints,
+                    verticalDeltaInPoints: verticalDeltaInPoints,
+                    atCoreGraphicsPoint: pointerLocationInCoreGraphicsCoordinates
+                )
+            }
+        }
+
         keyDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] keyEvent in
             let keyCode = keyEvent.keyCode
             let modifierFlags = keyEvent.modifierFlags
@@ -610,6 +627,7 @@ final class TaskRecorder {
             isRecording = false
             removeMonitors()
             finishTypingRun()
+            finishScrollRun()
         }
         let tasksToWaitFor = pendingEventTasks
         pendingEventTasks.removeAll()
@@ -639,6 +657,7 @@ final class TaskRecorder {
     func addSpokenNote(_ noteText: String) {
         guard isRecording else { return }
         finishTypingRun()
+        finishScrollRun()
         let noteEvent = RecordedTaskEvent(
             kind: .spokenNote,
             secondsSinceStart: secondsSinceStart(),
@@ -656,8 +675,14 @@ final class TaskRecorder {
         if let keyDownMonitor {
             NSEvent.removeMonitor(keyDownMonitor)
         }
+        if let scrollWheelMonitor {
+            NSEvent.removeMonitor(scrollWheelMonitor)
+        }
         mouseDownMonitor = nil
         keyDownMonitor = nil
+        scrollWheelMonitor = nil
+        scrollRunIdleTask?.cancel()
+        scrollRunIdleTask = nil
         recordingLimitTask?.cancel()
         recordingLimitTask = nil
     }
@@ -706,10 +731,16 @@ final class TaskRecorder {
     /// through a menu from a plain click.
     private var lastMouseDownPointInCoreGraphicsCoordinates: CGPoint?
 
-    /// Press on a file, drag into the menu that opens, let go on an item:
-    /// the item is chosen on mouse up, with no click of its own. Recorded
-    /// as a menu choice when the button is released inside an open menu,
-    /// away from where it went down.
+    /// A drag shorter than this (points) is a wobbly click, not a drag and
+    /// drop. Menus count from 6 pt: letting go on an item is a choice.
+    static let shortestDragAndDropInPoints: CGFloat = 24
+
+    /// Letting go of the mouse away from where it was pressed. Inside an
+    /// open menu (press on a file, drag into the menu that opens, let go on
+    /// an item) the item is chosen on mouse up, with no click of its own.
+    /// Anywhere else past a short distance it is the end of a drag and drop
+    /// (a file onto a folder or app, a picture onto a wheel of choices),
+    /// which replay must guide as one press-drag-release.
     private func recordMouseUpIfItChoseAMenuItem(atCoreGraphicsPoint releasePoint: CGPoint, heldModifierKeysText: String?) {
         guard isRecording, let mouseDownPoint = lastMouseDownPointInCoreGraphicsCoordinates else { return }
         lastMouseDownPointInCoreGraphicsCoordinates = nil
@@ -718,7 +749,20 @@ final class TaskRecorder {
         let isReleasedInsideOpenMenu = OnScreenWindowList.currentWindows().contains(where: {
             $0.windowLayer == OnScreenWindowList.popUpMenuWindowLayer && $0.frameOnScreen.contains(releasePoint)
         })
-        guard isReleasedInsideOpenMenu else { return }
+        guard isReleasedInsideOpenMenu else {
+            guard distanceFromMouseDown >= Self.shortestDragAndDropInPoints else { return }
+            print("🎬 Task recording: a drag ended \(Int(distanceFromMouseDown)) pt from where it started")
+            recordClick(
+                atCoreGraphicsPoint: releasePoint,
+                isRightClick: false,
+                clickCount: 1,
+                heldModifierKeysText: heldModifierKeysText,
+                wasChosenByReleasingMouse: true,
+                wasReleasedInsideOpenMenu: false,
+                dragStartPoint: mouseDownPoint
+            )
+            return
+        }
         // Read the item now, before the menu closes. This briefly waits on
         // the other app, at most menuReleaseMessagingTimeoutInSeconds a call.
         let menuItemReadAtRelease = RecordedControlReader.readMenuItemImmediately(atCoreGraphicsPoint: releasePoint)
@@ -729,6 +773,8 @@ final class TaskRecorder {
             clickCount: 1,
             heldModifierKeysText: heldModifierKeysText,
             wasChosenByReleasingMouse: true,
+            wasReleasedInsideOpenMenu: true,
+            dragStartPoint: mouseDownPoint,
             menuItemReadAtRelease: menuItemReadAtRelease
         )
     }
@@ -739,10 +785,13 @@ final class TaskRecorder {
         clickCount: Int,
         heldModifierKeysText: String?,
         wasChosenByReleasingMouse: Bool,
+        wasReleasedInsideOpenMenu: Bool = false,
+        dragStartPoint: CGPoint? = nil,
         menuItemReadAtRelease: RecordedControlTarget? = nil
     ) {
         guard isRecording else { return }
         finishTypingRun()
+        finishScrollRun()
 
         let eventIndex = reserveEventSlot()
         let secondsSinceStartAtClick = secondsSinceStart()
@@ -790,10 +839,11 @@ final class TaskRecorder {
             clickEvent.heldModifierKeys = heldModifierKeysText
             if wasChosenByReleasingMouse {
                 clickEvent.wasChosenByReleasingMouse = true
+                clickEvent.dragStartPointOnScreen = dragStartPoint
             }
             // A click inside a menu that was already open is choosing a
             // menu item, even when Accessibility couldn't name it.
-            clickEvent.clickedInsideOpenMenu = wasChosenByReleasingMouse || windowsBeforeClick.contains(where: {
+            clickEvent.clickedInsideOpenMenu = wasReleasedInsideOpenMenu || windowsBeforeClick.contains(where: {
                 $0.windowLayer == OnScreenWindowList.popUpMenuWindowLayer && $0.frameOnScreen.contains(clickPoint)
             })
             if clickEvent.applicationName == nil {
@@ -831,6 +881,7 @@ final class TaskRecorder {
                         snapshot: snapshot
                     )
                     clickEvent.clickCropFileName = pictureFileNames.clickCropFileName
+                    clickEvent.clickPointInClickPicture = pictureFileNames.clickPointInClickPicture
                     clickEvent.windowThumbnailFileName = pictureFileNames.windowThumbnailFileName
                 }
             }
@@ -865,10 +916,10 @@ final class TaskRecorder {
         clickPoint: CGPoint,
         windowFrameOnScreen: CGRect?,
         snapshot: ScreenContextSnapshot
-    ) async -> (clickCropFileName: String?, windowThumbnailFileName: String?) {
+    ) async -> (clickCropFileName: String?, clickPointInClickPicture: CGPoint?, windowThumbnailFileName: String?) {
         guard let displayIndex = snapshot.capturedDisplays.firstIndex(where: {
             $0.displayFrameInCoreGraphicsCoordinates.contains(clickPoint)
-        }) else { return (nil, nil) }
+        }) else { return (nil, nil, nil) }
         let capturedDisplay = snapshot.capturedDisplays[displayIndex]
         let displayOrigin = capturedDisplay.displayFrameInCoreGraphicsCoordinates.origin
         let displaySizeInPoints = capturedDisplay.displayFrameInCoreGraphicsCoordinates.size
@@ -910,7 +961,8 @@ final class TaskRecorder {
                 windowThumbnailFileName = pictureFileName
             }
         }
-        return (clickCropFileName, windowThumbnailFileName)
+        let clickPointInClickPicture = CGPoint(x: clickPointOnDisplay.x - clickArea.minX, y: clickPointOnDisplay.y - clickArea.minY)
+        return (clickCropFileName, clickCropFileName == nil ? nil : clickPointInClickPicture, windowThumbnailFileName)
     }
 
     private func saveCoveredPicture(
@@ -970,6 +1022,7 @@ final class TaskRecorder {
         charactersIgnoringModifiers: String?
     ) {
         guard isRecording else { return }
+        finishScrollRun()
         let hasControl = modifierFlags.contains(.control)
         let hasOption = modifierFlags.contains(.option)
         let hasCommand = modifierFlags.contains(.command)
@@ -1045,6 +1098,95 @@ final class TaskRecorder {
     }
 
     /// Closes the typing run in progress, if any, as one typing event.
+    // MARK: Scrolling
+
+    /// Scrolling in progress: one run per direction and place, cut by a
+    /// pause, a click, a key or a change of direction.
+    private struct ScrollRun {
+        let startPoint: CGPoint
+        var horizontalDistanceInPoints: Double = 0
+        var verticalDistanceInPoints: Double = 0
+        /// Reserved once the run is long enough to be a step.
+        var eventIndex: Int?
+        var secondsSinceStartAtStart: Double
+        var controlReadingTask: Task<RecordedControlReading, Never>?
+    }
+    private var currentScrollRun: ScrollRun?
+    private var scrollRunIdleTask: Task<Void, Never>?
+
+    /// Shorter scrolls (a nudge, a stray touch) are not steps.
+    static let shortestRecordedScrollInPoints: Double = 40
+    static let scrollRunPauseInSeconds: Double = 0.9
+
+    private func recordScroll(horizontalDeltaInPoints: Double, verticalDeltaInPoints: Double, atCoreGraphicsPoint pointerPoint: CGPoint) {
+        guard isRecording, horizontalDeltaInPoints != 0 || verticalDeltaInPoints != 0 else { return }
+        if let currentScrollRun {
+            let pointerMovedFromStart = hypot(pointerPoint.x - currentScrollRun.startPoint.x, pointerPoint.y - currentScrollRun.startPoint.y)
+            let turnedAround = TaskRecordingScrollRules.isTurningAround(
+                runHorizontalDistance: currentScrollRun.horizontalDistanceInPoints,
+                runVerticalDistance: currentScrollRun.verticalDistanceInPoints,
+                horizontalDelta: horizontalDeltaInPoints,
+                verticalDelta: verticalDeltaInPoints
+            )
+            if pointerMovedFromStart > 120 || turnedAround {
+                finishScrollRun()
+            }
+        }
+        if currentScrollRun == nil {
+            currentScrollRun = ScrollRun(startPoint: pointerPoint, secondsSinceStartAtStart: secondsSinceStart())
+        }
+        currentScrollRun?.horizontalDistanceInPoints += horizontalDeltaInPoints
+        currentScrollRun?.verticalDistanceInPoints += verticalDeltaInPoints
+
+        if let runSoFar = currentScrollRun, runSoFar.eventIndex == nil,
+           max(abs(runSoFar.horizontalDistanceInPoints), abs(runSoFar.verticalDistanceInPoints)) >= Self.shortestRecordedScrollInPoints {
+            finishTypingRun()
+            currentScrollRun?.eventIndex = reserveEventSlot()
+            let scrollStartPoint = runSoFar.startPoint
+            currentScrollRun?.controlReadingTask = Task.detached(priority: .userInitiated) {
+                RecordedControlReader.readControl(atCoreGraphicsPoint: scrollStartPoint)
+            }
+        }
+
+        scrollRunIdleTask?.cancel()
+        scrollRunIdleTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.scrollRunPauseInSeconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.finishScrollRun()
+        }
+    }
+
+    private func finishScrollRun() {
+        guard let finishedScrollRun = currentScrollRun else { return }
+        currentScrollRun = nil
+        scrollRunIdleTask?.cancel()
+        scrollRunIdleTask = nil
+        guard let scrollEventIndex = finishedScrollRun.eventIndex else { return }
+        let scrollDirection = TaskRecordingScrollRules.direction(
+            horizontalDistance: finishedScrollRun.horizontalDistanceInPoints,
+            verticalDistance: finishedScrollRun.verticalDistanceInPoints
+        )
+        let scrollDistance = max(abs(finishedScrollRun.horizontalDistanceInPoints), abs(finishedScrollRun.verticalDistanceInPoints))
+
+        let scrollEventTask = Task { @MainActor [weak self] in
+            let controlReading = await finishedScrollRun.controlReadingTask?.value
+            var scrollEvent = RecordedTaskEvent(
+                kind: .scroll,
+                secondsSinceStart: finishedScrollRun.secondsSinceStartAtStart,
+                applicationName: controlReading?.applicationName ?? NSWorkspace.shared.frontmostApplication?.localizedName,
+                applicationBundleIdentifier: controlReading?.applicationBundleIdentifier
+            )
+            scrollEvent.windowTitle = controlReading?.windowTitle
+            scrollEvent.target = controlReading?.target
+            scrollEvent.clickPointOnScreen = finishedScrollRun.startPoint
+            scrollEvent.scrollDirection = scrollDirection
+            scrollEvent.scrollDistanceInPoints = (scrollDistance).rounded()
+            self?.fillEventSlot(scrollEventIndex, with: scrollEvent)
+            print("🎬 Task recording: scrolled \(scrollDirection) about \(Int(scrollDistance)) pt")
+        }
+        pendingEventTasks.append(scrollEventTask)
+    }
+
     private func finishTypingRun() {
         guard let typingEventIndex = currentTypingEventIndex else { return }
         let typedCharacterCount = currentTypingCharacterCount
@@ -1072,5 +1214,28 @@ final class TaskRecorder {
             print("🎬 Task recording: typed \(typedCharacterCount) character(s) into \(typingEvent.typedFieldName ?? "a field")")
         }
         pendingEventTasks.append(typingEventTask)
+    }
+}
+
+// MARK: - Scroll Rules
+
+nonisolated enum TaskRecordingScrollRules {
+
+    /// The way the view moved through the content. Scroll deltas say how
+    /// the content moved (negative y: content moved up, so the view went
+    /// further down), the same whatever the natural scrolling setting.
+    static func direction(horizontalDistance: Double, verticalDistance: Double) -> String {
+        if abs(verticalDistance) >= abs(horizontalDistance) {
+            return verticalDistance < 0 ? "down" : "up"
+        }
+        return horizontalDistance < 0 ? "right" : "left"
+    }
+
+    /// A clear push the other way on the run's main axis starts a new run.
+    static func isTurningAround(runHorizontalDistance: Double, runVerticalDistance: Double, horizontalDelta: Double, verticalDelta: Double) -> Bool {
+        if abs(runVerticalDistance) >= abs(runHorizontalDistance) {
+            return abs(runVerticalDistance) > 10 && verticalDelta * runVerticalDistance < 0 && abs(verticalDelta) > 2
+        }
+        return abs(runHorizontalDistance) > 10 && horizontalDelta * runHorizontalDistance < 0 && abs(horizontalDelta) > 2
     }
 }
