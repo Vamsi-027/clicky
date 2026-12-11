@@ -114,7 +114,7 @@ const clickyPenSounds = (() => {
   function showSoundSwitchState() {
     if (!soundToggleButton) return;
     soundToggleButton.setAttribute('aria-pressed', String(areSoundsOn));
-    soundToggleButton.textContent = areSoundsOn ? 'Sound on' : 'Sound off';
+    soundToggleButton.title = areSoundsOn ? 'Turn drawing sounds off' : 'Turn drawing sounds on';
   }
   showSoundSwitchState();
 
