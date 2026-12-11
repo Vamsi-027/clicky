@@ -351,6 +351,9 @@ final class CompanionManager: ObservableObject {
     /// if any. While it runs, push-to-talk is for notes and "done" (see
     /// TaskRecorder.swift).
     private var activeTaskRecorder: TaskRecorder?
+    /// While recording, the microphone stays on and each sentence becomes
+    /// a note (TaskRecordingNarration.swift).
+    private var taskRecordingNarrationListener: TaskRecordingNarrationListener?
     /// The recording being reviewed after "done": its folder, events and
     /// automatic steps, until the user saves or discards it.
     private var taskRecordingAwaitingReview: TaskRecordingAwaitingReview?
@@ -1026,6 +1029,9 @@ final class CompanionManager: ObservableObject {
         switch transition {
         case .pressed:
             guard !buddyDictationManager.isDictationInProgress else { return }
+            // While teaching a task, this speech comes through push-to-talk,
+            // so the always-on listener skips it (no double notes).
+            taskRecordingNarrationListener?.setPushToTalkHeld(true)
             // Don't register push-to-talk while the onboarding video is playing
             guard !showOnboardingVideo else { return }
 
@@ -1102,6 +1108,7 @@ final class CompanionManager: ObservableObject {
             // Without this, a quick press-and-release drops the release event and
             // leaves the waveform overlay stuck on screen indefinitely.
             ClickyAnalytics.trackPushToTalkReleased()
+            taskRecordingNarrationListener?.setPushToTalkHeld(false)
             pendingKeyboardShortcutStartTask?.cancel()
             pendingKeyboardShortcutStartTask = nil
 
@@ -2068,7 +2075,47 @@ final class CompanionManager: ObservableObject {
         taskRecorder.startRecording()
         taskRecordingPanelManager.showRecordingPill()
         voiceState = .idle
-        speakWalkthroughLine("okay, i'm watching. do it once, and say done when you're finished.")
+        speakWalkthroughLine("okay, i'm watching. talk me through it if you like, and say done when you're finished.")
+        startListeningForNarration(whileRecordingWith: taskRecorder)
+    }
+
+    /// Turns the microphone on for the whole recording once Clicky has
+    /// finished speaking (it would otherwise note its own words).
+    private func startListeningForNarration(whileRecordingWith taskRecorder: TaskRecorder) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            for _ in 0..<40 {
+                guard let self, self.speechSynthesisProvider.isPlaying else { break }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            guard let self, self.activeTaskRecorder === taskRecorder, self.taskRecordingNarrationListener == nil else { return }
+
+            let narrationListener = TaskRecordingNarrationListener(
+                transcriptionProvider: self.buddyDictationManager.transcriptionProvider
+            )
+            narrationListener.onNoteHeard = { [weak self] heardNoteText in
+                print("🎬 Task recording: heard \"\(heardNoteText)\"")
+                self?.handleSpeechWhileRecordingTask(heardNoteText)
+            }
+            self.taskRecordingNarrationListener = narrationListener
+            do {
+                try await narrationListener.startListening()
+                guard self.activeTaskRecorder === taskRecorder else {
+                    narrationListener.stopListening()
+                    return
+                }
+                self.taskRecordingPanelManager.setListeningForNarration(true)
+            } catch {
+                print("⚠️ Task recording: couldn't keep the microphone on (\(error.localizedDescription)); hold control and option to add notes")
+                self.taskRecordingNarrationListener = nil
+            }
+        }
+    }
+
+    private func stopListeningForNarration() {
+        taskRecordingNarrationListener?.stopListening()
+        taskRecordingNarrationListener = nil
+        taskRecordingPanelManager.setListeningForNarration(false)
     }
 
     private func handleSpeechWhileRecordingTask(_ transcript: String) {
@@ -2081,14 +2128,15 @@ final class CompanionManager: ObservableObject {
         case .note(let noteText):
             guard !noteText.isEmpty else { return }
             activeTaskRecorder.addSpokenNote(noteText)
-            // Without this, a note looks like it was ignored: nothing else
-            // on screen changes when it is saved.
-            speakWalkthroughLine("noted.")
+            // Shown, not spoken: the microphone is on, so Clicky would
+            // hear itself and note that too.
+            taskRecordingPanelManager.showHeardNote(noteText)
         }
     }
 
     private func cancelRecordingTask() {
         guard let activeTaskRecorder else { return }
+        stopListeningForNarration()
         activeTaskRecorder.cancelRecording()
         self.activeTaskRecorder = nil
         isRecordingTask = false
@@ -2101,6 +2149,7 @@ final class CompanionManager: ObservableObject {
     /// steps in the background.
     private func stopRecordingTaskAndReview() {
         guard let taskRecorder = activeTaskRecorder else { return }
+        stopListeningForNarration()
         activeTaskRecorder = nil
         isRecordingTask = false
 

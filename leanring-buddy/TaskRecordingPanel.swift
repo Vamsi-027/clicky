@@ -28,6 +28,12 @@ enum TaskRecordingPanelPhase: Equatable {
 final class TaskRecordingPanelState: ObservableObject {
     @Published var phase: TaskRecordingPanelPhase = .hidden
     @Published var recordedEventCount: Int = 0
+    /// While recording: the last thing Clicky heard and saved as a note,
+    /// shown in the pill for a few seconds (Clicky can't answer out loud
+    /// while it listens, or it would hear itself).
+    @Published var lastHeardNoteText: String?
+    /// True once the microphone is listening for the whole recording.
+    @Published var isListeningForNarration: Bool = false
 
     @Published var taskName: String = ""
     @Published var taskSummary: String?
@@ -64,12 +70,31 @@ final class TaskRecordingPanelManager {
     func showRecordingPill() {
         panelState.phase = .recording
         panelState.recordedEventCount = 0
+        panelState.lastHeardNoteText = nil
+        panelState.isListeningForNarration = false
         createPanelIfNeeded()
         bringPanelForwardAtItsNewSize(makeKey: false)
     }
 
     func updateRecordedEventCount(_ recordedEventCount: Int) {
         panelState.recordedEventCount = recordedEventCount
+    }
+
+    private var hideHeardNoteTask: Task<Void, Never>?
+
+    /// Shows "Noted: …" in the pill for a few seconds.
+    func showHeardNote(_ noteText: String) {
+        panelState.lastHeardNoteText = noteText
+        hideHeardNoteTask?.cancel()
+        hideHeardNoteTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.panelState.lastHeardNoteText = nil
+        }
+    }
+
+    func setListeningForNarration(_ isListeningForNarration: Bool) {
+        panelState.isListeningForNarration = isListeningForNarration
     }
 
     func showReviewCard(taskName: String, steps: [RecordedTaskStep]) {
@@ -198,6 +223,16 @@ private struct TaskRecordingPillView: View {
         panelState.recordedEventCount == 1 ? "1 step" : "\(panelState.recordedEventCount) steps"
     }
 
+    private var pillHintText: String {
+        if let lastHeardNoteText = panelState.lastHeardNoteText {
+            return "Noted: \u{201C}\(lastHeardNoteText)\u{201D}"
+        }
+        if panelState.isListeningForNarration {
+            return "Talk me through it. Say \u{201C}done\u{201D} at the end"
+        }
+        return "Do the task, then say \u{201C}done\u{201D}"
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             Circle()
@@ -211,9 +246,11 @@ private struct TaskRecordingPillView: View {
                 Text("Clicky is watching · \(stepCountText)")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(ClickyPanelStyle.primaryText)
-                Text("Do the task, then say \u{201C}done\u{201D}")
+                Text(pillHintText)
                     .font(.system(size: 11))
-                    .foregroundColor(ClickyPanelStyle.tertiaryText)
+                    .foregroundColor(panelState.lastHeardNoteText == nil ? ClickyPanelStyle.tertiaryText : ClickyPanelStyle.secondaryText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
 
             Spacer(minLength: 12)
