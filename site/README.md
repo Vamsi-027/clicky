@@ -9,4 +9,4 @@ A plain static page (HTML, CSS and a little JavaScript, no build step) where peo
 
 Preview locally: `python3 -m http.server --directory site 4173`, then open http://localhost:4173.
 
-Publishing: `.github/workflows/pages.yml` deploys this folder to GitHub Pages on every push to `main` that touches `site/`. Turn it on once in the repository's Settings, Pages, Source: GitHub Actions.
+Publishing: hosted on Vercel. Import `Vamsi-027/clicky` in Vercel once with Root Directory `site` and Framework Preset "Other" (no build command, no output directory). Every push to `main` then deploys the site, and every other branch gets a preview link. `site/vercel.json` turns on clean URLs and caches `media/` for a week.
