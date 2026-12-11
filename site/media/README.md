@@ -1,0 +1,1 @@
+Put the demo clip here as `clicky-demo.mp4` (H.264, 16:10 or 16:9, under ~20 MB so GitHub Pages serves it quickly). Until it exists, the page shows a quiet "the demo clip goes here" note in its place.

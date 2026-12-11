@@ -488,8 +488,28 @@ struct CompanionPanelView: View {
 
     private var otherSettingsSection: some View {
         PanelSection(title: nil) {
+            teachClickyATaskRow
             drawingSoundsToggleRow
         }
+    }
+
+    /// "Watch me do this" (Show me once): Clicky watches the user do a task
+    /// once, then shows the steps to save. Saying "watch me…" starts it too.
+    /// See TaskRecorder.swift.
+    private var teachClickyATaskRow: some View {
+        PanelActionRow(
+            systemImageName: companionManager.isRecordingTask ? "stop.circle" : "record.circle",
+            title: companionManager.isRecordingTask ? "Stop watching and review" : "Teach Clicky a task",
+            trailingHintText: companionManager.isRecordingTask ? nil : "or say \u{201C}watch me\u{201D}",
+            helpText: "Do a task once while Clicky watches. It keeps the steps (never what you type) on this Mac.",
+            action: {
+                if companionManager.isRecordingTask {
+                    companionManager.stopRecordingTaskFromPanel()
+                } else {
+                    companionManager.startRecordingTaskFromPanel()
+                }
+            }
+        )
     }
 
     /// Off by default: soft sounds as Clicky draws on screen. See
@@ -920,6 +940,37 @@ private struct PanelToggleRow: View {
         .animation(.easeOut(duration: 0.12), value: isHovering)
         .pointerCursor()
         .help(helpText ?? "")
+    }
+}
+
+/// A row that does something when clicked, with an optional quiet hint on
+/// the right.
+private struct PanelActionRow: View {
+    let systemImageName: String
+    let title: String
+    let trailingHintText: String?
+    let helpText: String
+    let action: () -> Void
+
+    @State private var isHovering: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            PanelRowLayout(systemImageName: systemImageName, title: title, subtitle: nil) {
+                if let trailingHintText {
+                    Text(trailingHintText)
+                        .font(.system(size: 11))
+                        .foregroundColor(ClickyPanelStyle.tertiaryText)
+                }
+            }
+        }
+        .buttonStyle(PanelRowButtonStyle(isHovering: isHovering))
+        .onHover { isHoveringNow in
+            isHovering = isHoveringNow
+        }
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .pointerCursor()
+        .help(helpText)
     }
 }
 

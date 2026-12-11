@@ -6,3 +6,6 @@ build/
 releases/
 .claude/
 coding-plans/
+
+# Hallmark design-check screenshots
+.hallmark/

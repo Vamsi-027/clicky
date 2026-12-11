@@ -69,7 +69,9 @@ enum ScreenshotCoordinateMapper {
 
     /// The screenshot the model meant: its screen number if given and
     /// valid, else the cursor's screen, else the first (maybe only) image.
-    static func screenCapture(forScreenNumber screenNumber: Int?, among screenCaptures: [CompanionScreenCapture]) -> CompanionScreenCapture? {
+    static func screenCapture(forScreenNumber screenNumber: Int?, among allScreenCaptures: [CompanionScreenCapture]) -> CompanionScreenCapture? {
+        // A recorded reference picture is not a place on screen.
+        let screenCaptures = allScreenCaptures.filter { !$0.isRecordedReferencePicture }
         if let screenNumber, screenNumber >= 1 && screenNumber <= screenCaptures.count {
             return screenCaptures[screenNumber - 1]
         }
@@ -129,6 +131,9 @@ final class ScreenDrawingConductor {
         /// scrolled there (moved by where it really landed, then snapped
         /// to the real control, which is on screen by then).
         var isOnPageTourScreen = false
+        /// A walkthrough target(...): the drawing stays up until the user
+        /// clicks (or the walkthrough ends) instead of fading after 3 s.
+        var isWalkthroughClickTarget = false
     }
 
     private let speechStream: any BuddySpeechStream
@@ -166,6 +171,31 @@ final class ScreenDrawingConductor {
     private var marksWaitingForNewPageSectionLine: [PlacedMark] = []
     private var spokenLines: [String] = []
     private var markDescriptionsForModel: [String] = []
+
+    /// Walkthrough: the control this reply's target(...) rings, which the
+    /// user is asked to click next. The last target in a reply wins.
+    private var walkthroughClickTarget: WalkthroughClickTarget?
+    /// Walkthrough: set by waitForUser(...), with the model's hint if any.
+    private var walkthroughManualStepHint: String?
+    private var hasWalkthroughManualStep = false
+    /// Walkthrough: set by done(...).
+    private var isWalkthroughFinished = false
+
+    /// How this reply ends a walkthrough step, if it is one: finished, wait
+    /// for a click on a target, or wait for the user to do something by
+    /// hand. Nil for an ordinary drawing. Read after `finishDrawingReply`.
+    var walkthroughStepEnding: WalkthroughStepEnding? {
+        if isWalkthroughFinished {
+            return .finished
+        }
+        if let walkthroughClickTarget {
+            return .waitForClick(walkthroughClickTarget)
+        }
+        if hasWalkthroughManualStep {
+            return .waitForUser(hint: walkthroughManualStepHint)
+        }
+        return nil
+    }
 
     /// True once the reply turned out to have a drawing block.
     var isDrawingReply: Bool {
@@ -322,6 +352,14 @@ final class ScreenDrawingConductor {
             ))
         case .clearDrawing:
             screenDrawingCanvas.eraseAllMarks()
+        case .waitForUser(let hint):
+            hasWalkthroughManualStep = true
+            walkthroughManualStepHint = hint
+        case .finishWalkthrough(let spokenText):
+            isWalkthroughFinished = true
+            if let spokenText, !spokenText.isEmpty {
+                startSpokenLine(spokenText)
+            }
         case .eraseMark(let markIdentifier):
             addPlacedMark(PlacedMark(
                 shape: nil, displayFrame: .zero, cursorTarget: nil, cursorLabel: nil,
@@ -349,6 +387,15 @@ final class ScreenDrawingConductor {
             )?.pageTourScrollPosition != nil
             placedMark.inkColor = markOptions.inkColor ?? Self.defaultInkColor(for: placedShape)
             placedMark.markIdentifier = markOptions.markIdentifier
+            if case .clickTarget(_, _, _, _, let targetLabel) = command,
+               case .ring(let targetRect, _) = placedShape {
+                walkthroughClickTarget = WalkthroughClickTarget(
+                    rectInAppKitCoordinates: targetRect,
+                    label: targetLabel,
+                    displayFrame: placedMark.displayFrame
+                )
+                print("🧭 Walkthrough: target \"\(targetLabel ?? "control")\" placed")
+            }
             markDescriptionsForModel.append(placedShape.descriptionForModel)
             addPlacedMark(placedMark)
         }
@@ -479,6 +526,9 @@ final class ScreenDrawingConductor {
                 inkColor: placedMark.inkColor,
                 markIdentifier: placedMark.markIdentifier
             )
+            if placedMark.isWalkthroughClickTarget {
+                screenDrawingCanvas.keepsMarksUntilErased = true
+            }
 
             let shouldPlayPenSounds = self.shouldPlayPenSounds
             runStep(at: penStartDate) {
@@ -648,6 +698,19 @@ final class ScreenDrawingConductor {
             }
             return PlacedMark(shape: .ring(rect: snappedRect, label: label), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
 
+        case .clickTarget(let x, let y, let width, let height, let label):
+            // Same as ring, snapped onto the real control so the click
+            // check below uses the control's true frame.
+            let snappedRect: CGRect
+            if isPageTourScreen {
+                snappedRect = mappedRect(x, y, width, height)
+            } else {
+                snappedRect = await snapRectToControl(mappedRect(x, y, width, height), label)
+            }
+            var placedTargetMark = PlacedMark(shape: .ring(rect: snappedRect, label: label), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+            placedTargetMark.isWalkthroughClickTarget = true
+            return placedTargetMark
+
         case .highlight(let x, let y, let width, let height):
             return PlacedMark(shape: .highlight(rect: mappedRect(x, y, width, height)), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
 
@@ -687,7 +750,8 @@ final class ScreenDrawingConductor {
         case .spotlight(let x, let y, let width, let height):
             return PlacedMark(shape: .spotlight(rect: mappedRect(x, y, width, height)), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
 
-        case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen:
+        case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
+             .waitForUser, .finishWalkthrough:
             return nil
         }
     }

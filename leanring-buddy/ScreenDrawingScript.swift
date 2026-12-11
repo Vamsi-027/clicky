@@ -73,13 +73,23 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
     /// Page tour: scroll the page back to where screenshot N was taken,
     /// erase earlier marks, and draw the following marks on screenshot N.
     case scrollToPageScreen(screenNumber: Int)
+    /// Walkthrough: rings a control (like ring) and then waits for the user
+    /// to click it. After the click Clicky looks again and asks for the
+    /// next step (see ClickAlongWalkthrough.swift).
+    case clickTarget(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat, label: String?)
+    /// Walkthrough: a step the user does by hand (typing, dragging). Waits
+    /// until they press Return or say "next" / "done".
+    case waitForUser(hint: String?)
+    /// Walkthrough: the task is finished. The words, if any, are spoken.
+    case finishWalkthrough(spokenText: String?)
 
     var isMark: Bool {
         switch self {
-        case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen:
+        case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
+             .waitForUser, .finishWalkthrough:
             return false
         case .point, .ring, .highlight, .underline, .arrow, .label, .stepNumber,
-             .frame, .trace, .write, .sticky, .check, .cross, .spotlight:
+             .frame, .trace, .write, .sticky, .check, .cross, .spotlight, .clickTarget:
             return true
         }
     }
@@ -498,6 +508,18 @@ nonisolated enum ScreenDrawingLineParser {
 
         case "clear", "startover", "clearall":
             return .clearDrawing
+
+        case "target", "clicktarget", "waitforclick", "clickhere":
+            guard let x = number(at: 0), let y = number(at: 1),
+                  let width = number(at: 2), let height = number(at: 3),
+                  width > 0, height > 0 else { return nil }
+            return .clickTarget(x: x, y: y, width: width, height: height, label: label(from: 4))
+
+        case "waitforuser", "waitforme", "wait":
+            return .waitForUser(hint: label(from: 0))
+
+        case "done", "finish", "finished", "complete", "enddone":
+            return .finishWalkthrough(spokenText: label(from: 0))
 
         default:
             return nil
