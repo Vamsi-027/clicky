@@ -112,6 +112,20 @@ struct TaskRecordingTests {
         #expect(steps[0].instruction == "Click in 1Password")
     }
 
+    @Test func clicksInsideAnOpenMenuAreMenuChoices() {
+        var rightClick = RecordedTaskEvent(kind: .rightClick, secondsSinceStart: 1, applicationName: "Finder")
+        rightClick.clickCount = 1
+        var menuClick = makeClick(on: nil, at: 2)
+        menuClick.applicationName = "Finder"
+        menuClick.clickedInsideOpenMenu = true
+        let steps = RecordedTaskStepBuilder.buildSteps(from: [rightClick, menuClick])
+        #expect(steps.count == 2)
+        #expect(steps[0].instruction == "Right-click at the spot shown in Finder to open its menu")
+        #expect(steps[1].instruction == "Choose an item in the menu that opened in Finder")
+        let prompt = RecordedTaskCleanUp.userPrompt(spokenRequestToStart: nil, steps: steps)
+        #expect(prompt.contains("a click inside the menu the previous step opened"))
+    }
+
     @Test func textFieldsWithoutANameUseTheirLabel() {
         let branchField = RecordedControlTarget(role: "AXTextField", anchorLabelText: "Branch name", accessibilityPath: [])
         #expect(branchField.descriptionForPeople == "the field next to \"Branch name\"")

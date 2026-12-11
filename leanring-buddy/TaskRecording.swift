@@ -172,6 +172,11 @@ nonisolated struct RecordedTaskEvent: Codable, Equatable, Sendable {
     var clickCount: Int?
     /// Where the click landed relative to the window's top-left corner.
     var clickPointInWindow: CGPoint?
+    /// Where the click landed on screen (Core Graphics global coordinates).
+    var clickPointOnScreen: CGPoint?
+    /// The click was inside a menu that was open before it: choosing a
+    /// menu item.
+    var clickedInsideOpenMenu: Bool?
     var afterClick: RecordedAfterClickObservation?
     /// True when the click was in a window on the never send list or a
     /// private window: only the app name is kept.
@@ -214,6 +219,9 @@ nonisolated struct RecordedTaskStep: Codable, Equatable, Sendable, Identifiable 
     var keyName: String?
     var typedFieldName: String?
     var typedCharacterCount: Int?
+    /// Where the click landed on screen, for steps Accessibility couldn't name.
+    var clickPointOnScreen: CGPoint?
+    var clickedInsideOpenMenu: Bool?
     /// What the user said about this step while recording.
     var noteText: String?
     /// The value is different every run (a branch name, a date): replay
@@ -329,6 +337,8 @@ nonisolated enum RecordedTaskStepBuilder {
                 keyName: recordedEvent.keyName,
                 typedFieldName: recordedEvent.typedFieldName,
                 typedCharacterCount: recordedEvent.typedCharacterCount,
+                clickPointOnScreen: recordedEvent.clickPointOnScreen,
+                clickedInsideOpenMenu: recordedEvent.clickedInsideOpenMenu,
                 clickCropFileName: recordedEvent.clickCropFileName,
                 windowThumbnailFileName: recordedEvent.windowThumbnailFileName
             )
@@ -390,7 +400,20 @@ nonisolated enum RecordedTaskStepBuilder {
             } else {
                 verb = "Click"
             }
-            guard let target else { return "\(verb) at the spot shown\(applicationSuffix)" }
+            guard let target else {
+                if recordedEvent.clickedInsideOpenMenu == true {
+                    return "Choose an item in the menu that opened\(applicationSuffix)"
+                }
+                if kind == .rightClick {
+                    return "Right-click at the spot shown\(applicationSuffix) to open its menu"
+                }
+                return "\(verb) at the spot shown\(applicationSuffix)"
+            }
+            if recordedEvent.clickedInsideOpenMenu == true, target.role != "AXMenuItem" {
+                // Accessibility answered after the menu closed, so it named
+                // what was under the menu, not the item.
+                return "Choose an item in the menu that opened\(applicationSuffix)"
+            }
             return "\(verb) \(target.descriptionForPeople)\(applicationSuffix)"
         case .shortcut:
             return "Press \(recordedEvent.shortcutText ?? "the shortcut")\(applicationSuffix)"
@@ -597,7 +620,10 @@ nonisolated enum RecordedTaskCleanUp {
 
     rules:
     - "from" lists the numbers of the recorded steps this step covers, in order. every step number is used at most once.
-    - leave out stray steps (a click on empty space, a click that was immediately undone). keep everything needed to repeat the task.
+    - leave out stray steps (a click on empty space, a click that was immediately undone). keep everything needed to repeat the task: \
+    never leave out a step that opened a menu or a window, a right-click, a click inside a menu, or the step right before the app or window changed, \
+    since those are how the task moves forward even when their names are missing. when a step's name is missing, describe it from what happened next \
+    (for example "Right-click the file, then choose the Tangerine item that opens the Move Item window").
     - merge steps only when they are one action to a person (opening a menu and picking an item can stay two steps).
     - instructions are short, start with a verb, and name the control the way it reads on screen, like "Click New Branch… in the Source Control menu".
     - set changesEachTime to true for typed values that will differ next time (names, messages, dates), and give inputName, like "branch name". \
@@ -630,6 +656,9 @@ nonisolated enum RecordedTaskCleanUp {
         }
         if step.kind == .typing, let typedCharacterCount = step.typedCharacterCount {
             stepParts.append("[\(typedCharacterCount) characters typed]")
+        }
+        if step.clickedInsideOpenMenu == true {
+            stepParts.append("[a click inside the menu the previous step opened; the item's name wasn't readable]")
         }
         if let afterClickDescription = step.afterClick?.descriptionForPeople {
             stepParts.append("→ then \(afterClickDescription)")

@@ -52,12 +52,22 @@ nonisolated enum RecordedControlReader {
     /// How far from a nameless field a label may sit to count as its label.
     static let maximumAnchorLabelDistanceInPoints: CGFloat = 160
 
+    /// An app that is building a context menu (Finder gathers its Services
+    /// and Quick Actions) can take far longer than the 0.05 s pointing
+    /// uses. Recording isn't in a hurry, so wait longer.
+    static let recorderMessagingTimeoutInSeconds: Float = 0.5
+
+    private static func setRecorderMessagingTimeout(on element: AXUIElement) {
+        AXUIElementSetMessagingTimeout(element, recorderMessagingTimeoutInSeconds)
+    }
+
     static func readControl(atCoreGraphicsPoint clickPoint: CGPoint) -> RecordedControlReading {
         let systemWideElement = AXUIElementCreateSystemWide()
-        AccessibilityElementReading.setShortMessagingTimeout(on: systemWideElement)
+        setRecorderMessagingTimeout(on: systemWideElement)
         var elementAtPoint: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(systemWideElement, Float(clickPoint.x), Float(clickPoint.y), &elementAtPoint) == .success,
-              let elementAtPoint else {
+        let elementLookupResult = AXUIElementCopyElementAtPosition(systemWideElement, Float(clickPoint.x), Float(clickPoint.y), &elementAtPoint)
+        guard elementLookupResult == .success, let elementAtPoint else {
+            print("🎬 Task recording: Accessibility had nothing at the click (error \(elementLookupResult.rawValue))")
             return RecordedControlReading(target: nil, owningProcessIdentifier: nil, applicationName: nil,
                                           applicationBundleIdentifier: nil, windowTitle: nil, windowFrameOnScreen: nil)
         }
@@ -85,7 +95,7 @@ nonisolated enum RecordedControlReader {
     /// The field keyboard input goes to, for "typed into field X".
     static func readFocusedField() -> RecordedControlTarget? {
         let systemWideElement = AXUIElementCreateSystemWide()
-        AccessibilityElementReading.setShortMessagingTimeout(on: systemWideElement)
+        setRecorderMessagingTimeout(on: systemWideElement)
         var focusedElementValue: CFTypeRef?
         guard AXUIElementCopyAttributeValue(systemWideElement, kAXFocusedUIElementAttribute as CFString, &focusedElementValue) == .success,
               let focusedElementValue, CFGetTypeID(focusedElementValue) == AXUIElementGetTypeID() else { return nil }
@@ -102,7 +112,7 @@ nonisolated enum RecordedControlReader {
         windowElement: AXUIElement?,
         windowFrameOnScreen: CGRect?
     ) -> RecordedControlTarget? {
-        AccessibilityElementReading.setShortMessagingTimeout(on: controlElement)
+        setRecorderMessagingTimeout(on: controlElement)
         guard let role = AccessibilityElementReading.stringAttribute(kAXRoleAttribute, of: controlElement) else { return nil }
         let subrole = AccessibilityElementReading.stringAttribute(kAXSubroleAttribute, of: controlElement)
         let isSecureField = subrole == "AXSecureTextField"
@@ -150,7 +160,7 @@ nonisolated enum RecordedControlReader {
         var currentElement: AXUIElement? = startElement
         for _ in 0...maximumAncestorSteps {
             guard let element = currentElement else { return nil }
-            AccessibilityElementReading.setShortMessagingTimeout(on: element)
+            setRecorderMessagingTimeout(on: element)
             let role = AccessibilityElementReading.stringAttribute(kAXRoleAttribute, of: element) ?? ""
             if clickableRoles.contains(role) {
                 return element
@@ -175,7 +185,7 @@ nonisolated enum RecordedControlReader {
         var currentElement: AXUIElement? = parent(of: element)
         for _ in 0..<maximumPathDepth {
             guard let ancestorElement = currentElement else { return nil }
-            AccessibilityElementReading.setShortMessagingTimeout(on: ancestorElement)
+            setRecorderMessagingTimeout(on: ancestorElement)
             let ancestorRole = AccessibilityElementReading.stringAttribute(kAXRoleAttribute, of: ancestorElement)
             if ancestorRole == "AXWindow" { return ancestorElement }
             if ancestorRole == "AXApplication" { return nil }
@@ -197,7 +207,7 @@ nonisolated enum RecordedControlReader {
         var currentElement: AXUIElement? = controlElement
         for _ in 0..<maximumPathDepth {
             guard let element = currentElement else { break }
-            AccessibilityElementReading.setShortMessagingTimeout(on: element)
+            setRecorderMessagingTimeout(on: element)
             let role = AccessibilityElementReading.stringAttribute(kAXRoleAttribute, of: element) ?? "AXUnknown"
             if role == "AXApplication" { break }
 
@@ -643,7 +653,14 @@ final class TaskRecorder {
                 snapshot = try? await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: self.neverSendListEntries)
                 self.isCapturingPictures = false
             }
-            let controlReading = await controlReadingTask.value
+            var controlReading = await controlReadingTask.value
+            // An app busy opening a menu may not answer yet; ask once more.
+            if controlReading.target == nil {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                controlReading = await Task.detached(priority: .userInitiated) {
+                    RecordedControlReader.readControl(atCoreGraphicsPoint: clickPoint)
+                }.value
+            }
 
             // Never keep details of windows the user never wants sent.
             let isInWindowLeftOutOfCapture = snapshot?.windowsLeftOutOfCapture.contains(where: {
@@ -657,11 +674,30 @@ final class TaskRecorder {
                 applicationBundleIdentifier: controlReading.applicationBundleIdentifier
             )
             clickEvent.clickCount = clickCount
+            clickEvent.clickPointOnScreen = clickPoint
+            // A click inside a menu that was already open is choosing a
+            // menu item, even when Accessibility couldn't name it.
+            clickEvent.clickedInsideOpenMenu = windowsBeforeClick.contains(where: {
+                $0.windowLayer == OnScreenWindowList.popUpMenuWindowLayer && $0.frameOnScreen.contains(clickPoint)
+            })
+            if clickEvent.applicationName == nil {
+                let frontApplication = NSWorkspace.shared.frontmostApplication
+                clickEvent.applicationName = frontApplication?.localizedName
+                clickEvent.applicationBundleIdentifier = frontApplication?.bundleIdentifier
+            }
+            if clickEvent.clickedInsideOpenMenu == true {
+                print("🎬 Task recording: click \(eventIndex + 1) was inside an open menu")
+            }
             if isInWindowLeftOutOfCapture {
                 clickEvent.wasInWindowLeftOutOfCapture = true
             } else {
                 clickEvent.windowTitle = controlReading.windowTitle
                 clickEvent.target = controlReading.target
+                // If the menu closed before Accessibility answered, it named
+                // whatever was under the menu, which replay must not click.
+                if clickEvent.clickedInsideOpenMenu == true, controlReading.target?.role != "AXMenuItem" {
+                    clickEvent.target = nil
+                }
                 if let windowFrameOnScreen = controlReading.windowFrameOnScreen {
                     clickEvent.clickPointInWindow = CGPoint(
                         x: clickPoint.x - windowFrameOnScreen.minX,
