@@ -129,3 +129,87 @@ if ('IntersectionObserver' in window) {
 } else {
   document.querySelectorAll('[data-reveal]').forEach((revealElement) => revealElement.classList.add('is-in'));
 }
+
+// ── The blue cursor ─────────────────────────────────────────────────────────
+// On a Mac, Clicky's blue cursor sits beside your pointer and flies off to
+// point at things. Here it says hi, flies to the download button, then
+// follows your mouse and chimes in over the buttons. Mouse only, and never
+// with reduced motion.
+const buddyCursor = document.querySelector('[data-buddy]');
+const buddyPill = document.querySelector('[data-buddy-pill]');
+const canShowBuddyCursor = buddyCursor && !window.matchMedia('(pointer: coarse)').matches
+  && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+if (canShowBuddyCursor) {
+  const buddyOffsetFromPointer = { x: 16, y: 12 };
+  const buddyCurrentPosition = { x: 0, y: 0 };
+  const buddyTargetPosition = { x: 0, y: 0 };
+  let isBuddyFollowingThePointer = false;
+  let buddyLineWhileHolding = '';
+
+  function sayInBuddyPill(lineToSay) {
+    buddyPill.textContent = lineToSay;
+    buddyCursor.classList.toggle('has-pill', Boolean(lineToSay));
+  }
+
+  function moveBuddyTowardItsTarget() {
+    // Eases a part of the way each frame, so a long flight starts fast and settles gently.
+    buddyCurrentPosition.x += (buddyTargetPosition.x - buddyCurrentPosition.x) * 0.14;
+    buddyCurrentPosition.y += (buddyTargetPosition.y - buddyCurrentPosition.y) * 0.14;
+    buddyCursor.style.transform = `translate(${buddyCurrentPosition.x}px, ${buddyCurrentPosition.y}px)`;
+    requestAnimationFrame(moveBuddyTowardItsTarget);
+  }
+
+  function pointBuddyAt(elementToPointAt) {
+    const elementRectangle = elementToPointAt.getBoundingClientRect();
+    // Just right of the element, tip at its middle, so the pill covers nothing.
+    buddyTargetPosition.x = elementRectangle.right + 2;
+    buddyTargetPosition.y = elementRectangle.top + elementRectangle.height / 2 - 8;
+  }
+
+  const heroTitle = document.getElementById('hero-title');
+  const heroDownloadButton = document.querySelector('.hero [data-download]');
+  if (heroTitle && heroDownloadButton) {
+    const heroTitleRectangle = heroTitle.getBoundingClientRect();
+    buddyCurrentPosition.x = buddyTargetPosition.x = heroTitleRectangle.right + 12;
+    buddyCurrentPosition.y = buddyTargetPosition.y = heroTitleRectangle.top + 20;
+    requestAnimationFrame(moveBuddyTowardItsTarget);
+    setTimeout(() => {
+      if (isBuddyFollowingThePointer) return;
+      buddyCursor.classList.add('is-on');
+      sayInBuddyPill('Hi, I’m Clicky');
+    }, 900);
+    setTimeout(() => {
+      if (isBuddyFollowingThePointer) return;
+      pointBuddyAt(heroDownloadButton);
+      sayInBuddyPill('Start here');
+    }, 2400);
+  }
+
+  function buddyLineForHoveredElement(hoveredElement) {
+    if (!hoveredElement) return '';
+    if (hoveredElement.closest('[data-download]')) return 'Good choice';
+    if (hoveredElement.closest('[data-try-keys]')) return 'Press and hold';
+    if (hoveredElement.closest('[role="tab"]')) return 'Click, I’ll wait';
+    return '';
+  }
+
+  window.addEventListener('pointermove', (pointerEvent) => {
+    if (pointerEvent.pointerType !== 'mouse') return;
+    isBuddyFollowingThePointer = true;
+    buddyCursor.classList.add('is-on');
+    buddyTargetPosition.x = pointerEvent.clientX + buddyOffsetFromPointer.x;
+    buddyTargetPosition.y = pointerEvent.clientY + buddyOffsetFromPointer.y;
+    sayInBuddyPill(buddyLineWhileHolding || buddyLineForHoveredElement(pointerEvent.target));
+  });
+  document.documentElement.addEventListener('pointerleave', () => buddyCursor.classList.remove('is-on'));
+
+  // Holding the keys makes the cursor answer like it would on a Mac.
+  if (tryKeysButton) {
+    new MutationObserver(() => {
+      buddyLineWhileHolding = tryKeysButton.classList.contains('is-held') ? 'Listening…' : '';
+      if (buddyLineWhileHolding) { buddyCursor.classList.add('is-on'); sayInBuddyPill(buddyLineWhileHolding); }
+      else if (!isBuddyFollowingThePointer) sayInBuddyPill('');
+    }).observe(tryKeysButton, { attributes: true, attributeFilter: ['class'] });
+  }
+}
