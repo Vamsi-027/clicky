@@ -40,7 +40,10 @@
     <div class="hero__text">
       <h1 id="hero-title">Ask your screen <span class="ink ink--ring ink--late" data-reveal>out loud<svg viewBox="0 0 200 60" preserveAspectRatio="none" aria-hidden="true"><path d="M16 36 C 8 16, 70 4, 122 6 C 172 8, 197 22, 190 39 C 183 55, 118 58, 68 55 C 28 52, 4 43, 12 28 C 18 18, 44 10, 70 9"/></svg></span></h1>
       <p class="hero__lead">Clicky looks, then talks, points and draws you to the answer.</p>
-      <a class="key key--primary key--large" data-download href="https://github.com/Vamsi-027/clicky/releases/latest">Download for Mac</a>
+      <div class="hero__keys">
+        <a class="key key--primary key--large" data-download href="https://github.com/Vamsi-027/clicky/releases/latest">Download for Mac</a>
+        <button class="key key--large" type="button" data-show-off>Watch it show off</button>
+      </div>
       <p class="hero__terms" data-release-meta>Free and open source. macOS 14.2 or later.</p>
       <div class="hold">
         <p class="hold__label" id="hold-label">Then hold</p>
@@ -48,7 +51,7 @@
           <kbd class="cap"><span class="cap__glyph">⌃</span><span class="cap__name">control</span></kbd>
           <kbd class="cap"><span class="cap__glyph">⌥</span><span class="cap__name">option</span></kbd>
         </button>
-        <p class="hold__status" id="hold-status" role="status" data-try-status>and ask. Try it here.</p>
+        <p class="hold__status" id="hold-status" role="status" data-try-status>and ask. Try it here, then let go.</p>
       </div>
     </div>
     <figure class="demo cut" data-slot="demo" data-alt="Clicky answering a question out loud while it circles a button on screen">
@@ -61,6 +64,7 @@
     <div class="qa__ask">
       <h2 id="q-what">What happens when I ask?</h2>
       <p class="qa__lead">Clicky turns the model’s plain lines into a cursor and ink.</p>
+      <button class="key qa__key" type="button" data-show-off>Show me on this page</button>
     </div>
     <div class="qa__object">
       <div class="switch" data-switch>
@@ -143,6 +147,8 @@ say("Your pricing is hiding down here.")
   </div>
 </footer>
 
+<div class="ink-layer" data-ink-layer aria-hidden="true"></div>
+<div class="tour-bar" data-tour-bar hidden><span>Clicky is showing you around.</span><button class="key" type="button" data-tour-stop>Stop <kbd>esc</kbd></button></div>
 <div class="buddy" data-buddy aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 2.5 18 16.5H2Z"/></svg><span class="buddy__pill" data-buddy-pill></span></div>
 <script src="site.js" defer></script>
 </body>
