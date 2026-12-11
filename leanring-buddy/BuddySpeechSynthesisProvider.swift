@@ -52,6 +52,10 @@ protocol BuddySpeechSynthesisProvider: AnyObject {
     /// provider needs, so the first spoken reply doesn't wait on it.
     func prepareInBackground()
 
+    /// True once the provider can speak without waiting for a download or
+    /// a model load (the onboarding tour shows this while it downloads).
+    var isReadyToSpeak: Bool { get }
+
     /// Starts a new spoken reply, stopping any reply that is still playing.
     /// `onFirstAudioStarted` is called on the main actor when the first
     /// sentence starts playing.
@@ -122,4 +126,31 @@ final class StreamedReplySpeechFeeder {
         speakableTextAlreadyPushed = speakableText
         speechStream.pushText(newlyArrivedSpeakableText)
     }
+}
+
+/// A speech stream that says nothing but keeps the same timeline as the
+/// voice would: each spoken line "plays" for as long as it would take to
+/// say it. Used by the onboarding tour while the Kokoro voice is still
+/// downloading on first launch, so Clicky can already draw on the screen
+/// (with its words written out) instead of waiting for the download.
+@MainActor
+final class SilentTimedSpeechStream: BuddySpeechStream {
+    /// When the last line pushed so far would finish being "spoken".
+    private(set) var silentTimelineEndDate = Date()
+
+    func pushText(_ newlyArrivedText: String) {}
+
+    func pushSpokenLine(
+        _ spokenLineText: String,
+        onLinePlaybackScheduled: @escaping (_ playbackStartDate: Date, _ playbackDurationInSeconds: TimeInterval) -> Void
+    ) {
+        let lineStartDate = max(Date(), silentTimelineEndDate)
+        let lineDurationInSeconds = KokoroSpeechStream.estimatedSpeakingDuration(of: spokenLineText)
+        silentTimelineEndDate = lineStartDate.addingTimeInterval(lineDurationInSeconds)
+        onLinePlaybackScheduled(lineStartDate, lineDurationInSeconds)
+    }
+
+    func finishInput() {}
+
+    func waitUntilFirstAudioStarts() async throws {}
 }

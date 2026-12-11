@@ -63,7 +63,6 @@ enum ClickyPanelStyle {
 
 struct CompanionPanelView: View {
     @ObservedObject var companionManager: CompanionManager
-    @State private var emailInput: String = ""
     /// Text in the API key field. Cleared once the key is saved so the key
     /// is never left sitting in the panel.
     @State private var pastedAPIKeyInput: String = ""
@@ -559,7 +558,7 @@ struct CompanionPanelView: View {
                 .padding(.top, 12)
                 .padding(.bottom, 8)
 
-            if !companionManager.allPermissionsGranted {
+            if companionManager.hasCompletedOnboarding && !companionManager.allPermissionsGranted {
                 panelSeparator
 
                 PanelSection(title: "Permissions") {
@@ -573,30 +572,32 @@ struct CompanionPanelView: View {
                 }
             }
 
-            if !companionManager.hasCompletedOnboarding && companionManager.allPermissionsGranted {
-                startButton
-                    .padding(.horizontal, ClickyPanelStyle.listInset)
-                    .padding(.bottom, 10)
+            if !companionManager.hasCompletedOnboarding {
+                // Setup happens on the tour card; this reopens it where the
+                // user left off.
+                PanelPrimaryButton(title: "Continue setup") {
+                    NotificationCenter.default.post(name: .clickyDismissPanel, object: nil)
+                    companionManager.onboardingTour.startOrResume()
+                }
+                .padding(.horizontal, ClickyPanelStyle.listInset)
+                .padding(.bottom, 10)
             }
         }
     }
 
     @ViewBuilder
     private var setupIntroText: some View {
-        if companionManager.allPermissionsGranted && !companionManager.hasSubmittedEmail {
+        if !companionManager.hasCompletedOnboarding {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Drop your email to get started.")
+                Text("Finish setting up Clicky")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(ClickyPanelStyle.primaryText)
-                Text("If I keep building this, I'll keep you in the loop.")
+                Text("A few quick steps: where answers come from, permissions, and a short tour.")
                     .font(.system(size: 12))
                     .foregroundColor(ClickyPanelStyle.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-        } else if companionManager.allPermissionsGranted {
-            Text("You're all set. Hit Start to meet Clicky.")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(ClickyPanelStyle.primaryText)
-        } else if companionManager.hasCompletedOnboarding {
+        } else {
             // Permissions were revoked after onboarding — tell user to re-grant
             VStack(alignment: .leading, spacing: 4) {
                 Text("Permissions needed")
@@ -606,45 +607,6 @@ struct CompanionPanelView: View {
                     .font(.system(size: 12))
                     .foregroundColor(ClickyPanelStyle.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Hi, this is Clicky.")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(ClickyPanelStyle.primaryText)
-
-                Text("An AI buddy that helps you learn stuff as you use your computer.")
-                    .font(.system(size: 12))
-                    .foregroundColor(ClickyPanelStyle.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Text("Nothing runs in the background. Clicky will only take a screenshot when you press the hot key. So, you can give that permission in peace. If you are still sus, eh, I can't do much there champ.")
-                    .font(.system(size: 12))
-                    .foregroundColor(ClickyPanelStyle.tertiaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    // MARK: - Email + Start Button
-
-    @ViewBuilder
-    private var startButton: some View {
-        if !companionManager.hasSubmittedEmail {
-            let isEmailInputEmpty = emailInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-
-            VStack(spacing: 8) {
-                TextField("Enter your email", text: $emailInput)
-                    .panelTextFieldStyle()
-                    .padding(.horizontal, ClickyPanelStyle.rowHorizontalPadding - ClickyPanelStyle.listInset)
-
-                PanelPrimaryButton(title: "Submit", isEnabled: !isEmailInputEmpty) {
-                    companionManager.submitEmail(emailInput)
-                }
-            }
-        } else {
-            PanelPrimaryButton(title: "Start") {
-                companionManager.triggerOnboarding()
             }
         }
     }
@@ -745,7 +707,8 @@ struct CompanionPanelView: View {
 
             if companionManager.hasCompletedOnboarding {
                 PanelActionBarButton(systemImageName: "play.circle", title: "Replay intro") {
-                    companionManager.replayOnboarding()
+                    NotificationCenter.default.post(name: .clickyDismissPanel, object: nil)
+                    companionManager.onboardingTour.replayFromStart()
                 }
             }
 
@@ -1046,7 +1009,7 @@ private struct PanelMenuLabel: View {
 }
 
 /// One key of the push-to-talk shortcut, drawn as a small keycap.
-private struct ShortcutKeycap: View {
+struct ShortcutKeycap: View {
     let keyText: String
 
     var body: some View {

@@ -40,6 +40,9 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
     /// second one. Cleared on failure so the next reply retries.
     private var modelLoadingTask: Task<Void, Error>?
 
+    /// Set once the model has downloaded and loaded.
+    private(set) var isReadyToSpeak = false
+
     // MARK: - Playback
 
     /// Kokoro outputs 24 kHz mono Float32 samples. The engine's mixer
@@ -48,6 +51,8 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
     private let playbackAudioEngine = AVAudioEngine()
     private let playbackPlayerNode = AVAudioPlayerNode()
     private var hasConnectedPlaybackPlayerNode = false
+    /// Far above the 512 to 1,024 frames output devices normally ask for.
+    private static let maximumFramesPerRenderSlice: AUAudioFrameCount = 4096
 
     /// Clips scheduled on the player node that haven't finished playing yet.
     private var scheduledClipCountStillPlaying = 0
@@ -141,6 +146,7 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
 
         do {
             try await newModelLoadingTask.value
+            isReadyToSpeak = true
         } catch {
             modelLoadingTask = nil
             throw error
@@ -199,10 +205,16 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
         guard generationWhenScheduled == playbackGeneration else { return }
         scheduledClipCountStillPlaying = max(0, scheduledClipCountStillPlaying - 1)
 
-        // Pause the engine between replies so the audio hardware isn't kept
-        // busy (and the Mac awake) while Clicky is silent.
+        // Stop the engine between replies so the audio hardware isn't kept
+        // busy (and the Mac awake) while Clicky is silent. Stop, not pause:
+        // stopping releases the render setup, so the next reply sets it up
+        // again for the output device as it is then. A paused engine kept
+        // the old setup, and once the device changed its buffer size (for
+        // example when the microphone started, or Bluetooth headphones
+        // switched modes) the mixer refused every slice
+        // (kAudioUnitErr_TooManyFramesToProcess) and the reply was silent.
         if !isPlaying && playbackAudioEngine.isRunning {
-            playbackAudioEngine.pause()
+            playbackAudioEngine.stop()
         }
     }
 
@@ -220,6 +232,13 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
         // The engine also stops by itself when the output device changes
         // (e.g. headphones plugged in), so this restarts it in that case too.
         if !playbackAudioEngine.isRunning {
+            // Room for any slice size the output device might ask for, so a
+            // device change mid-reply can't make the mixer refuse slices.
+            // Only settable while the engine's render setup is released.
+            let mainMixerAudioUnit = playbackAudioEngine.mainMixerNode.auAudioUnit
+            if !mainMixerAudioUnit.renderResourcesAllocated {
+                mainMixerAudioUnit.maximumFramesToRender = Self.maximumFramesPerRenderSlice
+            }
             playbackAudioEngine.prepare()
             try playbackAudioEngine.start()
         }

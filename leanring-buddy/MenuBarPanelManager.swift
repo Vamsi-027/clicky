@@ -107,6 +107,12 @@ final class MenuBarPanelManager: NSObject {
         return image
     }
 
+    /// The menu bar icon's frame in AppKit global coordinates, or nil while
+    /// it isn't shown.
+    var statusItemFrameInScreenCoordinates: CGRect? {
+        statusItem?.button?.window?.frame
+    }
+
     /// Opens the panel automatically on app launch so the user sees
     /// permissions and the start button right away.
     func showPanelOnLaunch() {
@@ -233,7 +239,7 @@ final class MenuBarPanelManager: NSObject {
                 guard panel.isVisible else { return }
 
                 // If permissions aren't all granted yet, a system dialog
-                // may have focus — don't dismiss during onboarding.
+                // may have focus — don't dismiss while they're being granted.
                 if !self.companionManager.allPermissionsGranted && !NSApp.isActive {
                     return
                 }
