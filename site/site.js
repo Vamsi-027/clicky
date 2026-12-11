@@ -443,11 +443,15 @@ if (canShowBuddyCursor) {
         await pointBuddyAt(runNumber, heroDownloadButton);
         ringAround(heroDownloadButton);
         await sayLine(runNumber, 'This button gets you me. Free.');
-        const planLine = document.querySelector('.hero__plan span');
-        if (planLine) {
-          await pointBuddyAt(runNumber, planLine);
-          underlineUnder(planLine);
-          await sayLine(runNumber, 'Sign in with your ChatGPT plan, or paste your own key.');
+        const chatGPTPlan = document.querySelector('[data-plan="chatgpt"]');
+        const ownKeyPlan = document.querySelector('[data-plan="key"]');
+        if (chatGPTPlan && ownKeyPlan) {
+          await pointBuddyAt(runNumber, chatGPTPlan);
+          ringAround(chatGPTPlan);
+          await sayLine(runNumber, 'Sign in with your ChatGPT plan. No extra bill.');
+          await pointBuddyAt(runNumber, ownKeyPlan);
+          ringAround(ownKeyPlan);
+          await sayLine(runNumber, 'Or paste your own API key instead.');
         }
         const holdKeysPageRectangle = pageRectangleOf(holdKeys);
         await pointBuddyAt(runNumber, holdKeys);
