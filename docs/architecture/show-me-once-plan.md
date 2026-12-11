@@ -1,6 +1,6 @@
 # Show me once: plan
 
-Status: approved by Vamsi (2026-12-10) with the default answers below. PR 1 (click-along engine) built; PRs 2 to 4 not started.
+Status: approved by Vamsi (2026-12-10) with the default answers below. PR 1 (click-along engine) built and tested working on Vamsi's Mac. PR 2 (recording) built, waiting on an Xcode build. PRs 3 and 4 not started.
 
 PR 1 as built, differences from the plan:
 - The next step's screenshot is the whole display the user clicked on, not one window: a menu or dialog that just opened is often outside the window, so a window crop would miss it.
@@ -52,6 +52,17 @@ This is the base layer. HeyClicky already has its own version of it (`target()` 
 - **Clean-up**:
   - When you stop, **one** model call turns the raw events into clean steps: it merges double clicks, drops stray clicks, names each step in plain words, and marks inputs that change each time ("the amount").
   - You see the list in a small card and can rename the task, delete steps, and save.
+
+**PR 2 as built (2026-12-11)**, after the storage research:
+
+- **Files**: one folder per task, `~/Library/Application Support/Clicky/Tasks/<yyyy-MM-dd HHmmss>/`, with `events.jsonl` (each event appended the moment it is done, so a crash keeps the recording, the OpenAdapt habit), `task.json` (versioned, written on Save) and `crops/`. The same folder becomes the shareable `.clickytask` in PR 4. SQLite only if the saved list ever needs search.
+- **Layered target** (UiPath's strict → fuzzy → anchor → image idea): Accessibility path from the window with same-role sibling indexes, then role + name + AXIdentifier, then the label beside a nameless field, then the frame in the window, then the click picture.
+- **Post-click check**: 0.6 s after each click, which menus or windows appeared. Replay (PR 3) uses it to confirm a step worked.
+- **Pictures**: taken right after the click (not before: no pre-capture while the mouse moves, same as PR 1). Secret check and never-send boxes applied before writing. Password fields get none.
+- **Indicator**: a pill at the top of the screen (red dot, step count, Cancel / Done) instead of a menu bar dot.
+- **Typed text**: never saved (Vamsi's default); no switch to keep it yet.
+- **Clean-up**: text only, no pictures sent. If the reply breaks the rules (a step used twice, out of order, unknown), the automatic steps are kept.
+- Not recorded yet: drags, scrolling.
 
 ### PR 3. Replay ("help me do the expense report")
 

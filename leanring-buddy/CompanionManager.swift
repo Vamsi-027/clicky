@@ -347,6 +347,25 @@ final class CompanionManager: ObservableObject {
     /// "i can't find it" go to the same walkthrough.
     private var activeClickAlongWalkthrough: ClickAlongWalkthrough?
 
+    /// "Watch me do this" (Show me once, PR 2): the recording in progress,
+    /// if any. While it runs, push-to-talk is for notes and "done" (see
+    /// TaskRecorder.swift).
+    private var activeTaskRecorder: TaskRecorder?
+    /// The recording being reviewed after "done": its folder, events and
+    /// automatic steps, until the user saves or discards it.
+    private var taskRecordingAwaitingReview: TaskRecordingAwaitingReview?
+    private struct TaskRecordingAwaitingReview {
+        let recorder: TaskRecorder
+        let recordedEvents: [RecordedTaskEvent]
+        /// The automatic steps, replaced by the tidied ones once ready.
+        var steps: [RecordedTaskStep]
+    }
+    private var taskRecordingCleanUpTask: Task<Void, Never>?
+    /// The recording pill and the review card.
+    let taskRecordingPanelManager = TaskRecordingPanelManager()
+    /// True while Clicky is watching; the panel's row shows Stop then.
+    @Published private(set) var isRecordingTask: Bool = false
+
     private static let playDrawingSoundsUserDefaultsKey = "playDrawingSounds"
 
     /// Off by default: soft sounds as marks are drawn on screen.
@@ -1233,6 +1252,21 @@ final class CompanionManager: ObservableObject {
     /// Claude's response may include a [POINT:x,y:label] tag which triggers
     /// the buddy to fly to that element on screen.
     private func sendTranscriptToClaudeWithScreenshot(transcript: String, walkthroughStepQuestion: String? = nil) {
+        // While recording a task, what the user says is a note about the
+        // step just done, or "done" / "cancel".
+        if walkthroughStepQuestion == nil, activeTaskRecorder != nil {
+            discardPendingKeyReleaseCaptures()
+            handleSpeechWhileRecordingTask(transcript)
+            return
+        }
+        // "Watch me make a new branch": start recording instead of answering.
+        if walkthroughStepQuestion == nil, activeClickAlongWalkthrough == nil,
+           TaskRecordingVoiceCommand.isAskingToStartRecording(transcript) {
+            discardPendingKeyReleaseCaptures()
+            startRecordingTask(spokenRequestToStart: transcript)
+            return
+        }
+
         // During a walkthrough, what the user says belongs to it: "stop"
         // ends it, "next" goes on after a hand step, anything else ("i
         // can't find it") goes to the model with the walkthrough's goal.
@@ -1956,6 +1990,224 @@ final class CompanionManager: ObservableObject {
         let walkthroughLineSpeechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: {})
         walkthroughLineSpeechStream.pushText(spokenLine)
         walkthroughLineSpeechStream.finishInput()
+    }
+
+    // MARK: - Watch Me Do This (Task Recording)
+
+    /// Push-to-talk captures the screens at key release; a transcript that
+    /// isn't sent as a question drops them so a later question can't reuse
+    /// an old capture.
+    private func discardPendingKeyReleaseCaptures() {
+        pendingScreenContextSnapshotTask?.cancel()
+        pendingScreenContextSnapshotTask = nil
+        pendingSensitiveScreenAreasTask?.cancel()
+        pendingSensitiveScreenAreasTask = nil
+        pendingScreenHighlightGesture = nil
+        pendingHighlightAccessibilityTextTask?.cancel()
+        pendingHighlightAccessibilityTextTask = nil
+    }
+
+    /// From the panel's "Teach Clicky a task" row.
+    func startRecordingTaskFromPanel() {
+        startRecordingTask(spokenRequestToStart: nil)
+    }
+
+    /// From the panel row while recording (same as the pill's Done).
+    func stopRecordingTaskFromPanel() {
+        stopRecordingTaskAndReview()
+    }
+
+    private func startRecordingTask(spokenRequestToStart: String?) {
+        guard activeTaskRecorder == nil else { return }
+        // A walkthrough or answer in progress would talk over the recording.
+        if activeClickAlongWalkthrough != nil {
+            stopWalkthroughNow(reason: "the user started recording a task", spokenGoodbye: nil)
+        }
+        currentResponseTask?.cancel()
+        speechSynthesisProvider.stopPlayback()
+        stopScreenDrawingAndEraseMarks()
+        // An unsaved recording still on the review card is discarded.
+        if taskRecordingAwaitingReview != nil {
+            discardReviewedTaskRecording(spokenLine: nil)
+        }
+
+        let taskRecorder: TaskRecorder
+        do {
+            taskRecorder = try TaskRecorder(
+                spokenRequestToStart: spokenRequestToStart,
+                neverSendListEntries: neverSendListEntries
+            )
+        } catch {
+            print("⚠️ Task recording: couldn't create the task folder: \(error.localizedDescription)")
+            speakWalkthroughLine("sorry, i couldn't start recording.")
+            return
+        }
+        taskRecorder.onEventCountChanged = { [weak self] recordedEventCount in
+            self?.taskRecordingPanelManager.updateRecordedEventCount(recordedEventCount)
+        }
+        taskRecorder.onReachedLimit = { [weak self] in
+            self?.stopRecordingTaskAndReview()
+        }
+
+        let panelState = taskRecordingPanelManager.panelState
+        panelState.onStopRecordingPressed = { [weak self] in
+            self?.stopRecordingTaskAndReview()
+        }
+        panelState.onCancelRecordingPressed = { [weak self] in
+            self?.cancelRecordingTask()
+        }
+        panelState.onSavePressed = { [weak self] in
+            self?.saveReviewedTaskRecording()
+        }
+        panelState.onDiscardPressed = { [weak self] in
+            self?.discardReviewedTaskRecording(spokenLine: nil)
+        }
+
+        activeTaskRecorder = taskRecorder
+        isRecordingTask = true
+        taskRecorder.startRecording()
+        taskRecordingPanelManager.showRecordingPill()
+        voiceState = .idle
+        speakWalkthroughLine("okay, i'm watching. do it once, and say done when you're finished.")
+    }
+
+    private func handleSpeechWhileRecordingTask(_ transcript: String) {
+        guard let activeTaskRecorder else { return }
+        switch TaskRecordingVoiceCommand.classifyWhileRecording(transcript) {
+        case .stopAndReview:
+            stopRecordingTaskAndReview()
+        case .cancelRecording:
+            cancelRecordingTask()
+        case .note(let noteText):
+            guard !noteText.isEmpty else { return }
+            activeTaskRecorder.addSpokenNote(noteText)
+        }
+    }
+
+    private func cancelRecordingTask() {
+        guard let activeTaskRecorder else { return }
+        activeTaskRecorder.cancelRecording()
+        self.activeTaskRecorder = nil
+        isRecordingTask = false
+        taskRecordingPanelManager.hidePanel()
+        speakWalkthroughLine("okay, i didn't keep that one.")
+    }
+
+    /// Stops watching, shows the automatic steps on the review card right
+    /// away, and asks the model (text only) to name the task and tidy the
+    /// steps in the background.
+    private func stopRecordingTaskAndReview() {
+        guard let taskRecorder = activeTaskRecorder else { return }
+        activeTaskRecorder = nil
+        isRecordingTask = false
+
+        Task { @MainActor [weak self] in
+            let recordedEvents = await taskRecorder.stopRecording()
+            guard let self else { return }
+            let automaticSteps = RecordedTaskStepBuilder.buildSteps(from: recordedEvents)
+            guard !automaticSteps.isEmpty else {
+                RecordedTaskStore.deleteTaskFolder(taskRecorder.taskFolderURL)
+                self.taskRecordingPanelManager.hidePanel()
+                self.speakWalkthroughLine("i didn't see any clicks or keys, so there's nothing to save.")
+                return
+            }
+
+            self.taskRecordingAwaitingReview = TaskRecordingAwaitingReview(
+                recorder: taskRecorder,
+                recordedEvents: recordedEvents,
+                steps: automaticSteps
+            )
+            let spokenGoal = taskRecorder.spokenRequestToStart.flatMap { TaskRecordingVoiceCommand.spokenGoal(fromStartRequest: $0) }
+            let temporaryTaskName = spokenGoal.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "New task"
+            self.taskRecordingPanelManager.showReviewCard(taskName: temporaryTaskName, steps: automaticSteps)
+            self.speakWalkthroughLine("got it, \(automaticSteps.count) \(automaticSteps.count == 1 ? "step" : "steps"). have a look, then save.")
+            self.cleanUpRecordedSteps(automaticSteps, spokenRequestToStart: taskRecorder.spokenRequestToStart)
+        }
+    }
+
+    private func cleanUpRecordedSteps(_ automaticSteps: [RecordedTaskStep], spokenRequestToStart: String?) {
+        taskRecordingCleanUpTask?.cancel()
+        taskRecordingCleanUpTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let cleanUpStartDate = Date()
+            do {
+                let chatProvider = try self.makeChatProviderForCurrentSelection()
+                let (cleanUpResponseText, _) = try await chatProvider.analyzeImageStreaming(
+                    images: [],
+                    systemPrompt: RecordedTaskCleanUp.systemPrompt,
+                    conversationHistory: [],
+                    userPrompt: RecordedTaskCleanUp.userPrompt(
+                        spokenRequestToStart: spokenRequestToStart,
+                        steps: automaticSteps
+                    ),
+                    onTextChunk: { _ in }
+                )
+                guard !Task.isCancelled, self.taskRecordingAwaitingReview != nil else { return }
+                guard let cleanUpResult = RecordedTaskCleanUp.parseResponse(
+                    cleanUpResponseText,
+                    originalStepCount: automaticSteps.count
+                ) else {
+                    print("⚠️ Task recording: clean-up reply didn't follow the rules, keeping the automatic steps")
+                    self.taskRecordingPanelManager.showCleanUpProblem("Kept the steps as recorded")
+                    return
+                }
+                let cleanedSteps = RecordedTaskCleanUp.applying(cleanUpResult, to: automaticSteps)
+                self.taskRecordingAwaitingReview?.steps = cleanedSteps
+                self.taskRecordingPanelManager.showCleanedUpSteps(
+                    taskName: cleanUpResult.taskName,
+                    summary: cleanUpResult.summary,
+                    steps: cleanedSteps
+                )
+                print("🎬 Task recording: tidied \(automaticSteps.count) step(s) into \(cleanedSteps.count) as \"\(cleanUpResult.taskName)\" in \(Int(Date().timeIntervalSince(cleanUpStartDate) * 1000)) ms")
+            } catch {
+                guard !Task.isCancelled else { return }
+                print("⚠️ Task recording: clean-up call failed: \(error.localizedDescription)")
+                self.taskRecordingPanelManager.showCleanUpProblem("Couldn't tidy the steps; kept them as recorded")
+            }
+        }
+    }
+
+    private func saveReviewedTaskRecording() {
+        guard let taskRecordingAwaitingReview else { return }
+        let panelState = taskRecordingPanelManager.panelState
+        let taskName = panelState.taskName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !taskName.isEmpty, !panelState.reviewSteps.isEmpty else { return }
+
+        let recordedTask = RecordedTask(
+            id: taskRecordingAwaitingReview.recorder.taskIdentifier,
+            name: taskName,
+            summary: panelState.taskSummary,
+            createdDate: taskRecordingAwaitingReview.recorder.recordingStartDate,
+            steps: panelState.reviewSteps,
+            cleanedUpByModel: !panelState.isCleaningUpSteps && panelState.cleanUpProblemText == nil,
+            spokenRequestToStart: taskRecordingAwaitingReview.recorder.spokenRequestToStart
+        )
+        do {
+            try RecordedTaskStore.writeTask(recordedTask, toTaskFolder: taskRecordingAwaitingReview.recorder.taskFolderURL)
+        } catch {
+            print("⚠️ Task recording: couldn't save task.json: \(error.localizedDescription)")
+            taskRecordingPanelManager.showCleanUpProblem("Couldn't save. Try again.")
+            return
+        }
+        taskRecordingCleanUpTask?.cancel()
+        taskRecordingCleanUpTask = nil
+        self.taskRecordingAwaitingReview = nil
+        taskRecordingPanelManager.hidePanel()
+        print("🎬 Task recording: saved \"\(taskName)\" with \(recordedTask.steps.count) step(s) to \(taskRecordingAwaitingReview.recorder.taskFolderURL.path)")
+        speakWalkthroughLine("saved \(taskName).")
+    }
+
+    private func discardReviewedTaskRecording(spokenLine: String?) {
+        guard let taskRecordingAwaitingReview else { return }
+        taskRecordingCleanUpTask?.cancel()
+        taskRecordingCleanUpTask = nil
+        RecordedTaskStore.deleteTaskFolder(taskRecordingAwaitingReview.recorder.taskFolderURL)
+        self.taskRecordingAwaitingReview = nil
+        taskRecordingPanelManager.hidePanel()
+        print("🎬 Task recording: discarded")
+        if let spokenLine {
+            speakWalkthroughLine(spokenLine)
+        }
     }
 
     // MARK: - Hiding Secrets Before Sending
