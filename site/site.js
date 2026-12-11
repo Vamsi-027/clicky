@@ -61,7 +61,7 @@ function setTryKeysHeld(shouldBeHeld) {
     hasTriedTheKeysOnce = true;
     tryStatusLine.textContent = 'Listening. Well, pretending to. Now let go.';
   } else if (hasTriedTheKeysOnce) {
-    tryStatusLine.textContent = 'On your Mac it would answer you. Here it shows off.';
+    tryStatusLine.textContent = 'On your Mac it would answer you. Here it explains this page.';
   } else {
     tryStatusLine.textContent = idleTryStatusText;
   }
@@ -132,41 +132,34 @@ if ('IntersectionObserver' in window) {
 
 // ── The blue cursor ─────────────────────────────────────────────────────────
 // On a Mac, Clicky's blue cursor sits beside your pointer and flies off to
-// point at things. Here it says hi, flies to the download button, follows
-// your mouse with short lines, and can run a show-off tour that draws on this
-// page with the same marks the app draws on screen. Never with reduced motion.
+// point at things while it talks. Here it explains each part of the page as
+// you scroll to it, drawing the same marks the app draws on screen (ring,
+// arrow, written note, sticky note, check, spotlight, highlight loop), then
+// goes back to following your mouse. Never with reduced motion.
 const buddyCursor = document.querySelector('[data-buddy]');
 const buddyPill = document.querySelector('[data-buddy-pill]');
 const inkLayer = document.querySelector('[data-ink-layer]');
-const tourBar = document.querySelector('[data-tour-bar]');
 const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-const canShowBuddyCursor = Boolean(buddyCursor) && !prefersReducedMotion;
+const canShowBuddyCursor = Boolean(buddyCursor) && Boolean(inkLayer) && !prefersReducedMotion;
 
 if (canShowBuddyCursor) {
   const buddyOffsetFromPointer = { x: 16, y: 12 };
   const buddyCurrentPosition = { x: 0, y: 0 };
   const buddyTargetPosition = { x: 0, y: 0 };
+  const lastPointerPosition = { x: 0, y: 0 };
   const canFollowTheMouse = !window.matchMedia('(pointer: coarse)').matches;
-  let isBuddyFollowingThePointer = false;
+  let hasPointerMovedOnThePage = false;
+  let elementBuddyIsPointingAt = null;
+  let isExplainingASection = false;
+  let explanationRunNumber = 0;
   let buddyLineWhileHolding = '';
-  let isShowOffTourRunning = false;
-  let showOffTourRunNumber = 0;
 
   function sayInBuddyPill(lineToSay) {
     buddyPill.textContent = lineToSay;
     buddyCursor.classList.toggle('has-pill', Boolean(lineToSay));
   }
 
-  function moveBuddyTowardItsTarget() {
-    // Eases a part of the way each frame, so a long flight starts fast and settles gently.
-    buddyCurrentPosition.x += (buddyTargetPosition.x - buddyCurrentPosition.x) * 0.12;
-    buddyCurrentPosition.y += (buddyTargetPosition.y - buddyCurrentPosition.y) * 0.12;
-    buddyCursor.style.transform = `translate(${buddyCurrentPosition.x}px, ${buddyCurrentPosition.y}px)`;
-    requestAnimationFrame(moveBuddyTowardItsTarget);
-  }
-  requestAnimationFrame(moveBuddyTowardItsTarget);
-
-  function pointBuddyAt(elementToPointAt) {
+  function setBuddyTargetBesideElement(elementToPointAt) {
     // Just right of the element, tip at its middle, so the pill covers nothing.
     // Near the right edge there is no room for the pill, so it points up at
     // the element's bottom instead.
@@ -181,59 +174,53 @@ if (canShowBuddyCursor) {
     }
   }
 
-  const heroTitle = document.getElementById('hero-title');
-  const heroDownloadButton = document.querySelector('.hero [data-download]');
-  if (heroTitle && heroDownloadButton) {
-    const heroTitleRectangle = heroTitle.getBoundingClientRect();
-    buddyCurrentPosition.x = buddyTargetPosition.x = heroTitleRectangle.right + 12;
-    buddyCurrentPosition.y = buddyTargetPosition.y = heroTitleRectangle.top + 20;
-    setTimeout(() => {
-      if (isBuddyFollowingThePointer || isShowOffTourRunning) return;
-      buddyCursor.classList.add('is-on');
-      sayInBuddyPill('Hi, I’m Clicky');
-    }, 900);
-    setTimeout(() => {
-      if (isBuddyFollowingThePointer || isShowOffTourRunning) return;
-      pointBuddyAt(heroDownloadButton);
-      sayInBuddyPill('Start here');
-    }, 2400);
+  function moveBuddyTowardItsTarget() {
+    // While pointing, the target follows the element, so the cursor stays on
+    // it as you keep scrolling. Each frame eases a part of the way, so a long
+    // flight starts fast and settles gently.
+    if (elementBuddyIsPointingAt) setBuddyTargetBesideElement(elementBuddyIsPointingAt);
+    buddyCurrentPosition.x += (buddyTargetPosition.x - buddyCurrentPosition.x) * 0.12;
+    buddyCurrentPosition.y += (buddyTargetPosition.y - buddyCurrentPosition.y) * 0.12;
+    buddyCursor.style.transform = `translate(${buddyCurrentPosition.x}px, ${buddyCurrentPosition.y}px)`;
+    requestAnimationFrame(moveBuddyTowardItsTarget);
+  }
+
+  function followThePointerAgain() {
+    elementBuddyIsPointingAt = null;
+    buddyTargetPosition.x = lastPointerPosition.x + buddyOffsetFromPointer.x;
+    buddyTargetPosition.y = lastPointerPosition.y + buddyOffsetFromPointer.y;
   }
 
   function buddyLineForHoveredElement(hoveredElement) {
     if (!hoveredElement || !hoveredElement.closest) return '';
     if (hoveredElement.closest('[data-download]')) return 'Good choice';
-    if (hoveredElement.closest('[data-show-off]')) return 'Ooh, yes please';
     if (hoveredElement.closest('[data-try-keys]')) return 'Press and hold';
     if (hoveredElement.closest('[role="tab"]')) return 'Click, I’ll wait';
     return '';
   }
 
   window.addEventListener('pointermove', (pointerEvent) => {
-    if (pointerEvent.pointerType !== 'mouse' || !canFollowTheMouse || isShowOffTourRunning) return;
-    isBuddyFollowingThePointer = true;
+    if (pointerEvent.pointerType !== 'mouse' || !canFollowTheMouse) return;
+    lastPointerPosition.x = pointerEvent.clientX;
+    lastPointerPosition.y = pointerEvent.clientY;
+    hasPointerMovedOnThePage = true;
+    // While it explains, the cursor stays on what it is explaining.
+    if (isExplainingASection) return;
     buddyCursor.classList.add('is-on');
-    buddyTargetPosition.x = pointerEvent.clientX + buddyOffsetFromPointer.x;
-    buddyTargetPosition.y = pointerEvent.clientY + buddyOffsetFromPointer.y;
+    followThePointerAgain();
     sayInBuddyPill(buddyLineWhileHolding || buddyLineForHoveredElement(pointerEvent.target));
   });
-  document.documentElement.addEventListener('pointerleave', () => {
-    if (!isShowOffTourRunning) buddyCursor.classList.remove('is-on');
-  });
 
-  // ── Show-off tour ─────────────────────────────────────────────────────────
-  // Each step is what the app does on a Mac: point, ring, arrow, write, sticky
-  // note, check, spotlight, the highlight trail and scrolling a page while it
-  // explains. The marks go in a layer in page coordinates, so they stay on
-  // their element while the page scrolls.
-  class ShowOffTourStopped extends Error {}
+  // ── Marks, in page coordinates so they stay on their element as it scrolls ──
+  class SectionExplanationInterrupted extends Error {}
 
-  function throwIfTourStopped(tourRunNumber) {
-    if (tourRunNumber !== showOffTourRunNumber) throw new ShowOffTourStopped();
+  function throwIfExplanationInterrupted(runNumber) {
+    if (runNumber !== explanationRunNumber) throw new SectionExplanationInterrupted();
   }
 
-  async function waitDuringTour(tourRunNumber, waitInMilliseconds) {
+  async function waitDuringExplanation(runNumber, waitInMilliseconds) {
     await new Promise((resolve) => setTimeout(resolve, waitInMilliseconds));
-    throwIfTourStopped(tourRunNumber);
+    throwIfExplanationInterrupted(runNumber);
   }
 
   function pageRectangleOf(element, paddingAroundElement = 0) {
@@ -283,13 +270,11 @@ if (canShowBuddyCursor) {
     markElement.appendChild(markLabel);
   }
 
-  function ringAround(element, labelText = '') {
-    const ringPadding = 12;
+  function ringAround(element) {
     const ringMark = document.createElement('div');
     ringMark.className = 'mark mark--ring';
-    placeMarkElement(ringMark, pageRectangleOf(element, ringPadding));
+    placeMarkElement(ringMark, pageRectangleOf(element, 12));
     drawPenPath(ringMark, '0 0 200 100', 'M20 58 C 8 26, 70 4, 122 6 C 176 8, 198 34, 190 62 C 182 92, 116 98, 66 94 C 24 90, 2 72, 10 46 C 16 28, 44 14, 74 12', 900);
-    if (labelText) addLabelToMark(ringMark, labelText, { left: '70%', top: 'calc(100% + 6px)' });
     return ringMark;
   }
 
@@ -323,13 +308,13 @@ if (canShowBuddyCursor) {
     return arrowMark;
   }
 
-  async function writeNote(tourRunNumber, pagePoint, noteText) {
+  async function writeNote(runNumber, pagePoint, noteText) {
     const writtenNote = document.createElement('div');
     writtenNote.className = 'mark mark--write';
     placeMarkElement(writtenNote, { left: pagePoint.x, top: pagePoint.y });
     for (let letterCount = 1; letterCount <= noteText.length; letterCount += 1) {
       writtenNote.textContent = noteText.slice(0, letterCount);
-      await waitDuringTour(tourRunNumber, 45);
+      await waitDuringExplanation(runNumber, 45);
     }
     return writtenNote;
   }
@@ -355,156 +340,177 @@ if (canShowBuddyCursor) {
     return placeMarkElement(spotlightMark, pageRectangleOf(element, 14));
   }
 
-  function highlightTrailAround(element) {
-    // The highlight gesture: a quick loop around the thing, fading as it goes.
-    const trailMark = ringAround(element);
-    setTimeout(() => trailMark.classList.add('is-gone'), 1300);
-    return trailMark;
+  function eraseMark(markElement) {
+    markElement.classList.add('is-gone');
+    setTimeout(() => markElement.remove(), 500);
   }
 
   function eraseAllMarks() {
-    inkLayer.querySelectorAll('.mark').forEach((markElement) => {
-      markElement.classList.add('is-gone');
-      setTimeout(() => markElement.remove(), 500);
-    });
+    inkLayer.querySelectorAll('.mark').forEach(eraseMark);
   }
 
-  async function flyBuddyTo(tourRunNumber, elementToPointAt) {
-    pointBuddyAt(elementToPointAt);
-    await waitDuringTour(tourRunNumber, 650);
+  async function pointBuddyAt(runNumber, elementToPointAt) {
+    elementBuddyIsPointingAt = elementToPointAt;
+    buddyCursor.classList.add('is-on');
+    await waitDuringExplanation(runNumber, 600);
   }
 
-  async function sayLine(tourRunNumber, lineToSay, readingTimeInMilliseconds = 1600) {
+  async function sayLine(runNumber, lineToSay, readingTimeInMilliseconds = 1700) {
     // Typed out like the answer bubble next to the cursor in the app.
     for (let letterCount = 1; letterCount <= lineToSay.length; letterCount += 2) {
       sayInBuddyPill(lineToSay.slice(0, letterCount));
-      await waitDuringTour(tourRunNumber, 22);
+      await waitDuringExplanation(runNumber, 22);
     }
     sayInBuddyPill(lineToSay);
-    await waitDuringTour(tourRunNumber, readingTimeInMilliseconds);
+    await waitDuringExplanation(runNumber, readingTimeInMilliseconds);
   }
 
-  async function scrollPageTo(tourRunNumber, element) {
-    isScrollingForTheTour = true;
-    sayInBuddyPill('');
-    element.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    await waitDuringTour(tourRunNumber, 900);
-    isScrollingForTheTour = false;
-  }
+  // ── What Clicky says and draws for each part of the page ──────────────────
+  const heroDownloadButton = document.querySelector('.hero [data-download]');
+  const holdKeys = document.querySelector('[data-try-keys]');
 
-  let isScrollingForTheTour = false;
+  const sectionExplanations = [
+    {
+      section: document.querySelector('.hero'),
+      async explain(runNumber) {
+        await pointBuddyAt(runNumber, document.getElementById('hero-title'));
+        await sayLine(runNumber, 'Hi! I’m Clicky. Scroll down and I’ll show you what I do.', 1500);
+        await pointBuddyAt(runNumber, heroDownloadButton);
+        ringAround(heroDownloadButton);
+        await sayLine(runNumber, 'This button gets you me. Free.');
+        const holdKeysPageRectangle = pageRectangleOf(holdKeys);
+        await pointBuddyAt(runNumber, holdKeys);
+        const heldNote = await writeNote(runNumber, { x: holdKeysPageRectangle.left + holdKeysPageRectangle.width + 150, y: holdKeysPageRectangle.top - 34 }, 'hold, then just talk');
+        const heldNoteRectangle = pageRectangleOf(heldNote);
+        arrowBetween({ x: heldNoteRectangle.left - 6, y: heldNoteRectangle.top + heldNoteRectangle.height }, { x: holdKeysPageRectangle.left + holdKeysPageRectangle.width - 10, y: holdKeysPageRectangle.top + 6 });
+        await sayLine(runNumber, 'Hold control and option, ask out loud, let go.');
+      },
+    },
+    {
+      section: document.getElementById('what'),
+      async explain(runNumber) {
+        const replyPane = document.querySelector('.pane:not([hidden]) .graphite') || document.querySelector('.graphite');
+        const visibleReplyLine = replyPane.querySelector('.t') || replyPane;
+        const spotlightMark = spotlightOn(replyPane);
+        await pointBuddyAt(runNumber, visibleReplyLine);
+        underlineUnder(visibleReplyLine);
+        await sayLine(runNumber, 'The model answers in lines like this. I turn them into pointing and ink, like right now.', 1800);
+        eraseMark(spotlightMark);
+        await pointBuddyAt(runNumber, document.querySelector('[role="tablist"]'));
+        await sayLine(runNumber, 'Try the tabs to see me draw or tour a page.');
+      },
+    },
+    {
+      section: document.getElementById('privacy'),
+      async explain(runNumber) {
+        const firstSentRow = document.querySelector('.sent__lead td');
+        const zeroKilobytesFigure = document.querySelector('.sent .figure');
+        const highlightLoop = ringAround(firstSentRow);
+        setTimeout(() => eraseMark(highlightLoop), 1400);
+        await pointBuddyAt(runNumber, firstSentRow);
+        await sayLine(runNumber, 'Circle anything while you ask, and I’ll look it up.', 1200);
+        await pointBuddyAt(runNumber, zeroKilobytesFigure);
+        const zeroKilobytesRectangle = pageRectangleOf(zeroKilobytesFigure);
+        checkMarkAt({ x: zeroKilobytesRectangle.left - 44, y: zeroKilobytesRectangle.top - 4 });
+        await sayLine(runNumber, 'And a question like that? I send zero screenshots. Zero bytes.');
+      },
+    },
+    {
+      section: document.querySelector('.pair'),
+      async explain(runNumber) {
+        const nothingWord = document.querySelector('.statement .ink') || document.querySelector('.statement');
+        const lastInstallStep = document.querySelector('.steps li:last-child');
+        const nothingRectangle = pageRectangleOf(nothingWord);
+        await pointBuddyAt(runNumber, nothingWord);
+        stickyNote({ x: nothingRectangle.left + nothingRectangle.width + 40, y: nothingRectangle.top - 10 }, 'pinky promise');
+        await sayLine(runNumber, 'I run on your ChatGPT plan or your own key. My voice stays on your Mac.');
+        const lastStepRectangle = pageRectangleOf(lastInstallStep);
+        await pointBuddyAt(runNumber, lastInstallStep);
+        arrowBetween({ x: lastStepRectangle.left + lastStepRectangle.width * 0.82, y: lastStepRectangle.top - 60 }, { x: lastStepRectangle.left + lastStepRectangle.width * 0.5, y: lastStepRectangle.top + lastStepRectangle.height / 2 }, 'the one tricky bit');
+        await sayLine(runNumber, 'macOS asks once. This step lets me in.');
+      },
+    },
+    {
+      section: document.querySelector('.close'),
+      async explain(runNumber) {
+        const closingDownloadButton = document.querySelector('.close [data-download]');
+        await pointBuddyAt(runNumber, closingDownloadButton);
+        ringAround(closingDownloadButton);
+        await sayLine(runNumber, 'That’s the tour. Come get me!', 2200);
+      },
+    },
+  ].filter((sectionExplanation) => sectionExplanation.section);
 
-  async function runShowOffTour(tourRunNumber) {
-    const holdKeys = document.querySelector('[data-try-keys]');
-    const visibleReplyLine = document.querySelector('.pane:not([hidden]) .graphite .t') || document.querySelector('.graphite');
-    const replyPane = document.querySelector('.pane:not([hidden]) .graphite') || document.querySelector('.graphite');
-    const firstSentRow = document.querySelector('.sent__lead td');
-    const zeroKilobytesFigure = document.querySelector('.sent .figure');
-    const nothingStatement = document.querySelector('.statement');
-    const lastInstallStep = document.querySelector('.steps li:last-child');
-    const closingDownloadButton = document.querySelector('.close [data-download]');
+  const explainedSections = new Set();
+  let sectionNowExplainedOrLastExplained = null;
 
-    await scrollPageTo(tourRunNumber, heroTitle);
-    buddyCursor.classList.add('is-on');
-    await flyBuddyTo(tourRunNumber, heroTitle);
-    await sayLine(tourRunNumber, 'Hi! I’m Clicky. Mind if I show off a little?', 1400);
-
-    await flyBuddyTo(tourRunNumber, heroDownloadButton);
-    ringAround(heroDownloadButton);
-    await sayLine(tourRunNumber, 'This button gets you me. Ringing it so you don’t miss it.');
-
-    const holdKeysPageRectangle = pageRectangleOf(holdKeys);
-    await flyBuddyTo(tourRunNumber, holdKeys);
-    const notePoint = { x: holdKeysPageRectangle.left + holdKeysPageRectangle.width + 150, y: holdKeysPageRectangle.top - 34 };
-    const heldNote = await writeNote(tourRunNumber, notePoint, 'hold, then just talk');
-    const heldNoteRectangle = pageRectangleOf(heldNote);
-    arrowBetween({ x: heldNoteRectangle.left - 6, y: heldNoteRectangle.top + heldNoteRectangle.height }, { x: holdKeysPageRectangle.left + holdKeysPageRectangle.width - 10, y: holdKeysPageRectangle.top + 6 });
-    await sayLine(tourRunNumber, 'Hold control and option, ask out loud, let go. That’s it.');
+  async function explainSection(sectionExplanation) {
+    explanationRunNumber += 1;
+    const runNumber = explanationRunNumber;
     eraseAllMarks();
-
-    await scrollPageTo(tourRunNumber, replyPane);
-    spotlightOn(replyPane);
-    await flyBuddyTo(tourRunNumber, visibleReplyLine);
-    underlineUnder(visibleReplyLine);
-    await sayLine(tourRunNumber, 'The model answers in lines like this. I turn them into pointing and ink, like right now.', 1800);
-    eraseAllMarks();
-
-    await scrollPageTo(tourRunNumber, firstSentRow);
-    highlightTrailAround(firstSentRow);
-    await flyBuddyTo(tourRunNumber, firstSentRow);
-    await sayLine(tourRunNumber, 'Circle anything while you ask, and I’ll look it up.', 1200);
-    await flyBuddyTo(tourRunNumber, zeroKilobytesFigure);
-    const zeroKilobytesRectangle = pageRectangleOf(zeroKilobytesFigure);
-    checkMarkAt({ x: zeroKilobytesRectangle.left - 44, y: zeroKilobytesRectangle.top - 4 });
-    await sayLine(tourRunNumber, 'And a question like that? I send zero screenshots. Zero bytes.');
-    eraseAllMarks();
-
-    await scrollPageTo(tourRunNumber, nothingStatement);
-    const nothingRectangle = pageRectangleOf(nothingStatement.firstElementChild || nothingStatement);
-    await flyBuddyTo(tourRunNumber, nothingStatement.firstElementChild || nothingStatement);
-    stickyNote({ x: nothingRectangle.left + nothingRectangle.width + 40, y: nothingRectangle.top - 10 }, 'pinky promise');
-    await sayLine(tourRunNumber, 'I run on your ChatGPT plan or your own key. My voice stays on your Mac.');
-
-    const lastStepRectangle = pageRectangleOf(lastInstallStep);
-    await flyBuddyTo(tourRunNumber, lastInstallStep);
-    arrowBetween({ x: lastStepRectangle.left + lastStepRectangle.width * 0.82, y: lastStepRectangle.top - 60 }, { x: lastStepRectangle.left + lastStepRectangle.width * 0.5, y: lastStepRectangle.top + lastStepRectangle.height / 2 }, 'the one tricky bit');
-    await sayLine(tourRunNumber, 'macOS asks once. This step lets me in.');
-    eraseAllMarks();
-
-    await scrollPageTo(tourRunNumber, closingDownloadButton);
-    await flyBuddyTo(tourRunNumber, closingDownloadButton);
-    ringAround(closingDownloadButton);
-    await sayLine(tourRunNumber, 'That’s the tour. Come get me!', 2600);
-    eraseAllMarks();
-  }
-
-  function stopShowOffTour() {
-    if (!isShowOffTourRunning) return;
-    showOffTourRunNumber += 1;
-    isShowOffTourRunning = false;
-    isScrollingForTheTour = false;
-    eraseAllMarks();
-    sayInBuddyPill('');
-    if (tourBar) tourBar.hidden = true;
-  }
-
-  async function startShowOffTour() {
-    stopShowOffTour();
-    showOffTourRunNumber += 1;
-    const tourRunNumber = showOffTourRunNumber;
-    isShowOffTourRunning = true;
-    if (tourBar) tourBar.hidden = false;
+    explainedSections.add(sectionExplanation);
+    sectionNowExplainedOrLastExplained = sectionExplanation;
+    isExplainingASection = true;
     try {
-      await runShowOffTour(tourRunNumber);
-    } catch (tourError) {
-      if (!(tourError instanceof ShowOffTourStopped)) throw tourError;
+      await sectionExplanation.explain(runNumber);
+      await waitDuringExplanation(runNumber, 400);
+    } catch (explanationError) {
+      if (!(explanationError instanceof SectionExplanationInterrupted)) throw explanationError;
+      // Cut short by scrolling on: it can be explained again when it comes back.
+      explainedSections.delete(sectionExplanation);
       return;
     }
-    if (tourRunNumber === showOffTourRunNumber) stopShowOffTour();
+    // Done: the marks stay to read, and the cursor goes back to the mouse.
+    isExplainingASection = false;
+    sayInBuddyPill('');
+    if (hasPointerMovedOnThePage) followThePointerAgain();
   }
 
-  document.querySelectorAll('[data-show-off]').forEach((showOffButton) => {
-    showOffButton.addEventListener('click', startShowOffTour);
-  });
-  document.querySelector('[data-tour-stop]')?.addEventListener('click', stopShowOffTour);
+  // A section is explained once, when it reaches the middle of the screen.
+  // Scrolling on to the next one moves the explanation along with you.
+  const sectionInTheMiddleObserver = new IntersectionObserver((observedEntries) => {
+    observedEntries.forEach((observedEntry) => {
+      if (!observedEntry.isIntersecting) return;
+      const sectionExplanation = sectionExplanations.find((candidate) => candidate.section === observedEntry.target);
+      if (sectionExplanation && !explainedSections.has(sectionExplanation)) explainSection(sectionExplanation);
+    });
+  }, { rootMargin: '-35% 0px -35% 0px' });
 
-  // Like the app, the visitor scrolling or pressing Escape stops the tour.
-  window.addEventListener('wheel', () => { if (!isScrollingForTheTour) stopShowOffTour(); }, { passive: true });
-  window.addEventListener('touchmove', stopShowOffTour, { passive: true });
-  window.addEventListener('keydown', (keyboardEvent) => { if (keyboardEvent.key === 'Escape') stopShowOffTour(); });
+  // The last band can't reach the middle of the screen, so reaching the
+  // bottom of the page counts too.
+  window.addEventListener('scroll', () => {
+    const isAtTheBottomOfThePage = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 8;
+    const lastSectionExplanation = sectionExplanations[sectionExplanations.length - 1];
+    if (isAtTheBottomOfThePage && lastSectionExplanation && !explainedSections.has(lastSectionExplanation)) explainSection(lastSectionExplanation);
+  }, { passive: true });
 
-  // Holding the keys is asking; letting go is when Clicky answers, so it shows off.
+  // Starts beside the headline, then says hi once the page has settled.
+  const heroTitle = document.getElementById('hero-title');
+  if (heroTitle) {
+    const heroTitleRectangle = heroTitle.getBoundingClientRect();
+    buddyCurrentPosition.x = buddyTargetPosition.x = heroTitleRectangle.right + 12;
+    buddyCurrentPosition.y = buddyTargetPosition.y = heroTitleRectangle.top + 20;
+  }
+  requestAnimationFrame(moveBuddyTowardItsTarget);
+  setTimeout(() => {
+    sectionExplanations.forEach((sectionExplanation) => sectionInTheMiddleObserver.observe(sectionExplanation.section));
+  }, 700);
+
+  // Holding the keys is asking: Clicky listens, and on letting go it
+  // explains the part of the page you are on again.
   if (tryKeysButton) {
     let wereTryKeysHeld = false;
     new MutationObserver(() => {
       const areKeysHeldNow = tryKeysButton.classList.contains('is-held');
       buddyLineWhileHolding = areKeysHeldNow ? 'Listening…' : '';
       if (areKeysHeldNow) {
-        stopShowOffTour();
+        explanationRunNumber += 1;
+        isExplainingASection = false;
+        eraseAllMarks();
         buddyCursor.classList.add('is-on');
         sayInBuddyPill(buddyLineWhileHolding);
-      } else if (wereTryKeysHeld) {
-        startShowOffTour();
+      } else if (wereTryKeysHeld && sectionNowExplainedOrLastExplained) {
+        explainSection(sectionNowExplainedOrLastExplained);
       }
       wereTryKeysHeld = areKeysHeldNow;
     }).observe(tryKeysButton, { attributes: true, attributeFilter: ['class'] });
