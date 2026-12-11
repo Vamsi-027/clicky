@@ -116,12 +116,110 @@ document.querySelectorAll('[data-switch]').forEach((switchArea) => {
   });
 });
 
+// ── Drawing sounds ──────────────────────────────────────────────────────────
+// Like the app's "Drawing sounds" switch: a soft pen scratch while a line is
+// drawn, a tick as a note is written, a pop for a sticky note and a low hum
+// for the spotlight. Made with Web Audio (no sound files to ship), quiet, and
+// only after the visitor clicks or presses a key, since browsers keep pages
+// silent until then. The switch in the top bar turns them off and is remembered.
+const clickyPenSounds = (() => {
+  const soundPreferenceStorageKey = 'clickyDrawingSoundsOn';
+  const soundToggleButton = document.querySelector('[data-sound-toggle]');
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  let audioContext = null;
+  let areSoundsOn = true;
+  try { areSoundsOn = localStorage.getItem(soundPreferenceStorageKey) !== 'off'; } catch { /* storage blocked: keep the default */ }
+
+  function showSoundSwitchState() {
+    if (!soundToggleButton) return;
+    soundToggleButton.setAttribute('aria-pressed', String(areSoundsOn));
+    soundToggleButton.textContent = areSoundsOn ? 'Sound on' : 'Sound off';
+  }
+  showSoundSwitchState();
+
+  function unlockAudioAfterAGesture() {
+    if (!AudioContextClass) return;
+    if (!audioContext) audioContext = new AudioContextClass();
+    if (audioContext.state === 'suspended') audioContext.resume();
+  }
+  ['pointerdown', 'keydown', 'touchend'].forEach((gestureEventName) => {
+    window.addEventListener(gestureEventName, unlockAudioAfterAGesture, { passive: true });
+  });
+
+  if (soundToggleButton) {
+    soundToggleButton.addEventListener('click', () => {
+      areSoundsOn = !areSoundsOn;
+      try { localStorage.setItem(soundPreferenceStorageKey, areSoundsOn ? 'on' : 'off'); } catch { /* storage blocked */ }
+      showSoundSwitchState();
+      if (areSoundsOn) playTick();
+    });
+  }
+
+  function canPlayNow() {
+    return areSoundsOn && audioContext && audioContext.state === 'running';
+  }
+
+  function makeNoiseBuffer(lengthInSeconds) {
+    const noiseBuffer = audioContext.createBuffer(1, Math.ceil(audioContext.sampleRate * lengthInSeconds), audioContext.sampleRate);
+    const noiseSamples = noiseBuffer.getChannelData(0);
+    for (let sampleIndex = 0; sampleIndex < noiseSamples.length; sampleIndex += 1) noiseSamples[sampleIndex] = Math.random() * 2 - 1;
+    return noiseBuffer;
+  }
+
+  // A felt-tip on paper: band-passed noise whose loudness wobbles like a
+  // hand moving the pen, fading in and out over the stroke.
+  function playPenScratch(strokeDurationInMilliseconds) {
+    if (!canPlayNow()) return;
+    const strokeSeconds = Math.max(0.15, strokeDurationInMilliseconds / 1000);
+    const startTime = audioContext.currentTime;
+    const noiseSource = audioContext.createBufferSource();
+    noiseSource.buffer = makeNoiseBuffer(strokeSeconds);
+    const paperFilter = audioContext.createBiquadFilter();
+    paperFilter.type = 'bandpass';
+    paperFilter.frequency.value = 3200;
+    paperFilter.Q.value = 0.9;
+    const strokeVolume = audioContext.createGain();
+    strokeVolume.gain.setValueAtTime(0, startTime);
+    strokeVolume.gain.linearRampToValueAtTime(0.05, startTime + 0.04);
+    const wobbleSteps = Math.floor(strokeSeconds / 0.07);
+    for (let wobbleIndex = 1; wobbleIndex < wobbleSteps; wobbleIndex += 1) {
+      strokeVolume.gain.linearRampToValueAtTime(0.025 + Math.random() * 0.035, startTime + wobbleIndex * 0.07);
+    }
+    strokeVolume.gain.linearRampToValueAtTime(0, startTime + strokeSeconds);
+    noiseSource.connect(paperFilter).connect(strokeVolume).connect(audioContext.destination);
+    noiseSource.start(startTime);
+  }
+
+  function playTone(startFrequency, endFrequency, lengthInSeconds, peakVolume, waveShape = 'sine') {
+    if (!canPlayNow()) return;
+    const startTime = audioContext.currentTime;
+    const toneOscillator = audioContext.createOscillator();
+    toneOscillator.type = waveShape;
+    toneOscillator.frequency.setValueAtTime(startFrequency, startTime);
+    toneOscillator.frequency.exponentialRampToValueAtTime(endFrequency, startTime + lengthInSeconds);
+    const toneVolume = audioContext.createGain();
+    toneVolume.gain.setValueAtTime(0, startTime);
+    toneVolume.gain.linearRampToValueAtTime(peakVolume, startTime + 0.008);
+    toneVolume.gain.exponentialRampToValueAtTime(0.0001, startTime + lengthInSeconds);
+    toneOscillator.connect(toneVolume).connect(audioContext.destination);
+    toneOscillator.start(startTime);
+    toneOscillator.stop(startTime + lengthInSeconds + 0.02);
+  }
+
+  function playTick() { playTone(2400 + Math.random() * 300, 1800, 0.04, 0.05); }
+  function playPop() { playTone(620, 240, 0.12, 0.12); }
+  function playSpotlightHum() { playTone(180, 150, 0.45, 0.07, 'triangle'); }
+
+  return { playPenScratch, playTick, playPop, playSpotlightHum };
+})();
+
 // ── One reveal: the marks draw themselves in as each item scrolls in ────────
 if ('IntersectionObserver' in window) {
   const revealObserver = new IntersectionObserver((observedEntries) => {
     observedEntries.forEach((observedEntry) => {
       if (!observedEntry.isIntersecting) return;
       observedEntry.target.classList.add('is-in');
+      if (observedEntry.target.classList.contains('ink')) clickyPenSounds.playPenScratch(900);
       revealObserver.unobserve(observedEntry.target);
     });
   }, { rootMargin: '0px 0px -15% 0px' });
@@ -259,6 +357,7 @@ if (canShowBuddyCursor) {
     markPath.getBoundingClientRect();
     markPath.style.transition = `stroke-dashoffset ${drawDurationInMilliseconds}ms cubic-bezier(0.3, 0.7, 0.4, 1)`;
     requestAnimationFrame(() => { markPath.style.strokeDashoffset = '0'; });
+    clickyPenSounds.playPenScratch(drawDurationInMilliseconds);
     return markPath;
   }
 
@@ -314,6 +413,7 @@ if (canShowBuddyCursor) {
     placeMarkElement(writtenNote, { left: pagePoint.x, top: pagePoint.y });
     for (let letterCount = 1; letterCount <= noteText.length; letterCount += 1) {
       writtenNote.textContent = noteText.slice(0, letterCount);
+      if (noteText[letterCount - 1] !== ' ') clickyPenSounds.playTick();
       await waitDuringExplanation(runNumber, 45);
     }
     return writtenNote;
@@ -323,6 +423,7 @@ if (canShowBuddyCursor) {
     const stickyNoteMark = document.createElement('div');
     stickyNoteMark.className = 'mark mark--sticky';
     stickyNoteMark.textContent = noteText;
+    clickyPenSounds.playPop();
     return placeMarkElement(stickyNoteMark, { left: pagePoint.x, top: pagePoint.y });
   }
 
@@ -337,6 +438,7 @@ if (canShowBuddyCursor) {
   function spotlightOn(element) {
     const spotlightMark = document.createElement('div');
     spotlightMark.className = 'mark mark--spotlight';
+    clickyPenSounds.playSpotlightHum();
     return placeMarkElement(spotlightMark, pageRectangleOf(element, 14));
   }
 

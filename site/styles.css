@@ -41,6 +41,10 @@ h1, h2, h3 { font-family: var(--font-display); font-weight: var(--display-weight
 .slab__links { display: flex; gap: var(--space-lg); margin: 0; padding: 0; list-style: none; }
 .slab__links a { color: var(--color-ink-2); font: 500 var(--text-sm)/1 var(--font-display); text-decoration: none; }
 .slab__links a:hover { color: var(--color-accent); }
+.sound-toggle { min-height: 32px; padding: 0 var(--space-sm); border: var(--rule-hair) solid var(--color-rule-2); border-radius: var(--radius-pill); background: var(--color-paper); color: var(--color-ink-2); font: 500 var(--text-sm)/1 var(--font-display); cursor: pointer; transition: color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out); }
+.sound-toggle:hover { color: var(--color-accent); border-color: var(--color-accent-2); }
+.sound-toggle:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.sound-toggle[aria-pressed="false"] { color: var(--color-muted); }
 
 /* ── Hero: Counter (the download and the clip, side by side) ── */
 .hero { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--space-xl); align-items: center; padding-block: var(--space-xl); }
