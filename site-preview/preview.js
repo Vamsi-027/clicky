@@ -169,3 +169,36 @@ holdKeysButton?.addEventListener('pointerdown', pressHoldKeys);
 ['pointerup', 'pointerleave'].forEach((eventName) => holdKeysButton?.addEventListener(eventName, releaseHoldKeys));
 window.addEventListener('keydown', (keyEvent) => { if (keyEvent.ctrlKey && keyEvent.altKey) pressHoldKeys(); });
 window.addEventListener('keyup', (keyEvent) => { if (keyEvent.key === 'Control' || keyEvent.key === 'Alt') releaseHoldKeys(); });
+
+// ── Nav: a white puck slides under the hovered or current link ──
+const navLinkList = document.querySelector('[data-nav-links]');
+const navPuck = document.querySelector('[data-nav-puck]');
+const headerBar = document.querySelector('[data-bar]');
+let currentNavLink = null;
+function movePuckTo(navLink) {
+  if (!navLink) { navPuck.style.opacity = '0'; return; }
+  const listRectangle = navLinkList.parentElement.getBoundingClientRect();
+  const linkRectangle = navLink.getBoundingClientRect();
+  navPuck.style.width = `${linkRectangle.width}px`;
+  navPuck.style.translate = `${linkRectangle.left - listRectangle.left}px 0`;
+  navPuck.style.opacity = '1';
+}
+navLinkList?.querySelectorAll('a').forEach((navLink) => {
+  navLink.addEventListener('pointerenter', () => movePuckTo(navLink));
+  navLink.addEventListener('focus', () => movePuckTo(navLink));
+});
+navLinkList?.addEventListener('pointerleave', () => movePuckTo(currentNavLink));
+const sectionsInTheNav = [...navLinkList.querySelectorAll('a[href^="#"]')].map((navLink) => ({ navLink, section: document.querySelector(navLink.getAttribute('href')) }));
+function markCurrentSection() {
+  headerBar.dataset.scrolled = String(window.scrollY > 8);
+  let sectionNow = null;
+  sectionsInTheNav.forEach((entry) => { if (entry.section && entry.section.getBoundingClientRect().top < window.innerHeight * 0.4) sectionNow = entry; });
+  const navLinkNow = sectionNow ? sectionNow.navLink : null;
+  if (navLinkNow === currentNavLink) return;
+  currentNavLink?.removeAttribute('aria-current');
+  currentNavLink = navLinkNow;
+  currentNavLink?.setAttribute('aria-current', 'true');
+  if (!navLinkList.matches(':hover')) movePuckTo(currentNavLink);
+}
+window.addEventListener('scroll', markCurrentSection, { passive: true });
+markCurrentSection();
