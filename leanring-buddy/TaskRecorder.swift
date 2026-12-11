@@ -486,20 +486,37 @@ final class TaskRecorder {
         guard !isRecording else { return }
         isRecording = true
 
-        mouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] mouseEvent in
+        mouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .leftMouseUp, .rightMouseUp]) { [weak self] mouseEvent in
+            let isMouseUp = mouseEvent.type == .leftMouseUp || mouseEvent.type == .rightMouseUp
             let isRightClick = mouseEvent.type == .rightMouseDown || mouseEvent.modifierFlags.contains(.control)
             let clickCount = mouseEvent.clickCount
+            let heldModifierKeysText = RecordedKeyDescription.heldModifierKeysText(
+                hasControl: mouseEvent.modifierFlags.contains(.control),
+                hasOption: mouseEvent.modifierFlags.contains(.option),
+                hasShift: mouseEvent.modifierFlags.contains(.shift),
+                hasCommand: mouseEvent.modifierFlags.contains(.command)
+            )
             // NSEvent.mouseLocation is AppKit (bottom-left origin); the
             // CGEvent location is the Core Graphics point Accessibility uses.
             let clickPointInCoreGraphicsCoordinates = mouseEvent.cgEvent?.location ?? .zero
             // Global monitors run on the main thread; handle the click now
             // so the window list is read before the app reacts much.
             MainActor.assumeIsolated {
-                self?.recordClick(
-                    atCoreGraphicsPoint: clickPointInCoreGraphicsCoordinates,
-                    isRightClick: isRightClick,
-                    clickCount: clickCount
-                )
+                if isMouseUp {
+                    self?.recordMouseUpIfItChoseAMenuItem(
+                        atCoreGraphicsPoint: clickPointInCoreGraphicsCoordinates,
+                        heldModifierKeysText: heldModifierKeysText
+                    )
+                } else {
+                    self?.lastMouseDownPointInCoreGraphicsCoordinates = clickPointInCoreGraphicsCoordinates
+                    self?.recordClick(
+                        atCoreGraphicsPoint: clickPointInCoreGraphicsCoordinates,
+                        isRightClick: isRightClick,
+                        clickCount: clickCount,
+                        heldModifierKeysText: heldModifierKeysText,
+                        wasChosenByReleasingMouse: false
+                    )
+                }
             }
         }
 
@@ -628,7 +645,40 @@ final class TaskRecorder {
 
     // MARK: Clicks
 
-    private func recordClick(atCoreGraphicsPoint clickPoint: CGPoint, isRightClick: Bool, clickCount: Int) {
+    /// Where the last mouse button went down, to tell a press-drag-release
+    /// through a menu from a plain click.
+    private var lastMouseDownPointInCoreGraphicsCoordinates: CGPoint?
+
+    /// Press on a file, drag into the menu that opens, let go on an item:
+    /// the item is chosen on mouse up, with no click of its own. Recorded
+    /// as a menu choice when the button is released inside an open menu,
+    /// away from where it went down.
+    private func recordMouseUpIfItChoseAMenuItem(atCoreGraphicsPoint releasePoint: CGPoint, heldModifierKeysText: String?) {
+        guard isRecording, let mouseDownPoint = lastMouseDownPointInCoreGraphicsCoordinates else { return }
+        lastMouseDownPointInCoreGraphicsCoordinates = nil
+        let distanceFromMouseDown = hypot(releasePoint.x - mouseDownPoint.x, releasePoint.y - mouseDownPoint.y)
+        guard distanceFromMouseDown > 6 else { return }
+        let isReleasedInsideOpenMenu = OnScreenWindowList.currentWindows().contains(where: {
+            $0.windowLayer == OnScreenWindowList.popUpMenuWindowLayer && $0.frameOnScreen.contains(releasePoint)
+        })
+        guard isReleasedInsideOpenMenu else { return }
+        print("🎬 Task recording: a menu item was chosen by letting go of the mouse")
+        recordClick(
+            atCoreGraphicsPoint: releasePoint,
+            isRightClick: false,
+            clickCount: 1,
+            heldModifierKeysText: heldModifierKeysText,
+            wasChosenByReleasingMouse: true
+        )
+    }
+
+    private func recordClick(
+        atCoreGraphicsPoint clickPoint: CGPoint,
+        isRightClick: Bool,
+        clickCount: Int,
+        heldModifierKeysText: String?,
+        wasChosenByReleasingMouse: Bool
+    ) {
         guard isRecording else { return }
         finishTypingRun()
 
@@ -675,9 +725,13 @@ final class TaskRecorder {
             )
             clickEvent.clickCount = clickCount
             clickEvent.clickPointOnScreen = clickPoint
+            clickEvent.heldModifierKeys = heldModifierKeysText
+            if wasChosenByReleasingMouse {
+                clickEvent.wasChosenByReleasingMouse = true
+            }
             // A click inside a menu that was already open is choosing a
             // menu item, even when Accessibility couldn't name it.
-            clickEvent.clickedInsideOpenMenu = windowsBeforeClick.contains(where: {
+            clickEvent.clickedInsideOpenMenu = wasChosenByReleasingMouse || windowsBeforeClick.contains(where: {
                 $0.windowLayer == OnScreenWindowList.popUpMenuWindowLayer && $0.frameOnScreen.contains(clickPoint)
             })
             if clickEvent.applicationName == nil {

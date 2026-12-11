@@ -126,6 +126,24 @@ struct TaskRecordingTests {
         #expect(prompt.contains("a click inside the menu the previous step opened"))
     }
 
+    @Test func heldKeysAreNamedInTheStep() {
+        var shiftClick = makeClick(on: makeButtonTarget(named: "Convert"), at: 1)
+        shiftClick.heldModifierKeys = RecordedKeyDescription.heldModifierKeysText(hasControl: false, hasOption: false, hasShift: true, hasCommand: false)
+        var releasedInMenu = makeClick(on: nil, at: 2)
+        releasedInMenu.clickedInsideOpenMenu = true
+        releasedInMenu.wasChosenByReleasingMouse = true
+        releasedInMenu.heldModifierKeys = "⇧"
+        var controlRightClick = RecordedTaskEvent(kind: .rightClick, secondsSinceStart: 3, applicationName: "Finder")
+        controlRightClick.heldModifierKeys = "⌃"
+        let steps = RecordedTaskStepBuilder.buildSteps(from: [shiftClick, releasedInMenu, controlRightClick])
+        #expect(steps[0].instruction == "Hold Shift and click the \"Convert\" button in Xcode")
+        #expect(steps[1].instruction == "Hold Shift and choose an item in the menu that opened in Xcode")
+        #expect(steps[2].instruction == "Right-click at the spot shown in Finder to open its menu")
+        let prompt = RecordedTaskCleanUp.userPrompt(spokenRequestToStart: nil, steps: steps)
+        #expect(prompt.contains("[keys held during the click: ⇧]"))
+        #expect(prompt.contains("letting go"))
+    }
+
     @Test func textFieldsWithoutANameUseTheirLabel() {
         let branchField = RecordedControlTarget(role: "AXTextField", anchorLabelText: "Branch name", accessibilityPath: [])
         #expect(branchField.descriptionForPeople == "the field next to \"Branch name\"")

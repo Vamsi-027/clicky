@@ -177,6 +177,12 @@ nonisolated struct RecordedTaskEvent: Codable, Equatable, Sendable {
     /// The click was inside a menu that was open before it: choosing a
     /// menu item.
     var clickedInsideOpenMenu: Bool?
+    /// Modifier keys held during the click, like "⇧" or "⌥", which change
+    /// what a click does (and which menu items show).
+    var heldModifierKeys: String?
+    /// The menu item was chosen by pressing, dragging into the menu and
+    /// letting go, not by a separate click.
+    var wasChosenByReleasingMouse: Bool?
     var afterClick: RecordedAfterClickObservation?
     /// True when the click was in a window on the never send list or a
     /// private window: only the app name is kept.
@@ -222,6 +228,8 @@ nonisolated struct RecordedTaskStep: Codable, Equatable, Sendable, Identifiable 
     /// Where the click landed on screen, for steps Accessibility couldn't name.
     var clickPointOnScreen: CGPoint?
     var clickedInsideOpenMenu: Bool?
+    var heldModifierKeys: String?
+    var wasChosenByReleasingMouse: Bool?
     /// What the user said about this step while recording.
     var noteText: String?
     /// The value is different every run (a branch name, a date): replay
@@ -339,6 +347,8 @@ nonisolated enum RecordedTaskStepBuilder {
                 typedCharacterCount: recordedEvent.typedCharacterCount,
                 clickPointOnScreen: recordedEvent.clickPointOnScreen,
                 clickedInsideOpenMenu: recordedEvent.clickedInsideOpenMenu,
+                heldModifierKeys: recordedEvent.heldModifierKeys,
+                wasChosenByReleasingMouse: recordedEvent.wasChosenByReleasingMouse,
                 clickCropFileName: recordedEvent.clickCropFileName,
                 windowThumbnailFileName: recordedEvent.windowThumbnailFileName
             )
@@ -392,7 +402,7 @@ nonisolated enum RecordedTaskStepBuilder {
             if recordedEvent.wasInWindowLeftOutOfCapture {
                 return "Click in \(recordedEvent.applicationName ?? "a private window")"
             }
-            let verb: String
+            var verb: String
             if kind == .rightClick {
                 verb = "Right-click"
             } else if (clickCount ?? 1) >= 2 {
@@ -400,19 +410,27 @@ nonisolated enum RecordedTaskStepBuilder {
             } else {
                 verb = "Click"
             }
+            // "Hold Shift and click…": the held keys matter to replay.
+            let heldKeyNames = RecordedKeyDescription.heldModifierKeyNames(
+                fromSymbols: recordedEvent.heldModifierKeys,
+                leavingOutControlForRightClick: kind == .rightClick
+            )
+            if !heldKeyNames.isEmpty {
+                verb = "Hold \(heldKeyNames.joined(separator: " and ")) and \(verb.lowercased())"
+            }
             guard let target else {
                 if recordedEvent.clickedInsideOpenMenu == true {
-                    return "Choose an item in the menu that opened\(applicationSuffix)"
+                    return "\(heldKeyNames.isEmpty ? "Choose" : verb.replacingOccurrences(of: " click", with: " choose")) an item in the menu that opened\(applicationSuffix)"
                 }
                 if kind == .rightClick {
-                    return "Right-click at the spot shown\(applicationSuffix) to open its menu"
+                    return "\(verb) at the spot shown\(applicationSuffix) to open its menu"
                 }
                 return "\(verb) at the spot shown\(applicationSuffix)"
             }
             if recordedEvent.clickedInsideOpenMenu == true, target.role != "AXMenuItem" {
                 // Accessibility answered after the menu closed, so it named
                 // what was under the menu, not the item.
-                return "Choose an item in the menu that opened\(applicationSuffix)"
+                return "\(heldKeyNames.isEmpty ? "Choose" : verb.replacingOccurrences(of: " click", with: " choose")) an item in the menu that opened\(applicationSuffix)"
             }
             return "\(verb) \(target.descriptionForPeople)\(applicationSuffix)"
         case .shortcut:
@@ -488,6 +506,24 @@ nonisolated enum RecordedKeyDescription {
         if hasShift { modifierSymbols += "⇧" }
         if hasCommand { modifierSymbols += "⌘" }
         return modifierSymbols + keyName
+    }
+
+    /// "⌃⇧" for the keys held during a click; nil when none.
+    static func heldModifierKeysText(hasControl: Bool, hasOption: Bool, hasShift: Bool, hasCommand: Bool) -> String? {
+        let symbols = shortcutText(keyName: "", hasControl: hasControl, hasOption: hasOption, hasShift: hasShift, hasCommand: hasCommand)
+        return symbols.isEmpty ? nil : symbols
+    }
+
+    /// ["Shift", "Option"] from "⌥⇧". Control is left out of a right-click,
+    /// since Control-click is how a right-click is made.
+    static func heldModifierKeyNames(fromSymbols symbols: String?, leavingOutControlForRightClick: Bool) -> [String] {
+        guard let symbols else { return [] }
+        var keyNames: [String] = []
+        if symbols.contains("⌃") && !leavingOutControlForRightClick { keyNames.append("Control") }
+        if symbols.contains("⌥") { keyNames.append("Option") }
+        if symbols.contains("⇧") { keyNames.append("Shift") }
+        if symbols.contains("⌘") { keyNames.append("Command") }
+        return keyNames
     }
 
     /// The key's own name for a shortcut: a named key, else the letter
@@ -656,6 +692,12 @@ nonisolated enum RecordedTaskCleanUp {
         }
         if step.kind == .typing, let typedCharacterCount = step.typedCharacterCount {
             stepParts.append("[\(typedCharacterCount) characters typed]")
+        }
+        if let heldModifierKeys = step.heldModifierKeys, !heldModifierKeys.isEmpty {
+            stepParts.append("[keys held during the click: \(heldModifierKeys)]")
+        }
+        if step.wasChosenByReleasingMouse == true {
+            stepParts.append("[chosen by pressing, dragging into the menu and letting go]")
         }
         if step.clickedInsideOpenMenu == true {
             stepParts.append("[a click inside the menu the previous step opened; the item's name wasn't readable]")
