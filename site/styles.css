@@ -69,19 +69,7 @@ h1, h2, h3 { font-family: var(--font-display); font-weight: var(--display-weight
 .demo.is-empty video { display: none; }
 .demo__empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--color-muted); font: 500 var(--text-sm)/1 var(--font-display); }
 
-/* ── Questions and answers ────────────────────────────── */
-.qa { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--space-xl); align-items: start; padding-block: var(--space-xl); border-top: var(--rule-hair) solid var(--color-rule); }
-.qa h2 { max-width: 16ch; font-size: var(--text-question); }
-.qa__lead { max-width: 36ch; margin-top: var(--space-sm); color: var(--color-ink-2); font-size: var(--text-lg); line-height: 1.5; }
-
-
-html:not(.js) 
-
-.steps { counter-reset: step; display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
-.steps li { counter-increment: step; display: flex; align-items: center; gap: var(--space-md); padding-block: var(--space-sm); border-top: var(--rule-hair) solid var(--color-rule); color: var(--color-ink); font-size: var(--text-md); }
-.steps li:last-child { border-bottom: var(--rule-hair) solid var(--color-rule); }
-.steps li::before { content: counter(step); flex-shrink: 0; display: inline-grid; place-items: center; width: 26px; height: 26px; border: var(--rule-hair) solid var(--color-rule-2); border-radius: 6px; background: var(--color-key-face); box-shadow: 0 2px 0 0 var(--color-key-edge); font: 500 var(--text-xs)/1 var(--font-display); }
-
+/* ── Closing band ─────────────────────────────────────── */
 .close { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-lg); margin-bottom: var(--space-xl); padding: var(--space-xl); border-radius: var(--radius-card); background: var(--color-accent); }
 .close h2 { color: var(--color-accent-ink); font-size: var(--text-section); }
 .key--light { background: var(--color-paper); border-color: var(--color-paper-3); color: var(--color-accent-deep); font-weight: 600; box-shadow: var(--shadow-key-accent); }
@@ -126,10 +114,8 @@ html:not(.js)
 
 /* ── Smaller screens ──────────────────────────────────── */
 @media (max-width: 60rem) {
-  .slab__links li:not(:last-child) { display: none; }
-  .hero, .qa { grid-template-columns: minmax(0, 1fr); }
+  .hero { grid-template-columns: minmax(0, 1fr); }
   .demo { aspect-ratio: 16 / 9; }
-  .qa { gap: var(--space-md); }
 }
 @media (max-width: 40rem) {
   .close { padding: var(--space-lg); }

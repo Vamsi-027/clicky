@@ -450,16 +450,6 @@ if (canShowBuddyCursor) {
       },
     },
     {
-      section: document.getElementById('install'),
-      async explain(runNumber) {
-        const lastInstallStep = document.querySelector('.steps li:last-child');
-        const lastStepRectangle = pageRectangleOf(lastInstallStep);
-        await pointBuddyAt(runNumber, lastInstallStep);
-        arrowBetween({ x: lastStepRectangle.left + lastStepRectangle.width * 0.82, y: lastStepRectangle.top - 60 }, { x: lastStepRectangle.left + lastStepRectangle.width * 0.5, y: lastStepRectangle.top + lastStepRectangle.height / 2 }, 'the one tricky bit');
-        await sayLine(runNumber, 'macOS asks once. This step lets me in.');
-      },
-    },
-    {
       section: document.querySelector('.close'),
       async explain(runNumber) {
         const closingDownloadButton = document.querySelector('.close [data-download]');
@@ -523,7 +513,15 @@ if (canShowBuddyCursor) {
     isExplainingASection = false;
     sayInBuddyPill('');
     if (hasPointerMovedOnThePage) followThePointerAgain();
+    askForSectionsAlreadyOnAPageThatCannotScrollFurther();
     explainNextWaitingSection();
+  }
+
+  // When the whole page fits (or it is already scrolled to the end), the
+  // later sections never reach the middle, so they take their turn now.
+  function askForSectionsAlreadyOnAPageThatCannotScrollFurther() {
+    const isAtTheBottomOfThePage = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 8;
+    if (isAtTheBottomOfThePage) sectionExplanations.filter(isSectionOnScreen).forEach(askToExplainSection);
   }
 
   function stopTheCurrentExplanation() {
@@ -557,8 +555,7 @@ if (canShowBuddyCursor) {
   // the bottom asks for every section still on screen.
   window.addEventListener('scroll', () => {
     const isAtTheBottomOfThePage = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 8;
-    if (!isAtTheBottomOfThePage) return;
-    sectionExplanations.filter(isSectionOnScreen).forEach(askToExplainSection);
+    if (isAtTheBottomOfThePage) askForSectionsAlreadyOnAPageThatCannotScrollFurther();
   }, { passive: true });
 
   // Starts beside the headline, then says hi once the page has settled.
