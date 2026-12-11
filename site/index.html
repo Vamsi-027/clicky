@@ -3,156 +3,252 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Clicky for Mac: ask your screen out loud</title>
-<meta name="description" content="Clicky is a free, open source Mac menu bar helper. Hold control and option, ask out loud, and a blue cursor talks, points and draws you to the answer.">
-<meta property="og:title" content="Clicky for Mac">
-<meta property="og:description" content="Hold control and option, ask out loud, and a blue cursor talks, points and draws you to the answer.">
+<title>Clicky for Mac: your Mac’s tiny blue know-it-all</title>
+<meta name="description" content="Clicky is a free, open source Mac menu bar helper. Hold control and option, ask out loud, and a small blue cursor points, draws and talks you to the answer.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,750&family=Caveat:wght@600&family=Figtree:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
 <script>document.documentElement.classList.add('js');</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 
-<header class="slab">
-  <div class="container slab__inner">
+<header class="bar" data-bar>
+  <div class="container bar__inner">
     <a class="wordmark" href="#top" aria-label="Clicky, back to the top">
-      <svg class="cursor-mark" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5 18 16.5H2Z"/></svg>
-      <span>Clicky</span>
+      <svg class="wordmark__mascot" viewBox="0 0 120 120" aria-hidden="true">
+        <path class="mascot__body" d="M60 14 104 96H16Z"/>
+        <g class="mascot__eyes"><circle cx="48" cy="70" r="11"/><circle cx="72" cy="70" r="11"/><circle class="mascot__pupil" data-pupil cx="48" cy="70" r="5"/><circle class="mascot__pupil" data-pupil cx="72" cy="70" r="5"/></g>
+      </svg>
+      <span>clicky</span>
     </a>
-    <nav aria-label="Main">
-      <ul class="slab__links">
-        <li><a href="#what">What it does</a></li>
+    <nav class="bar__nav" aria-label="Main">
+      <ul class="bar__links" data-nav-links>
+        <li><a href="#what">Tricks</a></li>
+        <li><a href="#teach">Teach it</a></li>
         <li><a href="#privacy">Privacy</a></li>
         <li><a href="https://github.com/Vamsi-027/clicky">GitHub</a></li>
       </ul>
+      <span class="bar__puck" data-nav-puck aria-hidden="true"></span>
     </nav>
-    <button class="sound-toggle" type="button" data-sound-toggle aria-pressed="true" aria-label="Drawing sounds" title="Turn drawing sounds off">
-      <svg class="sound-toggle__on" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" stroke="currentColor" stroke-linejoin="round" stroke-width="1.5"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"/></svg>
-      <svg class="sound-toggle__off" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" stroke="currentColor" stroke-linejoin="round" stroke-width="1.5"/><path d="M16 9.5l5 5M21 9.5l-5 5" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"/></svg>
-    </button>
+    <div class="bar__end">
+      <button class="icon-key" type="button" data-sound-toggle aria-pressed="true" aria-label="Drawing sounds" title="Turn drawing sounds off">
+        <svg class="icon-key__on" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" stroke="currentColor" stroke-linejoin="round" stroke-width="1.5"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"/></svg>
+        <svg class="icon-key__off" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" stroke="currentColor" stroke-linejoin="round" stroke-width="1.5"/><path d="M16 9.5l5 5M21 9.5l-5 5" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"/></svg>
+      </button>
+      <a class="key key--primary key--small" data-download href="https://github.com/Vamsi-027/clicky/releases/latest">Get it free</a>
+    </div>
   </div>
 </header>
 
 <main id="main">
 
-  <section class="hero container" id="top" aria-labelledby="hero-title">
-    <div class="hero__text">
-      <h1 id="hero-title">Ask your screen <span class="ink ink--ring ink--late" data-reveal>out loud<svg viewBox="0 0 200 60" preserveAspectRatio="none" aria-hidden="true"><path d="M16 36 C 8 16, 70 4, 122 6 C 172 8, 197 22, 190 39 C 183 55, 118 58, 68 55 C 28 52, 4 43, 12 28 C 18 18, 44 10, 70 9"/></svg></span></h1>
-      <p class="hero__lead">Clicky looks, then talks, points and draws you to the answer.</p>
-      <div class="hero__keys">
-        <a class="key key--primary key--large" data-download href="https://github.com/Vamsi-027/clicky/releases/latest">Download for Mac</a>
+  <section class="hero" id="top" aria-labelledby="hero-title">
+    <div class="container hero__grid">
+      <div class="hero__text">
+        <h1 id="hero-title">Your Mac’s tiny blue know-it-all</h1>
+        <p class="lead">Hold two keys, ask out loud, and it shows you.</p>
+        <div class="hero__actions">
+          <a class="key key--primary key--large" data-download href="https://github.com/Vamsi-027/clicky/releases/latest">Download for Mac</a>
+          <p class="hero__terms" data-release-meta>Free and open source. macOS 14.2 or later.</p>
+        </div>
+        <div class="plans">
+          <p class="plans__one"><strong>Sign in with ChatGPT</strong><span>Your Plus or Pro plan. No key needed.</span></p>
+          <p class="plans__one"><strong>Bring your own key</strong><span>OpenAI, Claude or Gemini.</span></p>
+        </div>
+        <div class="hold">
+          <button class="hold__keys" type="button" data-try-keys aria-labelledby="hold-status">
+            <kbd class="cap"><span class="cap__glyph">⌃</span><span class="cap__name">control</span></kbd>
+            <kbd class="cap"><span class="cap__glyph">⌥</span><span class="cap__name">option</span></kbd>
+          </button>
+          <p class="hold__status" id="hold-status" role="status" data-try-status>Hold these and talk. Go on, I’m listening.</p>
+        </div>
       </div>
-      <div class="hero__plans">
-        <p class="hero__plan" data-plan="chatgpt"><strong>Sign in with ChatGPT</strong><span>Use your Plus or Pro plan. No key needed.</span></p>
-        <p class="hero__plan" data-plan="key"><strong>Bring your own key</strong><span>Paste an OpenAI, Claude or Gemini API key.</span></p>
-      </div>
-      <p class="hero__terms" data-release-meta>Free and open source. macOS 14.2 or later.</p>
-      <div class="hold">
-        <p class="hold__label" id="hold-label">Then hold</p>
-        <button class="hold__keys" type="button" data-try-keys aria-labelledby="hold-label hold-status">
-          <kbd class="cap"><span class="cap__glyph">⌃</span><span class="cap__name">control</span></kbd>
-          <kbd class="cap"><span class="cap__glyph">⌥</span><span class="cap__name">option</span></kbd>
-        </button>
-        <p class="hold__status" id="hold-status" role="status" data-try-status>and ask. Try it here, then let go.</p>
+
+      <div class="desk" data-desk aria-label="Clicky helping on a sample screen">
+        <p class="desk__ask">“Where do I export this as a PDF?”</p>
+        <div class="desk__doc">
+          <div class="desk__toolbar">
+            <span class="desk__tool">Share</span>
+            <span class="desk__tool" data-spot="export">Export as PDF</span>
+            <span class="desk__tool">Print</span>
+          </div>
+          <p class="desk__title">Trip budget, final final v3</p>
+          <ul class="desk__rows">
+            <li><span>Flights</span><span class="num">$412</span></li>
+            <li><span>Hotel, 3 nights</span><span class="num">$486</span></li>
+            <li data-spot="total"><span>Snacks (be honest)</span><span class="num">$1,240</span></li>
+          </ul>
+        </div>
+        <div class="desk__ink" data-desk-ink aria-hidden="true"></div>
+        <div class="mascot" data-mascot aria-hidden="true">
+          <svg viewBox="0 0 120 120">
+            <path class="mascot__body" d="M60 14 104 96H16Z"/>
+            <g class="mascot__eyes" data-eyes>
+              <circle cx="48" cy="70" r="9"/><circle cx="72" cy="70" r="9"/>
+              <circle class="mascot__pupil" data-pupil cx="48" cy="70" r="4.2"/><circle class="mascot__pupil" data-pupil cx="72" cy="70" r="4.2"/>
+            </g>
+          </svg>
+          <span class="mascot__line" data-mascot-line>Hi! Ask me anything.</span>
+        </div>
       </div>
     </div>
-    <figure class="demo cut" data-slot="demo" data-alt="Clicky answering a question out loud while it circles a button on screen">
-      <video data-demo-video controls muted playsinline preload="metadata" src="media/clicky-demo.mp4"></video>
-      <figcaption class="demo__empty" data-keep>The demo clip goes here.</figcaption>
-    </figure>
   </section>
 
-  <section class="feature container" id="what" aria-labelledby="f-point">
-    <div class="feature__text">
-      <h2 id="f-point">Points at the exact button</h2>
-      <p class="feature__lead">Ask where something is. The cursor flies there and snaps onto the real control, not a guess.</p>
-    </div>
-    <div class="stage cut" data-stage="point">
-      <p class="stage__ask">“Where do I export this as a PDF?”</p>
-      <div class="stage__toolbar">
-        <span class="chip-key">Share</span>
-        <span class="chip-key" data-target="export">Export as PDF</span>
-        <span class="chip-key">Print</span>
-        <span class="chip-key">Duplicate</span>
-      </div>
-    </div>
-  </section>
-
-  <section class="feature container" aria-labelledby="f-draw">
-    <div class="feature__text">
-      <h2 id="f-draw">Draws while it talks</h2>
-      <p class="feature__lead">Rings, arrows, notes and checks appear in step with each sentence, so you see what it means.</p>
-    </div>
-    <div class="stage cut" data-stage="draw">
-      <p class="stage__ask">“How do I stop notification previews?”</p>
-      <ul class="stage__rows">
-        <li><span>Allow notifications</span><span class="stage__value">On</span></li>
-        <li data-target="previews"><span>Show previews</span><span class="stage__value">Always</span></li>
-        <li data-target="focus"><span>Hide during Focus</span><span class="stage__value">On</span></li>
+  <section class="asks" aria-labelledby="asks-title">
+    <div class="container asks__inner">
+      <h2 id="asks-title" class="asks__head">Things people ask it</h2>
+      <ul class="asks__list">
+        <li>“What does this error mean?”</li>
+        <li>“Where’s the export button?”</li>
+        <li>“Walk me through this page.”</li>
+        <li data-show="scam">“Is this email a scam?”</li>
+        <li>“Who is this guy?” <span class="asks__how">circled a face</span></li>
+        <li>“How do I turn off previews?”</li>
+        <li>“Replay send invoice.”</li>
+        <li>“What should I fix on my portfolio?”</li>
       </ul>
     </div>
   </section>
 
-  <section class="feature container" aria-labelledby="f-circle">
-    <div class="feature__text">
-      <h2 id="f-circle">Circle it, ask about it</h2>
-      <p class="feature__lead">Hold the keys and loop around anything on screen. Clicky reads it and looks it up on the web.</p>
-    </div>
-    <div class="stage cut" data-stage="circle">
-      <p class="stage__article">The new release swaps the old cloud voice for <span data-target="kokoro">Kokoro</span>, so replies are spoken right on your Mac.</p>
-    </div>
-  </section>
+  <section class="tricks" id="what" aria-labelledby="tricks-title">
+    <div class="container">
+      <div class="head">
+        <h2 id="tricks-title">Five tricks, <span data-show="zero">zero tutorials</span></h2>
+        <p class="lead">It looks at your screen when it needs to, then answers with a voice and a pen.</p>
+      </div>
+      <div class="bento">
 
-  <section class="feature container" aria-labelledby="f-tour">
-    <div class="feature__text">
-      <h2 id="f-tour">Walks you through a whole page</h2>
-      <p class="feature__lead">Ask about the page you’re on. Clicky reads it top to bottom, then scrolls back to each part as it explains.</p>
-    </div>
-    <div class="stage cut" data-stage="tour">
-      <div class="stage__page" data-target="page" tabindex="0" aria-label="Sample page Clicky scrolls through">
-        <h3>Maya Chen, product designer</h3>
-        <p>I design calm tools for busy teams. Currently at a small studio in Austin.</p>
-        <h3>Selected work</h3>
-        <p>Inbox for a hospital team. A budgeting app for students. A field guide for park rangers.</p>
-        <h3><span data-target="contact">Get in touch</span></h3>
-        <p>Say hi at the bottom of a long page nobody scrolls to.</p>
+        <article class="tile tile--teach" id="teach" aria-labelledby="t-teach">
+          <span class="tile__new" aria-hidden="true">brand new trick!</span>
+          <div class="tile__text">
+            <h3 id="t-teach">Show it once, it remembers</h3>
+            <p>Do a task while Clicky watches. Next time, say “replay send invoice” and it walks you there, one click at a time. It never clicks for you.</p>
+          </div>
+          <ol class="replay" data-replay>
+            <li data-step><span class="replay__n">1</span>Open Invoices</li>
+            <li data-step><span class="replay__n">2</span>Click New invoice</li>
+            <li data-step><span class="replay__n">3</span>Pick the client</li>
+            <li data-step data-show="send"><span class="replay__n">4</span>Press Send</li>
+            <li class="replay__wait" aria-hidden="true">your turn, I’ll wait</li>
+          </ol>
+        </article>
+
+        <article class="tile tile--point" aria-labelledby="t-point">
+          <h3 id="t-point">Points at the real button</h3>
+          <p>Not a guess. It snaps onto the actual control.</p>
+          <p class="mini__ask">“Where do I share this?”</p>
+          <div class="mini mini--toolbar">
+            <span class="desk__tool">Undo</span>
+            <span class="desk__tool mini__hit">Share</span>
+            <span class="desk__tool">Help</span>
+            <svg class="mini__cursor" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5 18 16.5H2Z"/></svg>
+          </div>
+        </article>
+
+        <article class="tile tile--draw" aria-labelledby="t-draw">
+          <h3 id="t-draw">Draws while it talks</h3>
+          <p>Rings, arrows, notes and checks, in step with each sentence.</p>
+          <div class="mini mini--draw">
+            <span class="mini__setting">Show previews <b>Always</b><svg class="mini__ring" viewBox="0 0 200 60" preserveAspectRatio="none" aria-hidden="true"><path d="M16 36 C 8 16, 70 4, 122 6 C 172 8, 197 22, 190 39 C 183 55, 118 58, 68 55 C 28 52, 4 43, 12 28 C 18 18, 44 10, 70 9"/></svg></span>
+            <span class="mini__sticky">turn this off</span>
+          </div>
+        </article>
+
+        <article class="tile tile--circle" aria-labelledby="t-circle">
+          <h3 id="t-circle">Circle it, ask about it</h3>
+          <p>Loop anything on screen. It reads it, searches the web, and explains.</p>
+          <p class="mini mini--text">Now <span class="mini__looped">temper<svg viewBox="0 0 200 60" preserveAspectRatio="none" aria-hidden="true"><path d="M16 36 C 8 16, 70 4, 122 6 C 172 8, 197 22, 190 39 C 183 55, 118 58, 68 55 C 28 52, 4 43, 12 28"/></svg></span> the chocolate. Easy, right?</p>
+        </article>
+
+        <article class="tile tile--tour" aria-labelledby="t-tour">
+          <h3 id="t-tour">Tours a whole page</h3>
+          <p>It reads top to bottom, then scrolls back to each bit as it explains.</p>
+          <div class="mini mini--page" aria-hidden="true">
+            <div class="mini__scroll">
+              <span class="mini__line mini__line--head"></span><span class="mini__line"></span><span class="mini__line mini__line--short"></span>
+              <span class="mini__line mini__line--head"></span><span class="mini__line"></span><span class="mini__line"></span>
+              <span class="mini__contact">Get in touch</span>
+            </div>
+          </div>
+        </article>
+
+
       </div>
     </div>
   </section>
 
-  <section class="feature container" id="privacy" aria-labelledby="f-private">
-    <div class="feature__text">
-      <h2 id="f-private">Sends only what it needs</h2>
-      <p class="feature__lead">“Who is Virat Kohli?” sends no screenshot at all. Passwords and keys get covered before anything leaves your Mac.</p>
-    </div>
-    <div class="stage cut" data-stage="private">
-      <dl class="stage__fields">
-        <div><dt>Email</dt><dd>maya@example.com</dd></div>
-        <div><dt>Password</dt><dd data-target="password">hunter2-correct-horse</dd></div>
-        <div><dt>API key</dt><dd data-target="key">sk-live-4f9c2a7e81b0</dd></div>
-      </dl>
+  <section class="privacy" id="privacy" aria-labelledby="privacy-title">
+    <div class="container privacy__grid">
+      <div>
+        <h2 id="privacy-title">Nosy, but polite about it</h2>
+        <ul class="refusals">
+          <li><strong>Passwords and API keys</strong><span>Covered before anything leaves your Mac.</span></li>
+          <li><strong>Banks and password managers</strong><span>Never captured. You pick the list.</span></li>
+          <li><strong>Questions that don’t need your screen</strong><span>“Who is Virat Kohli?” sends no screenshot at all.</span></li>
+          <li><strong>Anything you’d rather hide</strong><span>See each image it sends, then crop or black out bits.</span></li>
+        </ul>
+      </div>
+      <figure class="sent" aria-label="The strip of images Clicky is about to send, with a password covered">
+        <div class="sent__shot">
+          <dl class="sent__fields">
+            <div><dt>Email</dt><dd>maya@example.com</dd></div>
+            <div><dt>Password</dt><dd><span class="sent__cover" role="img" aria-label="covered"></span></dd></div>
+            <div><dt>API key</dt><dd><span class="sent__cover sent__cover--short" role="img" aria-label="covered"></span></dd></div>
+          </dl>
+        </div>
+        <figcaption class="sent__bar">
+          <span>Sending 1 screen, 2 bits hidden</span>
+          <span class="sent__buttons"><span class="sent__quiet">Edit</span><span class="sent__send">Send</span></span>
+        </figcaption>
+        <p class="sent__note" aria-hidden="true">not today, hunter2</p>
+      </figure>
     </div>
   </section>
 
-  <section class="close container" aria-labelledby="close-title">
-    <h2 id="close-title">Hold ⌃ ⌥ and ask away</h2>
-    <a class="key key--light key--large" data-download href="https://github.com/Vamsi-027/clicky/releases/latest">Download for Mac</a>
+  <section class="close" aria-labelledby="close-title">
+    <div class="container close__inner">
+      <div class="mascot mascot--wave" aria-hidden="true">
+        <svg viewBox="0 0 120 120">
+          <path class="mascot__body" d="M60 14 104 96H16Z"/>
+          <g class="mascot__eyes" data-eyes>
+            <circle cx="48" cy="70" r="9"/><circle cx="72" cy="70" r="9"/>
+            <circle class="mascot__pupil" data-pupil cx="48" cy="70" r="4.2"/><circle class="mascot__pupil" data-pupil cx="72" cy="70" r="4.2"/>
+          </g>
+        </svg>
+      </div>
+      <div class="close__text">
+        <h2 id="close-title">Hold ⌃ ⌥ and say hi</h2>
+        <p>Free, open source, and it lives in your menu bar.</p>
+      </div>
+      <a class="key key--light key--large" data-download href="https://github.com/Vamsi-027/clicky/releases/latest">Download for Mac</a>
+    </div>
   </section>
 
 </main>
 
-<footer class="colophon">
-  <div class="container">
-    <p>Clicky is open source under the MIT license, built on <a href="https://github.com/farzaa/clicky">Farza’s original clicky</a>. Read the <a href="https://github.com/Vamsi-027/clicky">source on GitHub</a>, <a href="https://github.com/Vamsi-027/clicky/issues">report a problem</a> or see <a href="https://github.com/Vamsi-027/clicky/releases">every release</a>.</p>
+<footer class="mast">
+  <div class="container mast__inner">
+    <p class="mast__word" aria-hidden="true">clicky</p>
+    <ul class="mast__links">
+      <li><a href="https://github.com/Vamsi-027/clicky">Source on GitHub</a></li>
+      <li><a href="https://github.com/Vamsi-027/clicky/releases">Every release</a></li>
+      <li><a href="https://github.com/Vamsi-027/clicky/issues">Report a problem</a></li>
+    </ul>
+    <p class="mast__legal">MIT licensed, built on <a href="https://github.com/farzaa/clicky">Farza’s original clicky</a>.</p>
   </div>
 </footer>
 
-<div class="ink-layer" data-ink-layer aria-hidden="true"></div>
-<div class="buddy" data-buddy aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 2.5 18 16.5H2Z"/></svg><span class="buddy__pill" data-buddy-pill></span></div>
+<div class="page-ink" data-page-ink aria-hidden="true"></div>
+<div class="buddy" data-buddy aria-hidden="true">
+  <svg viewBox="0 0 120 120">
+    <path class="mascot__body" d="M60 14 104 96H16Z"/>
+    <g class="mascot__eyes"><circle cx="48" cy="70" r="11"/><circle cx="72" cy="70" r="11"/><circle class="mascot__pupil" data-pupil cx="48" cy="70" r="5"/><circle class="mascot__pupil" data-pupil cx="72" cy="70" r="5"/></g>
+  </svg>
+  <span class="buddy__line" data-buddy-line></span>
+</div>
 <script src="site.js" defer></script>
 </body>
 </html>
