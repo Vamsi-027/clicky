@@ -317,4 +317,15 @@ struct TaskRecordingTests {
         #expect(observation.newWindowTitles == ["New Branch"])
         #expect(observation.descriptionForPeople == "a menu opened; new window \"New Branch\"")
     }
+
+    // MARK: Talking while teaching
+
+    @Test func fillerAloneIsNotANote() {
+        #expect(TaskRecordingNarrationRules.noteText(fromHeardText: "  um, uh  ") == nil)
+        #expect(TaskRecordingNarrationRules.noteText(fromHeardText: "") == nil)
+    }
+
+    @Test func aSentenceIsANote() {
+        #expect(TaskRecordingNarrationRules.noteText(fromHeardText: " hold shift here so convert shows up ") == "hold shift here so convert shows up")
+    }
 }
