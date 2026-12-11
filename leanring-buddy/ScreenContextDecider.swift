@@ -329,6 +329,17 @@ final class ScreenContextDecider {
         return ScreenContextDecision(targets: everyFullDisplay, sendsLessThanEveryFullDisplay: false, reasonForLogs: reasonForLogs)
     }
 
+    /// Only the display the mouse is on, in full. Used for the next step of
+    /// a walkthrough, where the user just clicked (a menu or dialog that
+    /// opened is on that display, but not always inside one window).
+    static func cursorDisplayDecision(snapshot: ScreenContextSnapshot, reasonForLogs: String) -> ScreenContextDecision {
+        return ScreenContextDecision(
+            targets: [.wholeDisplay(displayIndex: snapshot.cursorDisplayIndex)],
+            sendsLessThanEveryFullDisplay: snapshot.capturedDisplays.count > 1,
+            reasonForLogs: reasonForLogs
+        )
+    }
+
     // MARK: - Highlight
 
     /// The close-up always shows at least this much around the highlight,

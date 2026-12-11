@@ -116,6 +116,29 @@ nonisolated enum PrecisePointingSnapper {
         return chooseSnapTarget(among: candidates, modelPoint: modelPoint, modelLabel: modelLabel)
     }
 
+    /// The control under one spot (the element there, walked up to the
+    /// pointable control that holds it), for checking which control a
+    /// walkthrough click landed on. Nil over Clicky's own windows or when
+    /// the app there reports nothing. Call off the main thread.
+    static func pointableControl(atCoreGraphicsPoint point: CGPoint) -> PointingSnapCandidate? {
+        let systemWideElement = AXUIElementCreateSystemWide()
+        AccessibilityElementReading.setShortMessagingTimeout(on: systemWideElement)
+        var elementAtPoint: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(
+            systemWideElement,
+            Float(point.x),
+            Float(point.y),
+            &elementAtPoint
+        ) == .success, let elementAtPoint else { return nil }
+
+        var owningProcessIdentifier: pid_t = 0
+        if AXUIElementGetPid(elementAtPoint, &owningProcessIdentifier) == .success,
+           owningProcessIdentifier == ProcessInfo.processInfo.processIdentifier {
+            return nil
+        }
+        return nearestPointableControl(startingAt: elementAtPoint)
+    }
+
     /// The model's spot first, then rings of points around it, so the
     /// closest controls are found before the time runs out.
     static func makeProbePoints(around modelPoint: CGPoint) -> [CGPoint] {

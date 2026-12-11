@@ -43,6 +43,10 @@ struct CompanionScreenCapture {
     /// drawing's scrollTo(n) can bring that part of the page back. Nil for
     /// every other image.
     var pageTourScrollPosition: PageTourScrollPosition? = nil
+    /// Replaying a saved task: the picture saved around the click while
+    /// recording, sent after the screens so the model knows what to look
+    /// for. It is not a screen: pointing and drawing never map onto it.
+    var isRecordedReferencePicture: Bool = false
 }
 
 @MainActor
