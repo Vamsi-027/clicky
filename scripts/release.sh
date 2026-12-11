@@ -204,12 +204,12 @@ if [ "$SHOULD_PUBLISH_GITHUB_RELEASE" = true ]; then
     RELEASE_NOTES="${APP_NAME} ${MARKETING_VERSION} for macOS 14.2 or later. Open the DMG and drag ${APP_NAME} into Applications."
     if [ "$IS_UNSIGNED_TEST_BUILD" = true ]; then
         RELEASE_NOTES="${RELEASE_NOTES} This test build is not notarized: after the first launch is blocked, open System Settings > Privacy & Security and click Open Anyway."
-        gh release create "$RELEASE_TAG" "$DMG_PATH" --repo "$GITHUB_RELEASE_REPOSITORY" \
-            --title "${APP_NAME} ${MARKETING_VERSION}" --notes "$RELEASE_NOTES" --prerelease
-    else
-        gh release create "$RELEASE_TAG" "$DMG_PATH" --repo "$GITHUB_RELEASE_REPOSITORY" \
-            --title "${APP_NAME} ${MARKETING_VERSION}" --notes "$RELEASE_NOTES" --latest
     fi
+    # Always mark it the latest release: the download site asks GitHub for
+    # releases/latest, which skips pre-releases, so a pre-release would leave
+    # the Download button without a DMG.
+    gh release create "$RELEASE_TAG" "$DMG_PATH" --repo "$GITHUB_RELEASE_REPOSITORY" \
+        --title "${APP_NAME} ${MARKETING_VERSION}" --notes "$RELEASE_NOTES" --latest
 
     echo ""
     echo "✅ Published: https://github.com/${GITHUB_RELEASE_REPOSITORY}/releases/tag/${RELEASE_TAG}"
