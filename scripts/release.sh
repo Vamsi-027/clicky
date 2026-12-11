@@ -38,6 +38,7 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 RELEASE_OUTPUT_DIR="${PROJECT_DIR}/build/release"
 DMG_BACKGROUND_IMAGE="${PROJECT_DIR}/dmg-background.png"
+ACKNOWLEDGEMENTS_FILE="${PROJECT_DIR}/leanring-buddy/Acknowledgements.txt"
 
 # Name of the notarytool Keychain profile created during one-time setup.
 NOTARY_KEYCHAIN_PROFILE="${NOTARY_KEYCHAIN_PROFILE:-clicky-notary}"
@@ -133,29 +134,35 @@ rm -f "$DMG_PATH"
 
 echo ""
 echo "💿 Making ${DMG_FILE_NAME}..."
+# Stage the app and the license notices together, so the DMG carries the
+# notices that the MIT and Apache licenses of Clicky and its packages ask
+# for, right next to the app.
+DMG_STAGING_DIR=$(mktemp -d)
+ditto "$EXPORTED_APP_PATH" "${DMG_STAGING_DIR}/${APP_BUNDLE_FILE_NAME}"
+cp "$ACKNOWLEDGEMENTS_FILE" "${DMG_STAGING_DIR}/Acknowledgements.txt"
+
 if command -v create-dmg >/dev/null 2>&1; then
     # create-dmg gives the familiar window with the app on the left, an arrow,
-    # and the Applications folder on the right.
+    # and the Applications folder on the right. The notices sit below them.
     create-dmg \
         --volname "${APP_NAME}" \
         --window-pos 200 120 \
         --window-size 660 400 \
         --icon-size 100 \
         --icon "${APP_BUNDLE_FILE_NAME}" 160 195 \
+        --icon "Acknowledgements.txt" 330 340 \
         --app-drop-link 500 195 \
         --background "${DMG_BACKGROUND_IMAGE}" \
         "${DMG_PATH}" \
-        "${EXPORTED_APP_PATH}"
+        "${DMG_STAGING_DIR}"
 else
     # Without create-dmg, build a plain DMG with the app and an Applications
     # shortcut so people can still drag it across.
     echo "   (create-dmg not installed, making a plain DMG)"
-    DMG_STAGING_DIR=$(mktemp -d)
-    ditto "$EXPORTED_APP_PATH" "${DMG_STAGING_DIR}/${APP_BUNDLE_FILE_NAME}"
     ln -s /Applications "${DMG_STAGING_DIR}/Applications"
     hdiutil create -volname "${APP_NAME}" -srcfolder "$DMG_STAGING_DIR" -ov -format UDZO "$DMG_PATH"
-    rm -rf "$DMG_STAGING_DIR"
 fi
+rm -rf "$DMG_STAGING_DIR"
 echo "✅ DMG made: ${DMG_PATH}"
 
 # ── Step 3: Sign, notarize and staple the DMG ───────────────────────────────
