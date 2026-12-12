@@ -91,6 +91,12 @@ struct CompanionPanelView: View {
             panelSeparator
 
             if isReadyToUse {
+                // Ordered like a native menu: the one command first, then
+                // settings from most to least used, app-level items last.
+                tasksSection
+
+                panelSeparator
+
                 answersSection
 
                 panelSeparator
@@ -99,7 +105,7 @@ struct CompanionPanelView: View {
 
                 panelSeparator
 
-                otherSettingsSection
+                generalSection
 
                 // Show Clicky toggle — hidden for now
                 // panelSeparator
@@ -352,10 +358,12 @@ struct CompanionPanelView: View {
 
     private var privacySection: some View {
         PanelSection(title: "Privacy") {
+            // What you see, what's left out, what's covered, then the
+            // one switch that sends more than usual.
             sentScreenImagesReviewModeRow
+            neverSendListSection
             hideSensitiveInfoToggleRow
             alwaysSendAllScreensToggleRow
-            neverSendListSection
         }
     }
 
@@ -488,13 +496,36 @@ struct CompanionPanelView: View {
         neverSendEntryInput = ""
     }
 
-    // MARK: - Other Settings
+    // MARK: - Tasks
 
-    private var otherSettingsSection: some View {
+    /// The panel's one command, first like the top item of a native menu.
+    /// No title: the row says what it does.
+    private var tasksSection: some View {
         PanelSection(title: nil) {
             teachClickyATaskRow
-            drawingSoundsToggleRow
         }
+    }
+
+    // MARK: - General
+
+    /// App-wide preferences and the intro replay.
+    private var generalSection: some View {
+        PanelSection(title: "General") {
+            drawingSoundsToggleRow
+            replayIntroRow
+        }
+    }
+
+    private var replayIntroRow: some View {
+        PanelActionRow(
+            title: "Replay the intro",
+            trailingHintText: nil,
+            helpText: "Walk through Clicky's first-run tour again",
+            action: {
+                NotificationCenter.default.post(name: .clickyDismissPanel, object: nil)
+                companionManager.onboardingTour.replayFromStart()
+            }
+        )
     }
 
     /// "Watch me do this" (Show me once): Clicky watches the user do a task
@@ -693,7 +724,7 @@ struct CompanionPanelView: View {
 
     // MARK: - Action Bar (footer)
 
-    /// Raycast-style action bar: quiet actions on the left, Quit on the right.
+    /// Raycast-style action bar: Feedback on the left, Quit on the right.
     private var actionBar: some View {
         HStack(spacing: 2) {
             if isReadyToUse {
@@ -703,13 +734,6 @@ struct CompanionPanelView: View {
                     }
                 }
                 .help("Report a bug or share an idea on GitHub")
-            }
-
-            if companionManager.hasCompletedOnboarding {
-                PanelActionBarButton(title: "Replay intro") {
-                    NotificationCenter.default.post(name: .clickyDismissPanel, object: nil)
-                    companionManager.onboardingTour.replayFromStart()
-                }
             }
 
             Spacer()
