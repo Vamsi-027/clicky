@@ -100,7 +100,7 @@ enum BuddyNavigationMode {
 // Each screen gets its own BlueCursorView. The view checks whether
 // the cursor is currently on THIS screen and only shows the buddy
 // triangle when it is. During voice interaction, the triangle is
-// replaced by a waveform (listening), thinking orb (processing), or
+// replaced by a waveform (listening), pen loop (processing), or
 // streaming text bubble (responding).
 struct BlueCursorView: View {
     let screenFrame: CGRect
@@ -234,7 +234,7 @@ struct BlueCursorView: View {
             }
 
             // Blue triangle cursor — shown when idle or while TTS is playing (responding).
-            // All three states (triangle, waveform, thinking orb) stay in the view tree
+            // All three states (triangle, waveform, pen loop) stay in the view tree
             // permanently and cross-fade via opacity so SwiftUI doesn't remove/re-insert
             // them (which caused a visible cursor "pop").
             //
@@ -272,12 +272,11 @@ struct BlueCursorView: View {
                 .animation(.spring(response: 0.2, dampingFraction: 1.0, blendDuration: 0), value: cursorPosition)
                 .animation(.easeIn(duration: 0.15), value: companionManager.voiceState)
 
-            // Thinking orb — shown while the AI is processing (transcription + model + waiting for TTS).
+            // Pen loop — shown while the AI is processing (transcription + model + waiting for TTS).
             // Stays in the tree like the other two states; its animation pauses while hidden.
-            ClickyThinkingOrb(
-                orbState: .searching,
-                orbDiameter: 24,
-                sitsOnWhiteDisc: true,
+            ClickyPenLoopLoader(
+                loaderDiameter: 22,
+                drawsOnScreenWithCasing: true,
                 isThinking: buddyIsVisibleOnThisScreen && companionManager.voiceState == .processing
             )
                 .opacity(buddyIsVisibleOnThisScreen && companionManager.voiceState == .processing ? cursorOpacity : 0)
