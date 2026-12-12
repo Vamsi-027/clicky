@@ -6,9 +6,9 @@
 //  voice status, the push-to-talk shortcut, and quick settings.
 //
 //  Look: a light, translucent panel in the spirit of Raycast and Arc. Rows
-//  are an inset list with a rounded hover highlight, small monochrome SF
-//  Symbols, native switches and pop-up menus, keycaps for the shortcut, and
-//  an action bar along the bottom. Clicky blue is the only color: it marks
+//  are an inset list of plain words with a rounded hover highlight (no icon
+//  on every row), native switches and pop-up menus, keycaps for the
+//  shortcut, group titles in Clicky's hand, and a text-only action bar. Clicky blue is the only color: it marks
 //  the brand cursor, switches that are on, links and the one primary button.
 //  The panel is always drawn in the light appearance (set on the window in
 //  MenuBarPanelManager) so it stays white and blue in dark mode too.
@@ -67,8 +67,9 @@ enum ClickyPanelStyle {
 
     static let rowTitleFont = Font.system(size: 13)
     static let rowSubtitleFont = Font.system(size: 11)
-    static let sectionTitleFont = Font.system(size: 11, weight: .semibold)
-    static let rowIconFont = Font.system(size: 12.5, weight: .regular)
+    /// Group titles ("Answers", "Privacy") in Clicky's hand, sentence case,
+    /// so the groups read as Clicky's without icons or caps labels.
+    static let sectionTitleFont = ClickyFonts.display(size: 13)
 }
 
 struct CompanionPanelView: View {
@@ -190,7 +191,7 @@ struct CompanionPanelView: View {
     }
 
     private var chatProviderPickerRow: some View {
-        PanelRow(systemImageName: "bubble.left", title: "Answers from") {
+        PanelRow(title: "Answers from") {
             Menu {
                 ForEach(BuddyChatProviderKind.allCases) { providerKind in
                     Button(action: {
@@ -222,7 +223,6 @@ struct CompanionPanelView: View {
 
         if chatGPTSignInManager.isSigningIn {
             PanelRow(
-                systemImageName: "person.crop.circle",
                 title: "Finish signing in in your browser…"
             ) {
                 HStack(spacing: 8) {
@@ -234,7 +234,6 @@ struct CompanionPanelView: View {
             }
         } else if chatGPTSignInManager.isSignedIn {
             PanelRow(
-                systemImageName: "person.crop.circle",
                 title: chatGPTSignInManager.signedInAccountEmail ?? "Signed in",
                 subtitle: chatGPTSignInManager.isPlanUsageEnabled ? "Using your ChatGPT plan" : nil
             ) {
@@ -274,7 +273,6 @@ struct CompanionPanelView: View {
     private func pastedAPIKeyContent(for providerKind: BuddyChatProviderKind) -> some View {
         if companionManager.providerKindsWithSavedAPIKey.contains(providerKind) {
             PanelRow(
-                systemImageName: "key",
                 title: "Key saved ••••\(companionManager.savedAPIKeySuffix(for: providerKind) ?? "")",
                 subtitle: "Stored in your Mac's Keychain"
             ) {
@@ -327,7 +325,7 @@ struct CompanionPanelView: View {
             .first(where: { $0.modelIdentifier == effectiveSelectedModelIdentifier })?
             .displayName ?? effectiveSelectedModelIdentifier
 
-        return PanelRow(systemImageName: "cpu", title: "Model") {
+        return PanelRow(title: "Model") {
             Menu {
                 ForEach(companionManager.availableChatModelOptions) { modelOption in
                     Button(action: {
@@ -365,7 +363,7 @@ struct CompanionPanelView: View {
     /// each question, no added wait) or "Ask before sending" (nothing is
     /// uploaded until the user presses Send in the strip).
     private var sentScreenImagesReviewModeRow: some View {
-        PanelRow(systemImageName: "eye", title: "Show what Clicky sends") {
+        PanelRow(title: "Show what Clicky sends") {
             Menu {
                 ForEach(SentScreenImagesReviewMode.allCases, id: \.self) { reviewMode in
                     Button(action: {
@@ -394,7 +392,6 @@ struct CompanionPanelView: View {
     /// uploaded. See SensitiveScreenAreaDetector.swift.
     private var hideSensitiveInfoToggleRow: some View {
         PanelToggleRow(
-            systemImageName: "lock",
             title: "Hide secrets before sending",
             helpText: companionManager.isHidingSensitiveInfoBeforeSending
                 ? "Cards, keys, codes and password apps are covered on your Mac"
@@ -411,7 +408,6 @@ struct CompanionPanelView: View {
     /// full on every question, the way Clicky worked before.
     private var alwaysSendAllScreensToggleRow: some View {
         PanelToggleRow(
-            systemImageName: "rectangle.on.rectangle",
             title: "Always send all my screens",
             helpText: companionManager.isAlwaysSendingAllScreens
                 ? "Every screen goes with every question"
@@ -429,7 +425,6 @@ struct CompanionPanelView: View {
     @ViewBuilder
     private var neverSendListSection: some View {
         PanelRow(
-            systemImageName: "hand.raised",
             title: "Never send these apps or sites",
             subtitle: "\(companionManager.neverSendListEntries.count) left out, plus private windows"
         ) {
@@ -507,7 +502,6 @@ struct CompanionPanelView: View {
     /// See TaskRecorder.swift.
     private var teachClickyATaskRow: some View {
         PanelActionRow(
-            systemImageName: companionManager.isRecordingTask ? "stop.circle" : "record.circle",
             title: companionManager.isRecordingTask ? "Stop watching and review" : "Teach Clicky a task",
             trailingHintText: companionManager.isRecordingTask ? nil : "or say \u{201C}watch me\u{201D}",
             helpText: "Do a task once while Clicky watches. It keeps the steps (never what you type) on this Mac.",
@@ -525,7 +519,6 @@ struct CompanionPanelView: View {
     /// ScreenDrawingPenSound in ScreenDrawingConductor.swift.
     private var drawingSoundsToggleRow: some View {
         PanelToggleRow(
-            systemImageName: "pencil.and.scribble",
             title: "Drawing sounds",
             helpText: "Soft pen sounds while Clicky draws on screen",
             isOn: Binding(
@@ -538,7 +531,6 @@ struct CompanionPanelView: View {
     private var showClickyCursorToggleRow: some View {
         PanelSection(title: nil) {
             PanelToggleRow(
-                systemImageName: "cursorarrow",
                 title: "Show Clicky",
                 helpText: nil,
                 isOn: Binding(
@@ -550,7 +542,7 @@ struct CompanionPanelView: View {
     }
 
     private var speechToTextProviderRow: some View {
-        PanelRow(systemImageName: "mic", title: "Speech to Text") {
+        PanelRow(title: "Speech to Text") {
             Text(companionManager.buddyDictationManager.transcriptionProviderDisplayName)
                 .font(.system(size: 12))
                 .foregroundColor(ClickyPanelStyle.secondaryText)
@@ -623,7 +615,7 @@ struct CompanionPanelView: View {
     // MARK: - Permissions
 
     private var microphonePermissionRow: some View {
-        PanelRow(systemImageName: "mic", title: "Microphone") {
+        PanelRow(title: "Microphone") {
             if companionManager.hasMicrophonePermission {
                 PermissionGrantedLabel()
             } else {
@@ -644,7 +636,7 @@ struct CompanionPanelView: View {
     }
 
     private var accessibilityPermissionRow: some View {
-        PanelRow(systemImageName: "hand.point.up.left", title: "Accessibility") {
+        PanelRow(title: "Accessibility") {
             if companionManager.hasAccessibilityPermission {
                 PermissionGrantedLabel()
             } else {
@@ -669,7 +661,6 @@ struct CompanionPanelView: View {
     private var screenRecordingPermissionRow: some View {
         let isGranted = companionManager.hasScreenRecordingPermission
         return PanelRow(
-            systemImageName: "rectangle.dashed.badge.record",
             title: "Screen Recording",
             subtitle: isGranted
                 ? "Only takes a screenshot when you use the hotkey"
@@ -689,7 +680,7 @@ struct CompanionPanelView: View {
     }
 
     private var screenContentPermissionRow: some View {
-        PanelRow(systemImageName: "macwindow", title: "Screen Content") {
+        PanelRow(title: "Screen Content") {
             if companionManager.hasScreenContentPermission {
                 PermissionGrantedLabel()
             } else {
@@ -706,7 +697,7 @@ struct CompanionPanelView: View {
     private var actionBar: some View {
         HStack(spacing: 2) {
             if isReadyToUse {
-                PanelActionBarButton(systemImageName: "bubble.left.and.text.bubble.right", title: "Feedback") {
+                PanelActionBarButton(title: "Feedback") {
                     if let url = URL(string: "https://github.com/Vamsi-027/clicky/issues") {
                         NSWorkspace.shared.open(url)
                     }
@@ -715,7 +706,7 @@ struct CompanionPanelView: View {
             }
 
             if companionManager.hasCompletedOnboarding {
-                PanelActionBarButton(systemImageName: "play.circle", title: "Replay intro") {
+                PanelActionBarButton(title: "Replay intro") {
                     NotificationCenter.default.post(name: .clickyDismissPanel, object: nil)
                     companionManager.onboardingTour.replayFromStart()
                 }
@@ -723,7 +714,7 @@ struct CompanionPanelView: View {
 
             Spacer()
 
-            PanelActionBarButton(systemImageName: "power", title: "Quit") {
+            PanelActionBarButton(title: "Quit") {
                 NSApp.terminate(nil)
             }
         }
@@ -861,11 +852,10 @@ private struct PanelSection<SectionContent: View>: View {
     }
 }
 
-/// One list row: a small monochrome icon, a title (and an optional second
+/// One list row: a title (and an optional second
 /// line), and a control on the right. The whole row gets a soft rounded
 /// highlight on hover, like Raycast's list.
 private struct PanelRow<TrailingAccessory: View>: View {
-    let systemImageName: String
     let title: String
     var subtitle: String? = nil
     @ViewBuilder let trailingAccessory: () -> TrailingAccessory
@@ -874,7 +864,6 @@ private struct PanelRow<TrailingAccessory: View>: View {
 
     var body: some View {
         PanelRowLayout(
-            systemImageName: systemImageName,
             title: title,
             subtitle: subtitle,
             trailingAccessory: trailingAccessory
@@ -892,18 +881,12 @@ private struct PanelRow<TrailingAccessory: View>: View {
 
 /// The shared layout of a row, used by plain rows and switch rows.
 private struct PanelRowLayout<TrailingAccessory: View>: View {
-    let systemImageName: String
     let title: String
     let subtitle: String?
     @ViewBuilder let trailingAccessory: () -> TrailingAccessory
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: systemImageName)
-                .font(ClickyPanelStyle.rowIconFont)
-                .foregroundColor(ClickyPanelStyle.secondaryText)
-                .frame(width: 16)
-
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                     .font(ClickyPanelStyle.rowTitleFont)
@@ -934,7 +917,6 @@ private struct PanelRowLayout<TrailingAccessory: View>: View {
 /// way Raycast and System Settings rows behave. The longer explanation that
 /// used to sit under the title is a tooltip now, to keep the list calm.
 private struct PanelToggleRow: View {
-    let systemImageName: String
     let title: String
     let helpText: String?
     @Binding var isOn: Bool
@@ -945,7 +927,7 @@ private struct PanelToggleRow: View {
         Button(action: {
             isOn.toggle()
         }) {
-            PanelRowLayout(systemImageName: systemImageName, title: title, subtitle: nil) {
+            PanelRowLayout(title: title, subtitle: nil) {
                 Toggle("", isOn: $isOn)
                     .toggleStyle(.switch)
                     .controlSize(.mini)
@@ -969,7 +951,6 @@ private struct PanelToggleRow: View {
 /// A row that does something when clicked, with an optional quiet hint on
 /// the right.
 private struct PanelActionRow: View {
-    let systemImageName: String
     let title: String
     let trailingHintText: String?
     let helpText: String
@@ -979,7 +960,7 @@ private struct PanelActionRow: View {
 
     var body: some View {
         Button(action: action) {
-            PanelRowLayout(systemImageName: systemImageName, title: title, subtitle: nil) {
+            PanelRowLayout(title: title, subtitle: nil) {
                 if let trailingHintText {
                     Text(trailingHintText)
                         .font(.system(size: 11))
@@ -1168,9 +1149,8 @@ struct PanelFilledButtonStyle: ButtonStyle {
     }
 }
 
-/// A quiet icon-and-title button in the bottom action bar.
+/// A quiet text button in the bottom action bar.
 private struct PanelActionBarButton: View {
-    let systemImageName: String
     let title: String
     let action: () -> Void
 
@@ -1178,13 +1158,9 @@ private struct PanelActionBarButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: systemImageName)
-                    .font(.system(size: 11))
-                Text(title)
-                    .font(.system(size: 12))
-            }
-            .foregroundColor(isHovering ? ClickyPanelStyle.primaryText : ClickyPanelStyle.secondaryText)
+            Text(title)
+                .font(.system(size: 12))
+                .foregroundColor(isHovering ? ClickyPanelStyle.primaryText : ClickyPanelStyle.secondaryText)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(
@@ -1274,11 +1250,6 @@ private struct NeverSendListEntryRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: NeverSendList.isWebsiteEntry(neverSendEntry) ? "globe" : "app")
-                .font(.system(size: 10))
-                .foregroundColor(ClickyPanelStyle.tertiaryText)
-                .frame(width: 14)
-
             Text(neverSendEntry)
                 .font(.system(size: 12))
                 .foregroundColor(ClickyPanelStyle.secondaryText)
