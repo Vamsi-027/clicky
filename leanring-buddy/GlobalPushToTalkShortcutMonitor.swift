@@ -14,6 +14,11 @@ import Foundation
 
 final class GlobalPushToTalkShortcutMonitor: ObservableObject {
     let shortcutTransitionPublisher = PassthroughSubject<BuddyPushToTalkShortcut.ShortcutTransition, Never>()
+    /// Every modifier change and key press, for the dictation key (see
+    /// DictationAnywhere.swift). Sent before the push-to-talk transition of
+    /// the same event, so a dictation that turns out to be Control+Option
+    /// is cancelled before push-to-talk starts.
+    let dictationKeyboardEventPublisher = PassthroughSubject<DictationKeyboardEvent, Never>()
 
     private var globalEventTap: CFMachPort?
     private var globalEventTapRunLoopSource: CFRunLoopSource?
@@ -109,6 +114,17 @@ final class GlobalPushToTalkShortcutMonitor: ObservableObject {
         }
 
         let eventKeyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
+
+        if eventType == .flagsChanged || eventType == .keyDown {
+            dictationKeyboardEventPublisher.send(
+                DictationKeyboardEvent(
+                    kind: eventType == .flagsChanged ? .flagsChanged : .keyDown,
+                    keyCode: eventKeyCode,
+                    rawModifierFlags: event.flags.rawValue,
+                    date: Date()
+                )
+            )
+        }
         let shortcutTransition = BuddyPushToTalkShortcut.shortcutTransition(
             for: eventType,
             keyCode: eventKeyCode,

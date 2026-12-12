@@ -489,8 +489,57 @@ struct CompanionPanelView: View {
     private var otherSettingsSection: some View {
         PanelSection(title: nil) {
             teachClickyATaskRow
+            dictationKeyRow
+            if companionManager.dictationKeyOption != .off {
+                polishDictationWithAIToggleRow
+            }
             drawingSoundsToggleRow
         }
+    }
+
+    /// Dictation into any text field: hold this key, talk, let go, and the
+    /// words are typed where the text cursor is. See DictationAnywhere.swift.
+    private var dictationKeyRow: some View {
+        PanelRow(systemImageName: "text.cursor", title: "Type what I say") {
+            Menu {
+                ForEach(DictationKeyOption.allCases, id: \.self) { dictationKeyOption in
+                    Button(action: {
+                        companionManager.setDictationKeyOption(dictationKeyOption)
+                    }) {
+                        if dictationKeyOption == companionManager.dictationKeyOption {
+                            Label(dictationKeyOption.displayNameForSettings, systemImage: "checkmark")
+                        } else {
+                            Text(dictationKeyOption.displayNameForSettings)
+                        }
+                    }
+                }
+            } label: {
+                PanelMenuLabel(text: companionManager.dictationKeyOption == .off
+                    ? "Off"
+                    : "Hold \(companionManager.dictationKeyOption.displayNameForSettings)")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .pointerCursor()
+        }
+        .help("Hold the key and talk to type into any text field. Double-tap it to talk hands-free, tap again to type. Say \u{201C}write a reply to this\u{201D} and Clicky writes it from your screen.")
+    }
+
+    /// Off by default: dictation is cleaned up on this Mac only. On: the
+    /// words also go to your chosen model (text only) to fix grammar.
+    private var polishDictationWithAIToggleRow: some View {
+        PanelToggleRow(
+            systemImageName: "wand.and.stars",
+            title: "Polish dictation with AI",
+            helpText: companionManager.isPolishingDictationWithAI
+                ? "Your words go to your chosen model (text only) before typing"
+                : "Cleaned up on this Mac only",
+            isOn: Binding(
+                get: { companionManager.isPolishingDictationWithAI },
+                set: { companionManager.setPolishingDictationWithAI($0) }
+            )
+        )
     }
 
     /// "Watch me do this" (Show me once): Clicky watches the user do a task

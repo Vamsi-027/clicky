@@ -263,6 +263,16 @@ final class CompanionManager: ObservableObject {
     private var currentResponseTask: Task<Void, Never>?
 
     private var shortcutTransitionCancellable: AnyCancellable?
+    private var dictationKeyboardEventCancellable: AnyCancellable?
+    private lazy var dictationKeyStateMachine = DictationKeyStateMachine(keyOption: dictationKeyOption)
+    /// The field the text cursor was in when dictation started, read in
+    /// the background (Accessibility can be slow in some apps).
+    private var dictationFocusedFieldTask: Task<FocusedTextFieldInfo?, Never>?
+    private var pendingDictationStartTask: Task<Void, Never>?
+    /// Writing the text (AI polish or "write it for me").
+    private var dictationTextWritingTask: Task<Void, Never>?
+    /// Ends a forgotten hands-free dictation.
+    private var handsFreeDictationTimeLimitTask: Task<Void, Never>?
     private var voiceStateCancellable: AnyCancellable?
     private var audioPowerCancellable: AnyCancellable?
     private var accessibilityCheckTimer: Timer?
@@ -380,6 +390,38 @@ final class CompanionManager: ObservableObject {
         isPlayingDrawingSounds = isEnabled
         UserDefaults.standard.set(isEnabled, forKey: Self.playDrawingSoundsUserDefaultsKey)
     }
+
+    // MARK: Dictation settings (DictationAnywhere.swift)
+
+    /// Which key types what you say into any text field. Right Option by
+    /// default; Off turns dictation off.
+    @Published private(set) var dictationKeyOption: DictationKeyOption =
+        UserDefaults.standard.string(forKey: DictationKeyOption.userDefaultsKey)
+            .flatMap(DictationKeyOption.init(rawValue:)) ?? DictationKeyOption.defaultOption
+
+    func setDictationKeyOption(_ newDictationKeyOption: DictationKeyOption) {
+        cancelDictationIntoField(reasonForLogs: "dictation key changed")
+        dictationKeyOption = newDictationKeyOption
+        dictationKeyStateMachine = DictationKeyStateMachine(keyOption: newDictationKeyOption)
+        UserDefaults.standard.set(newDictationKeyOption.rawValue, forKey: DictationKeyOption.userDefaultsKey)
+    }
+
+    private static let polishDictationWithAIUserDefaultsKey = "polishDictationWithAI"
+
+    /// Off by default: plain dictation is cleaned up on the Mac only. On:
+    /// the words also go to the chosen model (text only) to fix grammar
+    /// and drop false starts before they are typed.
+    @Published private(set) var isPolishingDictationWithAI: Bool =
+        UserDefaults.standard.bool(forKey: CompanionManager.polishDictationWithAIUserDefaultsKey)
+
+    func setPolishingDictationWithAI(_ isEnabled: Bool) {
+        isPolishingDictationWithAI = isEnabled
+        UserDefaults.standard.set(isEnabled, forKey: Self.polishDictationWithAIUserDefaultsKey)
+    }
+
+    /// True from the moment the dictation key starts listening until the
+    /// text is typed (or the dictation is dropped).
+    @Published private(set) var isDictatingIntoField: Bool = false
 
     /// The highlight drawn during the last push-to-talk, waiting for its
     /// transcript. Nil when the mouse barely moved (a normal question).
@@ -683,6 +725,7 @@ final class CompanionManager: ObservableObject {
         bindVoiceStateObservation()
         bindAudioPowerLevel()
         bindShortcutTransitions()
+        bindDictationKeyboardEvents()
         bindChatGPTSignInStateObservation()
         startFollowingSystemPointerHiding()
         // Eagerly touch the Worker client so its TLS warmup handshake
@@ -1083,6 +1126,269 @@ final class CompanionManager: ObservableObject {
             buddyDictationManager.stopPushToTalkFromKeyboardShortcut()
         case .none:
             break
+        }
+    }
+
+    // MARK: - Dictation Into Any Text Field (DictationAnywhere.swift)
+
+    private func bindDictationKeyboardEvents() {
+        dictationKeyboardEventCancellable = globalPushToTalkShortcutMonitor
+            .dictationKeyboardEventPublisher
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] dictationKeyboardEvent in
+                self?.handleDictationKeyboardEvent(dictationKeyboardEvent)
+            }
+    }
+
+    private func handleDictationKeyboardEvent(_ dictationKeyboardEvent: DictationKeyboardEvent) {
+        guard dictationKeyOption != .off else { return }
+
+        let dictationKeyAction = dictationKeyStateMachine.handle(dictationKeyboardEvent)
+        switch dictationKeyAction {
+        case .none:
+            break
+        case .startListening:
+            startDictationIntoField()
+        case .finishListening:
+            finishDictationIntoField(reasonForLogs: "key released")
+        case .cancelListening:
+            cancelDictationIntoField(reasonForLogs: "quick tap or shortcut")
+        case .startHandsFreeListening:
+            print("⌨️ Dictation: hands-free (tap \(dictationKeyOption.spokenOrWrittenName) again to type it)")
+            startDictationIntoField()
+            handsFreeDictationTimeLimitTask?.cancel()
+            handsFreeDictationTimeLimitTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(120))
+                guard !Task.isCancelled, let self, self.dictationKeyStateMachine.isListeningHandsFree else { return }
+                self.dictationKeyStateMachine.reset()
+                self.finishDictationIntoField(reasonForLogs: "hands-free time limit (2 min)")
+            }
+        case .finishHandsFreeListening:
+            handsFreeDictationTimeLimitTask?.cancel()
+            handsFreeDictationTimeLimitTask = nil
+            finishDictationIntoField(reasonForLogs: "hands-free tap")
+        }
+    }
+
+    private func startDictationIntoField() {
+        // Push-to-talk, a walkthrough's voice command or another dictation
+        // already has the microphone.
+        guard !buddyDictationManager.isDictationInProgress else { return }
+        guard !onboardingTour.isBlockingPushToTalk else { return }
+        guard !isRecordingTask else { return }
+
+        dictationTextWritingTask?.cancel()
+        dictationTextWritingTask = nil
+        isDictatingIntoField = true
+
+        // Clicky's voice would be heard and typed.
+        speechSynthesisProvider.stopPlayback()
+
+        // Show the blue cursor's waveform while listening, like push-to-talk.
+        transientHideTask?.cancel()
+        transientHideTask = nil
+        if !isClickyCursorEnabled && !isOverlayVisible {
+            overlayWindowManager.hasShownOverlayBefore = true
+            overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
+            isOverlayVisible = true
+        }
+        isSystemPointerHiddenWhileTyping = false
+
+        dictationFocusedFieldTask = Task.detached(priority: .userInitiated) {
+            FocusedTextFieldReader.readFocusedTextField()
+        }
+
+        pendingDictationStartTask?.cancel()
+        pendingDictationStartTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.buddyDictationManager.startPushToTalkFromKeyboardShortcut(
+                currentDraftText: "",
+                updateDraftText: { _ in },
+                submitDraftText: { [weak self] finalTranscript in
+                    self?.typeDictatedTranscript(finalTranscript)
+                }
+            )
+        }
+    }
+
+    private func finishDictationIntoField(reasonForLogs: String) {
+        guard isDictatingIntoField else { return }
+        pendingDictationStartTask = nil
+        print("⌨️ Dictation: listening ended (\(reasonForLogs))")
+        buddyDictationManager.stopPushToTalkFromKeyboardShortcut()
+        // Nothing heard means no transcript and no callback.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard let self, self.isDictatingIntoField,
+                  !self.buddyDictationManager.isDictationInProgress,
+                  self.dictationTextWritingTask == nil else { return }
+            self.isDictatingIntoField = false
+        }
+    }
+
+    private func cancelDictationIntoField(reasonForLogs: String) {
+        guard isDictatingIntoField else { return }
+        print("⌨️ Dictation: dropped (\(reasonForLogs))")
+        pendingDictationStartTask?.cancel()
+        pendingDictationStartTask = nil
+        handsFreeDictationTimeLimitTask?.cancel()
+        handsFreeDictationTimeLimitTask = nil
+        dictationTextWritingTask?.cancel()
+        dictationTextWritingTask = nil
+        dictationFocusedFieldTask?.cancel()
+        dictationFocusedFieldTask = nil
+        buddyDictationManager.cancelCurrentDictation(preserveDraftText: false)
+        isDictatingIntoField = false
+    }
+
+    /// Plain dictation is cleaned up and typed; an instruction like "write
+    /// a reply to this email" is written by the model from the screen.
+    private func typeDictatedTranscript(_ finalTranscript: String) {
+        let focusedFieldTask = dictationFocusedFieldTask
+        dictationFocusedFieldTask = nil
+
+        dictationTextWritingTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.isDictatingIntoField = false
+                self.dictationTextWritingTask = nil
+                if self.voiceState == .processing { self.voiceState = .idle }
+                self.scheduleTransientHideIfNeeded()
+            }
+
+            let focusedField = await focusedFieldTask?.value
+            print("⌨️ Dictation: heard \(finalTranscript.count) characters, field: \(focusedField?.role ?? "unknown") in \(focusedField?.applicationName ?? "unknown app")")
+
+            if focusedField?.isSecureTextField == true {
+                print("⌨️ Dictation: the text cursor is in a password field, so nothing was typed")
+                NSSound.beep()
+                return
+            }
+
+            let textToType: String
+            if DictationWriteRequestDetector.isWriteRequest(finalTranscript) {
+                guard let writtenText = await self.writeTextFromScreen(instruction: finalTranscript, focusedField: focusedField) else {
+                    self.speakWalkthroughLine("sorry, i couldn't write that one. try again?")
+                    return
+                }
+                textToType = writtenText
+            } else {
+                var cleanedText = DictationTextCleanup.cleanedTextForTyping(
+                    finalTranscript,
+                    textBeforeInsertionPoint: focusedField?.textBeforeInsertionPoint
+                )
+                if self.isPolishingDictationWithAI,
+                   let polishedText = await self.polishDictatedText(cleanedText.trimmingCharacters(in: .whitespaces)) {
+                    // Keep the leading space the field needs.
+                    cleanedText = (cleanedText.hasPrefix(" ") ? " " : "") + polishedText
+                }
+                textToType = cleanedText
+            }
+
+            guard !Task.isCancelled, !textToType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+
+            if let focusedField, !focusedField.acceptsText {
+                // No text field: keep the words on the clipboard.
+                DictationTextInserter.copyToClipboard(textToType.trimmingCharacters(in: .whitespaces))
+                print("⌨️ Dictation: no text field in focus (\(focusedField.role ?? "no role")), copied \(textToType.count) characters to the clipboard")
+                self.speakWalkthroughLine("no text box there, so i copied it for you")
+                return
+            }
+
+            DictationTextInserter.pasteIntoFocusedField(textToType)
+            print("⌨️ Dictation: typed \(textToType.count) characters")
+        }
+    }
+
+    /// "Polish with AI": a text-only request with the chosen model. Nil
+    /// when it fails or takes over 6 s (the on-device clean-up is typed).
+    private func polishDictatedText(_ cleanedText: String) async -> String? {
+        guard let chatProvider = try? makeChatProviderForCurrentSelection() else { return nil }
+        voiceState = .processing
+        let polishStartDate = Date()
+        let polishTask = Task<String, Error> { @MainActor in
+            let (polishedReply, _) = try await chatProvider.analyzeImageStreaming(
+                images: [],
+                systemPrompt: DictationPolishPrompt.systemPrompt,
+                conversationHistory: [],
+                userPrompt: DictationPolishPrompt.userPrompt(dictatedText: cleanedText),
+                onTextChunk: { _ in }
+            )
+            return polishedReply
+        }
+        let timeoutTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(6))
+            polishTask.cancel()
+        }
+        defer { timeoutTask.cancel() }
+        do {
+            let polishedReply = try await polishTask.value
+            let polishedText = DictationWriteRequestDetector.textToType(fromModelReply: polishedReply)
+            print("⌨️ Dictation: polished with AI in \(Int(Date().timeIntervalSince(polishStartDate) * 1000)) ms")
+            return polishedText.isEmpty ? nil : polishedText
+        } catch {
+            print("⚠️ Dictation: AI polish failed or took too long, typing the on-device clean-up: \(error)")
+            return nil
+        }
+    }
+
+    /// "Write a reply to this email": sends the display under the mouse
+    /// (never-send apps left out, secrets covered) with the instruction,
+    /// the selected text and the text before the cursor, and returns only
+    /// the text to type.
+    private func writeTextFromScreen(instruction: String, focusedField: FocusedTextFieldInfo?) async -> String? {
+        guard let chatProvider = try? makeChatProviderForCurrentSelection() else {
+            print("⚠️ Dictation: no chat provider ready for \"write it for me\"")
+            return nil
+        }
+        voiceState = .processing
+        let writeStartDate = Date()
+
+        var images: [(data: Data, label: String)] = []
+        do {
+            let screenContextSnapshot = try await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendListEntries)
+            let cursorDisplayTarget = [ScreenContextTarget.wholeDisplay(displayIndex: screenContextSnapshot.cursorDisplayIndex)]
+            var sensitiveScreenAreas: [SensitiveScreenArea] = screenContextSnapshot.leftOutWindowAreas
+            if isHidingSensitiveInfoBeforeSending {
+                sensitiveScreenAreas += await Self.findSensitiveScreenAreas(in: screenContextSnapshot)
+            }
+            let screenCaptures = SensitiveScreenAreaHiding.coveringSensitiveAreas(
+                sensitiveScreenAreas,
+                in: ScreenContextImageBuilder.makeImagesToSend(for: cursorDisplayTarget, from: screenContextSnapshot),
+                snapshot: screenContextSnapshot
+            )
+            Self.saveSentImagesForDebugging(
+                screenCaptures,
+                question: instruction,
+                reasonForLogs: "dictation \"write it for me\": the display under the mouse"
+            )
+            images = screenCaptures.map { screenCapture in
+                (data: screenCapture.imageData, label: screenCapture.label)
+            }
+        } catch {
+            print("⚠️ Dictation: couldn't capture the screen for \"write it for me\", writing without it: \(error)")
+        }
+        guard !Task.isCancelled else { return nil }
+
+        do {
+            let (modelReply, _) = try await chatProvider.analyzeImageStreaming(
+                images: images,
+                systemPrompt: DictationWriteRequestDetector.systemPrompt(appName: focusedField?.applicationName),
+                conversationHistory: [],
+                userPrompt: DictationWriteRequestDetector.userPrompt(
+                    instruction: instruction,
+                    selectedText: focusedField?.selectedText,
+                    textBeforeInsertionPoint: focusedField?.textBeforeInsertionPoint
+                ),
+                onTextChunk: { _ in }
+            )
+            guard !Task.isCancelled else { return nil }
+            let writtenText = DictationWriteRequestDetector.textToType(fromModelReply: modelReply)
+            print("⌨️ Dictation: wrote \(writtenText.count) characters from the screen in \(Int(Date().timeIntervalSince(writeStartDate) * 1000)) ms (\(images.count) image(s) sent)")
+            return writtenText.isEmpty ? nil : writtenText
+        } catch {
+            print("⚠️ Dictation: \"write it for me\" request failed: \(error)")
+            return nil
         }
     }
 
