@@ -124,7 +124,7 @@ private struct OnboardingVoiceDownloadStepView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            OnboardingStage(label: "Warming up", stageHeight: 112) {
+            OnboardingStage(stageHeight: 112) {
                 OnboardingVoiceDownloadScene(hasFailed: hasFailed)
             }
 
@@ -200,7 +200,7 @@ private struct OnboardingVoiceDownloadStepView: View {
     private var statusText: String {
         switch companionManager.voicePreparationState {
         case .downloading(let fractionCompleted):
-            return "Downloading · \(Int((fractionCompleted * 100).rounded(.down)))%"
+            return "Downloading, \(Int((fractionCompleted * 100).rounded(.down)))% done"
         case .notStarted:
             return "Starting the download"
         case .settingUp:
@@ -237,7 +237,7 @@ private struct OnboardingDownloadProgressBar: View {
             let trackWidth = geometryProxy.size.width
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(Color.black.opacity(0.07))
+                    .fill(ClickyPanelStyle.keycapFill)
 
                 if isIndeterminate && !hasFailed {
                     TimelineView(.animation) { timeline in
@@ -1262,6 +1262,13 @@ private enum OnboardingSceneTiming {
         min(1, max(0, date.timeIntervalSince(playback.startDate) / sceneLengthInSeconds))
     }
 
+    /// Only for "still working" indicators (the voice download), which keep
+    /// moving while the work goes on, like a spinner, and stop when it ends
+    /// or fails: how far into the current cycle `date` is, from 0 to 1.
+    static func loopProgress(at date: Date, loopLengthInSeconds: Double) -> Double {
+        date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: loopLengthInSeconds) / loopLengthInSeconds
+    }
+
     /// 0 before `startProgress`, 1 after `endProgress`, eased in between.
     static func stretch(_ sceneProgress: Double, from startProgress: Double, to endProgress: Double) -> CGFloat {
         let linearProgress = CGFloat(min(1, max(0, (sceneProgress - startProgress) / (endProgress - startProgress))))
@@ -1357,7 +1364,8 @@ private struct OnboardingVoiceDownloadScene: View {
     private static let soundWaveCount = 3
 
     var body: some View {
-        TimelineView(.animation) { timeline in
+        // Moves only while the download is going; still after a failure.
+        TimelineView(.animation(minimumInterval: nil, paused: hasFailed)) { timeline in
             let loopProgress = OnboardingSceneTiming.loopProgress(at: timeline.date, loopLengthInSeconds: Self.loopLengthInSeconds)
 
             HStack(spacing: 14) {
