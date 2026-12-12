@@ -71,7 +71,7 @@ struct SentScreenImagesPreviewView: View {
             ClickyBrandMark(voiceState: .idle)
 
             Text(headerTitle)
-                .font(.system(size: 13, weight: .semibold))
+                .font(ClickyFonts.display(size: 15))
                 .foregroundColor(ClickyPanelStyle.primaryText)
 
             if previewState.previewPhase != .noScreenSent && !previewState.previewItems.isEmpty {
@@ -218,8 +218,8 @@ private struct SentScreenImageThumbnailView: View {
         }
     }
 
-    /// A small white label on the picture: readable on any screenshot, and
-    /// amber text marks it as something Clicky did on its own.
+    /// A small white label on the picture: readable on any screenshot. The
+    /// lock and the words say Clicky covered something on its own.
     private var automaticallyHiddenAreasLabel: some View {
         HStack(spacing: 3) {
             Image(systemName: "lock.fill")
@@ -227,7 +227,7 @@ private struct SentScreenImageThumbnailView: View {
             Text("\(previewItem.automaticallyHiddenAreaCount) hidden")
                 .font(.system(size: 10, weight: .semibold))
         }
-        .foregroundColor(ClickyPanelStyle.warningText)
+        .foregroundColor(ClickyPanelStyle.primaryText)
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
         .background(
@@ -264,24 +264,18 @@ extension View {
 }
 
 /// The bottom bar of the strip and the editor, like the panel's action bar:
-/// a hairline on top, a faint fill, and its content in one row.
+/// set apart by a faint fill (no rule above it), content in one row.
 struct ClickyStripActionBar<ActionBarContent: View>: View {
     @ViewBuilder let content: () -> ActionBarContent
 
     var body: some View {
-        VStack(spacing: 0) {
-            Rectangle()
-                .fill(ClickyPanelStyle.separator)
-                .frame(height: 1)
-
-            HStack(spacing: 8) {
-                content()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ClickyPanelStyle.actionBarFill)
+        HStack(spacing: 8) {
+            content()
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ClickyPanelStyle.actionBarFill)
     }
 }
 

@@ -71,39 +71,55 @@ final class MenuBarPanelManager: NSObject {
         button.target = self
     }
 
-    /// Draws the clicky triangle as a menu bar icon. Uses the same shape
-    /// and rotation as the in-app cursor so the menu bar icon matches.
+    /// Draws Clicky's mascot as the menu bar icon: the tilted cursor
+    /// triangle with two eyes punched out, the same character as in the
+    /// panel and on the download site. It is a template image, so macOS
+    /// tints it for light and dark menu bars; the eyes are holes, so they
+    /// show the menu bar through them. Drawn in a handler so it stays sharp
+    /// on Retina screens.
     private func makeClickyMenuBarIcon() -> NSImage {
         let iconSize: CGFloat = 18
-        let image = NSImage(size: NSSize(width: iconSize, height: iconSize))
-        image.lockFocus()
+        let image = NSImage(size: NSSize(width: iconSize, height: iconSize), flipped: false) { iconRect in
+            let triangleSideLength: CGFloat = 15
+            let triangleHeight = triangleSideLength * sqrt(3.0) / 2.0
+            let centerPoint = CGPoint(x: iconRect.midX, y: iconRect.midY)
 
-        let triangleSize = iconSize * 0.7
-        let cx = iconSize * 0.50
-        let cy = iconSize * 0.50
-        let height = triangleSize * sqrt(3.0) / 2.0
+            // Same geometry as `Triangle`: the centroid sits at the center.
+            let mascotPath = NSBezierPath()
+            mascotPath.move(to: CGPoint(x: centerPoint.x, y: centerPoint.y + triangleHeight * 2 / 3))
+            mascotPath.line(to: CGPoint(x: centerPoint.x - triangleSideLength / 2, y: centerPoint.y - triangleHeight / 3))
+            mascotPath.line(to: CGPoint(x: centerPoint.x + triangleSideLength / 2, y: centerPoint.y - triangleHeight / 3))
+            mascotPath.close()
 
-        let top = CGPoint(x: cx, y: cy + height / 1.5)
-        let bottomLeft = CGPoint(x: cx - triangleSize / 2, y: cy - height / 3)
-        let bottomRight = CGPoint(x: cx + triangleSize / 2, y: cy - height / 3)
+            // Eyes a little below the centroid, in the wide part, like the
+            // site's mascot. Even-odd filling turns them into holes.
+            let eyeDiameter = triangleSideLength * 0.2
+            let distanceBetweenEyeCenters = triangleSideLength * 0.34
+            let eyesCenterY = centerPoint.y - triangleSideLength * 0.1
+            for eyeSide in [-1.0, 1.0] {
+                let eyeCenterX = centerPoint.x + CGFloat(eyeSide) * distanceBetweenEyeCenters / 2
+                mascotPath.appendOval(in: NSRect(
+                    x: eyeCenterX - eyeDiameter / 2,
+                    y: eyesCenterY - eyeDiameter / 2,
+                    width: eyeDiameter,
+                    height: eyeDiameter
+                ))
+            }
+            mascotPath.windingRule = .evenOdd
 
-        let angle = 35.0 * .pi / 180.0
-        func rotate(_ point: CGPoint) -> CGPoint {
-            let dx = point.x - cx, dy = point.y - cy
-            let cosA = CGFloat(cos(angle)), sinA = CGFloat(sin(angle))
-            return CGPoint(x: cx + cosA * dx - sinA * dy, y: cy + sinA * dx + cosA * dy)
+            // Tilt it like the on-screen cursor (tip up and to the left).
+            var tiltTransform = AffineTransform.identity
+            tiltTransform.translate(x: centerPoint.x, y: centerPoint.y)
+            tiltTransform.rotate(byDegrees: 35)
+            tiltTransform.translate(x: -centerPoint.x, y: -centerPoint.y)
+            mascotPath.transform(using: tiltTransform)
+
+            NSColor.black.setFill()
+            mascotPath.fill()
+            return true
         }
-
-        let path = NSBezierPath()
-        path.move(to: rotate(top))
-        path.line(to: rotate(bottomLeft))
-        path.line(to: rotate(bottomRight))
-        path.close()
-
-        NSColor.black.setFill()
-        path.fill()
-
-        image.unlockFocus()
+        image.isTemplate = true
+        image.accessibilityDescription = "Clicky"
         return image
     }
 

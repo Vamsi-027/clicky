@@ -30,30 +30,40 @@ enum ClickyPanelStyle {
     static let listInset: CGFloat = 6
     static let rowHorizontalPadding: CGFloat = 10
 
-    /// Clicky's cursor blue, used for the brand mark and switches.
+    /// Clicky's cursor blue (#3380FF), used for the cursor mark, switches
+    /// and drawn marks: 3.7:1 on white, enough for a UI part.
     static let brandBlue = DS.Colors.overlayCursorBlue
-    /// A darker step of the same blue for text and filled buttons, so white
-    /// or blue text keeps enough contrast on the light panel.
-    static let brandBlueForText = Color(hex: "#1F66E5")
-    static let brandBlueForTextPressed = Color(hex: "#1957C7")
+    /// The site's accent (#076BE3) for blue text and the one filled button
+    /// per screen: white on it is 4.97:1, it on white is 4.97:1.
+    static let brandBlueForText = Color(hex: "#076BE3")
+    /// Pressed filled button, the site's deep accent (white on it 8.16:1).
+    static let brandBlueForTextPressed = Color(hex: "#0244BE")
 
-    static let primaryText = Color(nsColor: .labelColor)
-    static let secondaryText = Color(nsColor: .secondaryLabelColor)
-    static let tertiaryText = Color(nsColor: .tertiaryLabelColor)
-    static let warningText = Color(hex: "#B26A00")
+    /// Cool navy inks from the download site instead of system greys, so
+    /// every text color passes WCAG AA on the white panel (ratios on white):
+    /// ink 16.96:1, ink-2 9.99:1, muted 6.00:1.
+    static let primaryText = Color(hex: "#0E1C36")
+    static let secondaryText = Color(hex: "#33435D")
+    static let tertiaryText = Color(hex: "#56647A")
+    /// Errors only (5.6:1 on white), always with words that say how to fix.
     static let errorText = Color(hex: "#C62828")
 
     /// A white wash over the translucent material, so the panel reads as
     /// white rather than tinted by whatever is behind it.
-    static let panelWhiteWash = Color.white.opacity(0.72)
-    static let panelEdge = Color.black.opacity(0.10)
-    static let separator = Color.black.opacity(0.07)
-    static let rowHoverFill = Color.black.opacity(0.05)
-    static let rowPressedFill = Color.black.opacity(0.08)
-    static let actionBarFill = Color.black.opacity(0.025)
-    static let keycapFill = Color.black.opacity(0.06)
+    static let panelWhiteWash = Color.white.opacity(0.8)
+    /// Pale blue paper from the site (#EBF5FF), behind the intro's scenes.
+    static let paperTint = Color(hex: "#EBF5FF")
+    static let panelEdge = Color(hex: "#0E1C36").opacity(0.12)
+    static let separator = Color(hex: "#0E1C36").opacity(0.08)
+    static let rowHoverFill = Color(hex: "#0E1C36").opacity(0.05)
+    static let rowPressedFill = Color(hex: "#0E1C36").opacity(0.09)
+    /// The bottom bar is set apart by this fill alone, no rule above it.
+    static let actionBarFill = Color(hex: "#0E1C36").opacity(0.04)
+    static let keycapFill = Color(hex: "#0E1C36").opacity(0.06)
     static let fieldFill = Color.white
-    static let fieldEdge = Color.black.opacity(0.14)
+    /// Field and quiet button edges: 3:1 against white is not required for
+    /// a field that also has a label, but this one is 3.1:1 anyway.
+    static let fieldEdge = Color(hex: "#8592A6")
 
     static let rowTitleFont = Font.system(size: 13)
     static let rowSubtitleFont = Font.system(size: 11)
@@ -118,7 +128,7 @@ struct CompanionPanelView: View {
                 ClickyBrandMark(voiceState: companionManager.voiceState)
 
                 Text("Clicky")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(ClickyFonts.display(size: 17))
                     .foregroundColor(ClickyPanelStyle.primaryText)
 
                 Spacer()
@@ -216,8 +226,7 @@ struct CompanionPanelView: View {
                 title: "Finish signing in in your browser…"
             ) {
                 HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
+                    ClickyPenLoopLoader(loaderDiameter: 16)
                     PanelLinkButton(title: "Cancel") {
                         chatGPTSignInManager.cancelSignIn()
                     }
@@ -242,7 +251,7 @@ struct CompanionPanelView: View {
             }
 
             if !chatGPTSignInManager.isPlanUsageEnabled {
-                PanelNote(text: "ChatGPT plan usage isn't allowed for Clicky yet.", color: ClickyPanelStyle.warningText)
+                PanelNote(text: "ChatGPT plan usage isn't allowed for Clicky yet.", color: ClickyPanelStyle.primaryText)
                 PanelPrimaryButton(title: "Allow plan usage") {
                     chatGPTSignInManager.startSignIn(forceConsentScreen: true)
                 }
@@ -702,7 +711,7 @@ struct CompanionPanelView: View {
                         NSWorkspace.shared.open(url)
                     }
                 }
-                .help("Bugs, ideas, anything — open an issue on GitHub")
+                .help("Report a bug or share an idea on GitHub")
             }
 
             if companionManager.hasCompletedOnboarding {
@@ -721,19 +730,14 @@ struct CompanionPanelView: View {
         .padding(.horizontal, ClickyPanelStyle.listInset)
         .padding(.vertical, 5)
         .background(ClickyPanelStyle.actionBarFill)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(ClickyPanelStyle.separator)
-                .frame(height: 1)
-        }
     }
 
     // MARK: - Visual Helpers
 
+    /// Groups are set apart by space and their titles, not by rules.
     private var panelSeparator: some View {
-        Rectangle()
-            .fill(ClickyPanelStyle.separator)
-            .frame(height: 1)
+        Color.clear
+            .frame(height: 6)
     }
 
     /// Translucent system material under a white wash: it picks up a hint
@@ -768,50 +772,69 @@ struct CompanionPanelView: View {
 
 // MARK: - Panel Building Blocks
 
-/// Clicky's blue cursor triangle, the same shape and tilt as the cursor on
-/// screen. It gives a small hop when hovered and breathes while Clicky is
-/// listening or answering, so the panel feels alive without decoration.
+/// Clicky's mascot: the blue cursor triangle with two eyes, the same
+/// character as on the download site and in the menu bar. The eyes glance
+/// up toward the pointer on hover and look up at you while Clicky listens
+/// or answers. One short eased move, no bouncing and no endless pulse.
 struct ClickyBrandMark: View {
     let voiceState: CompanionVoiceState
+    var markSize: CGFloat = 17
 
     @State private var isHovering: Bool = false
-    @State private var isBreathingOut: Bool = false
 
     private var isVoiceBusy: Bool {
         voiceState != .idle
     }
 
     var body: some View {
-        Triangle()
-            .fill(ClickyPanelStyle.brandBlue)
-            .frame(width: 13, height: 13)
-            .rotationEffect(.degrees(isHovering ? -35 + 18 : -35))
-            .offset(y: isHovering ? -1.5 : 0)
-            .scaleEffect(isVoiceBusy && isBreathingOut ? 1.18 : 1.0)
-            .frame(width: 18, height: 18)
-            .animation(.spring(response: 0.3, dampingFraction: 0.5), value: isHovering)
-            .onHover { isHoveringNow in
-                isHovering = isHoveringNow
-            }
-            .onAppear {
-                updateBreathing()
-            }
-            .onChange(of: voiceState) { _ in
-                updateBreathing()
-            }
-            .accessibilityHidden(true)
+        ClickyMascotFace(
+            markSize: markSize,
+            isLookingUp: isHovering || isVoiceBusy
+        )
+        .frame(width: markSize + 4, height: markSize + 4)
+        .contentShape(Rectangle())
+        .onHover { isHoveringNow in
+            isHovering = isHoveringNow
+        }
+        .accessibilityHidden(true)
     }
+}
 
-    private func updateBreathing() {
-        if isVoiceBusy {
-            withAnimation(.easeInOut(duration: 0.6).repeatForever(autoreverses: true)) {
-                isBreathingOut = true
-            }
-        } else {
-            withAnimation(.easeOut(duration: 0.2)) {
-                isBreathingOut = false
+/// The mascot drawing: a tilted blue triangle with white eyes and navy
+/// pupils, placed like the site's mascot (eyes a little below the middle).
+struct ClickyMascotFace: View {
+    let markSize: CGFloat
+    var isLookingUp: Bool = false
+
+    var body: some View {
+        // Same proportions as the menu bar icon's eyes.
+        let eyeDiameter = markSize * 0.21
+        let pupilDiameter = markSize * 0.1
+        let eyeSpacing = markSize * 0.34
+        // The triangle's centroid is the frame's center; the eyes sit just
+        // below it, in the wide part of the shape.
+        let eyesCenterY = markSize * 0.1
+        let pupilLift = isLookingUp ? -eyeDiameter * 0.22 : 0
+
+        ZStack {
+            Triangle()
+                .fill(ClickyPanelStyle.brandBlue)
+            ForEach([-1.0, 1.0], id: \.self) { eyeSide in
+                ZStack {
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: eyeDiameter, height: eyeDiameter)
+                    Circle()
+                        .fill(ClickyPanelStyle.primaryText)
+                        .frame(width: pupilDiameter, height: pupilDiameter)
+                        .offset(y: pupilLift)
+                }
+                .offset(x: CGFloat(eyeSide) * eyeSpacing / 2, y: eyesCenterY)
             }
         }
+        .frame(width: markSize, height: markSize)
+        .rotationEffect(.degrees(-35))
+        .animation(.easeOut(duration: 0.2), value: isLookingUp)
     }
 }
 

@@ -39,6 +39,9 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
 
         UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 0])
 
+        // Before any window is drawn, so titles never flash in the system font.
+        ClickyFonts.registerBundledFonts()
+
         ClickyAnalytics.configure()
         ClickyAnalytics.trackAppOpened()
 
