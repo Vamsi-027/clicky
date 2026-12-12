@@ -454,14 +454,23 @@ nonisolated enum DictationWriteRequestDetector {
         - reply with only the text to type. no preamble, no quotes around it, no explanation, no markdown, no code fences.
         - match the language, tone and format the field calls for: an email reply gets a greeting and sign-off only if the thread uses them, a chat message is short and casual, a comment is concise.
         - when the user has text selected, they want that text rewritten: reply with the full replacement for the selection only.
+        - when the window's text is given, read all of it: reply to the newest message in the thread and keep everything said earlier in mind.
         - use the names, facts and details you can see on screen. never invent facts, numbers or promises. if something needed is missing, leave a short placeholder in square brackets like [time].
         - sign with the user's name only if you can see it on screen.
         - keep it about as long as it needs to be, usually under 120 words.
         """
     }
 
-    static func userPrompt(instruction: String, selectedText: String?, textBeforeInsertionPoint: String?) -> String {
+    static func userPrompt(
+        instruction: String,
+        selectedText: String?,
+        textBeforeInsertionPoint: String?,
+        textOfWindow: String? = nil
+    ) -> String {
         var promptParts = ["instruction: \(instruction)"]
+        if let textOfWindow, !textOfWindow.isEmpty {
+            promptParts.append("all the text in the window, including parts scrolled off screen (for an email, the whole thread; the newest message is usually last):\n\(textOfWindow)")
+        }
         if let selectedText, !selectedText.isEmpty {
             promptParts.append("selected text (rewrite this):\n\(selectedText)")
         }

@@ -268,6 +268,8 @@ final class CompanionManager: ObservableObject {
     /// The field the text cursor was in when dictation started, read in
     /// the background (Accessibility can be slow in some apps).
     private var dictationFocusedFieldTask: Task<FocusedTextFieldInfo?, Never>?
+    /// Finding and pressing a Reply button before writing.
+    private var replyBoxOpeningTask: Task<Void, Never>?
     private var pendingDictationStartTask: Task<Void, Never>?
     /// Writing the text (AI polish or "write it for me").
     private var dictationTextWritingTask: Task<Void, Never>?
@@ -1229,6 +1231,8 @@ final class CompanionManager: ObservableObject {
     private func cancelDictationIntoField(reasonForLogs: String) {
         guard isDictatingIntoField else { return }
         print("⌨️ Dictation: dropped (\(reasonForLogs))")
+        replyBoxOpeningTask?.cancel()
+        replyBoxOpeningTask = nil
         pendingDictationStartTask?.cancel()
         pendingDictationStartTask = nil
         handsFreeDictationTimeLimitTask?.cancel()
@@ -1259,6 +1263,14 @@ final class CompanionManager: ObservableObject {
             let focusedField = await Task.detached(priority: .userInitiated) {
                 FocusedTextFieldReader.readFocusedTextField()
             }.value
+            if focusedField?.acceptsText != true, ReplyRequestDetector.isReplyRequest(transcript) {
+                // No reply box yet: open it like a person would.
+                self.discardPendingKeyReleaseCaptures()
+                self.currentResponseTask?.cancel()
+                self.speechSynthesisProvider.stopPlayback()
+                self.openReplyBoxThenWrite(instruction: transcript)
+                return
+            }
             guard let focusedField, focusedField.acceptsText, !focusedField.isSecureTextField else {
                 print("⌨️ Dictation: \"\(transcript)\" sounds like a writing request but no text field has focus (\(focusedField?.role ?? "no role")), answering out loud")
                 self.sendTranscriptToClaudeWithScreenshot(transcript: transcript)
@@ -1271,6 +1283,86 @@ final class CompanionManager: ObservableObject {
             self.isDictatingIntoField = true
             self.dictationFocusedFieldTask = Task.detached { () -> FocusedTextFieldInfo? in focusedField }
             self.typeDictatedTranscript(transcript)
+        }
+    }
+
+    /// "Write a reply to this email" with no reply box open: find the
+    /// Reply button, fly the cursor to it, press it, wait for the reply
+    /// box to take focus, then write into it. Never presses Send.
+    private func openReplyBoxThenWrite(instruction: String) {
+        replyBoxOpeningTask?.cancel()
+        replyBoxOpeningTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.replyBoxOpeningTask = nil }
+            let wantsReplyAll = ReplyRequestDetector.wantsReplyAll(instruction)
+            self.voiceState = .processing
+
+            let foundReplyButton = await Task.detached(priority: .userInitiated) {
+                ReplyButtonFinder.findReplyButton(wantsReplyAll: wantsReplyAll)
+            }.value
+            guard !Task.isCancelled else { return }
+            guard let foundReplyButton else {
+                self.voiceState = .idle
+                self.speakWalkthroughLine("i couldn't find a reply button here. open the reply box and ask me again.")
+                self.scheduleTransientHideIfNeeded()
+                return
+            }
+
+            // Show it first, like a person reaching for the button.
+            let primaryDisplayHeight = NSScreen.screens.first?.frame.height ?? 0
+            let buttonFrame = foundReplyButton.frameInCoreGraphicsCoordinates
+            let buttonCenterInAppKitCoordinates = CGPoint(x: buttonFrame.midX, y: primaryDisplayHeight - buttonFrame.midY)
+            let buttonScreen = NSScreen.screens.first(where: { $0.frame.contains(buttonCenterInAppKitCoordinates) }) ?? Self.screenUnderMouse()
+            if !self.isOverlayVisible {
+                self.overlayWindowManager.hasShownOverlayBefore = true
+                self.overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
+                self.isOverlayVisible = true
+            }
+            self.voiceState = .idle
+            self.detectedElementBubbleText = wantsReplyAll ? "reply all" : "reply"
+            self.detectedElementDisplayFrame = buttonScreen.frame
+            self.detectedElementScreenLocation = buttonCenterInAppKitCoordinates
+            try? await Task.sleep(for: .seconds(0.9))
+            guard !Task.isCancelled else { return }
+
+            let didPress = await Task.detached(priority: .userInitiated) {
+                ReplyButtonFinder.press(foundReplyButton)
+            }.value
+            print("⌨️ Dictation: pressed \"\(foundReplyButton.name)\" (\(didPress ? "ok" : "failed"))")
+            self.voiceState = .processing
+
+            // The reply box usually takes focus by itself; give it 4 s. If
+            // nothing opened after 1.2 s, the app ignored the Accessibility
+            // press (some web apps only listen for real mouse presses), so
+            // click it for real once.
+            var replyBoxField: FocusedTextFieldInfo?
+            for attemptIndex in 0..<20 {
+                try? await Task.sleep(for: .seconds(0.2))
+                guard !Task.isCancelled else { return }
+                if attemptIndex == 6, foundReplyButton.isInWebBrowser {
+                    let didClick = await Task.detached(priority: .userInitiated) {
+                        ReplyButtonFinder.clickCenter(of: foundReplyButton)
+                    }.value
+                    print("⌨️ Dictation: no reply box yet, clicked \"\(foundReplyButton.name)\" (\(didClick ? "ok" : "failed"))")
+                }
+                let focusedField = await Task.detached(priority: .userInitiated) {
+                    FocusedTextFieldReader.readFocusedTextField()
+                }.value
+                if let focusedField, focusedField.acceptsText, !focusedField.isSecureTextField {
+                    replyBoxField = focusedField
+                    break
+                }
+            }
+            guard let replyBoxField else {
+                self.voiceState = .idle
+                self.speakWalkthroughLine("i opened the reply, but couldn't find where to type. click into it and ask me again.")
+                self.scheduleTransientHideIfNeeded()
+                return
+            }
+            print("⌨️ Dictation: the reply box is open (\(replyBoxField.role ?? "field") in \(replyBoxField.applicationName ?? "unknown app")), writing")
+            self.isDictatingIntoField = true
+            self.dictationFocusedFieldTask = Task.detached { () -> FocusedTextFieldInfo? in replyBoxField }
+            self.typeDictatedTranscript(instruction)
         }
     }
 
@@ -1295,6 +1387,13 @@ final class CompanionManager: ObservableObject {
             if focusedField?.isSecureTextField == true {
                 print("⌨️ Dictation: the text cursor is in a password field, so nothing was typed")
                 NSSound.beep()
+                return
+            }
+
+            if focusedField?.acceptsText != true, ReplyRequestDetector.isReplyRequest(finalTranscript) {
+                // No reply box yet: open it like a person would, then come
+                // back here with the box in focus.
+                self.openReplyBoxThenWrite(instruction: finalTranscript)
                 return
             }
 
@@ -1377,6 +1476,18 @@ final class CompanionManager: ObservableObject {
         voiceState = .processing
         let writeStartDate = Date()
 
+        // The whole thread (or page), read through Accessibility while the
+        // screen is captured, so the reply covers what's scrolled away.
+        let neverSendEntriesForWindowText = neverSendListEntries
+        let windowTextTask: Task<String?, Never>? = focusedField.map { focusedField in
+            Task.detached(priority: .userInitiated) {
+                WritingContextTextReader.readTextOfFrontWindow(
+                    processIdentifier: focusedField.applicationProcessIdentifier,
+                    neverSendEntries: neverSendEntriesForWindowText
+                )
+            }
+        }
+
         var images: [(data: Data, label: String)] = []
         do {
             let screenContextSnapshot = try await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendListEntries)
@@ -1401,6 +1512,8 @@ final class CompanionManager: ObservableObject {
         } catch {
             print("⚠️ Dictation: couldn't capture the screen for \"write it for me\", writing without it: \(error)")
         }
+        let textOfWindow = await windowTextTask?.value
+        print("⌨️ Dictation: read \(textOfWindow?.count ?? 0) characters of the window's text for \"write it for me\"")
         guard !Task.isCancelled else { return nil }
 
         do {
@@ -1411,7 +1524,8 @@ final class CompanionManager: ObservableObject {
                 userPrompt: DictationWriteRequestDetector.userPrompt(
                     instruction: instruction,
                     selectedText: focusedField?.selectedText,
-                    textBeforeInsertionPoint: focusedField?.textBeforeInsertionPoint
+                    textBeforeInsertionPoint: focusedField?.textBeforeInsertionPoint,
+                    textOfWindow: textOfWindow
                 ),
                 onTextChunk: { _ in }
             )

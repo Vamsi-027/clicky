@@ -191,4 +191,26 @@ struct DictationAnywhereTests {
         #expect(!DictationWriteRequestDetector.isPushToTalkWriteRequest("Make this work"))
         #expect(!DictationWriteRequestDetector.isPushToTalkWriteRequest("What does this email say?"))
     }
+
+    @Test func replyRequestsAreTheOnesThatMayPressReply() {
+        #expect(ReplyRequestDetector.isReplyRequest("Write a reply to this email"))
+        #expect(ReplyRequestDetector.isReplyRequest("Reply to this saying I'll be there"))
+        #expect(ReplyRequestDetector.isReplyRequest("Draft a response to this mail"))
+        #expect(!ReplyRequestDetector.isReplyRequest("Make this more polite"))
+        #expect(!ReplyRequestDetector.isReplyRequest("Summarize this email"))
+        #expect(ReplyRequestDetector.wantsReplyAll("Reply all to this and say thanks"))
+        #expect(ReplyRequestDetector.wantsReplyAll("write a reply to all of them, reply to all"))
+        #expect(!ReplyRequestDetector.wantsReplyAll("Write a reply to this email"))
+    }
+
+    @Test func replyButtonNamesMatchOnlyReplyControls() {
+        #expect(ReplyButtonNameMatching.matchScore(forControlName: "Reply", wantsReplyAll: false) == 100)
+        #expect(ReplyButtonNameMatching.matchScore(forControlName: "Reply (r)", wantsReplyAll: false) == 100)
+        #expect(ReplyButtonNameMatching.matchScore(forControlName: "Reply all", wantsReplyAll: false) == nil)
+        #expect(ReplyButtonNameMatching.matchScore(forControlName: "Reply to all", wantsReplyAll: true) == 100)
+        #expect(ReplyButtonNameMatching.matchScore(forControlName: "Reply", wantsReplyAll: true) == 50)
+        #expect(ReplyButtonNameMatching.matchScore(forControlName: "Forward", wantsReplyAll: false) == nil)
+        #expect(ReplyButtonNameMatching.matchScore(forControlName: "Send", wantsReplyAll: false) == nil)
+        #expect(ReplyButtonNameMatching.matchScore(forControlName: "Replying to John", wantsReplyAll: false) == nil)
+    }
 }
