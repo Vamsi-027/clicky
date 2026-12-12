@@ -393,6 +393,31 @@ final class CompanionManager: ObservableObject {
         UserDefaults.standard.set(isEnabled, forKey: Self.playDrawingSoundsUserDefaultsKey)
     }
 
+    // MARK: Do it for me settings (ComputerActions.swift)
+
+    private static let allowActingInAppsUserDefaultsKey = "allowClickyToUseApps"
+
+    /// On by default: "search for the Dune trailer and play it" makes
+    /// Clicky click and type in the user's apps. Off: such requests are
+    /// answered out loud like any question.
+    @Published private(set) var isActingInAppsAllowed: Bool =
+        UserDefaults.standard.object(forKey: CompanionManager.allowActingInAppsUserDefaultsKey) as? Bool ?? true
+
+    func setActingInAppsAllowed(_ isEnabled: Bool) {
+        isActingInAppsAllowed = isEnabled
+        UserDefaults.standard.set(isEnabled, forKey: Self.allowActingInAppsUserDefaultsKey)
+        if !isEnabled {
+            stopComputerActionRun(reason: "turned off in the panel", spokenGoodbye: nil)
+        }
+    }
+
+    /// The request Clicky is carrying out in the user's apps, if any.
+    private var activeComputerActionRun: ComputerActionRun?
+    /// The pill at the top of the screen with Stop / Do it.
+    private let computerActionPanelManager = ComputerActionPanelManager()
+    /// Escape stops a run.
+    private var computerActionEscapeKeyMonitor: Any?
+
     // MARK: Dictation settings (DictationAnywhere.swift)
 
     /// Which key types what you say into any text field. Right Option by
@@ -538,6 +563,8 @@ final class CompanionManager: ObservableObject {
             // pointer in macOS, so they don't hide the blue cursor either.
             let shortcutModifiers: NSEvent.ModifierFlags = [.command, .control]
             guard keyDownEvent.modifierFlags.intersection(shortcutModifiers).isEmpty else { return }
+            // Keys Clicky presses itself while acting in an app don't count.
+            guard keyDownEvent.cgEvent?.getIntegerValueField(.eventSourceUserData) != ComputerActionPerformer.syntheticEventTag else { return }
             guard let self, !self.isSystemPointerHiddenWhileTyping else { return }
             self.isSystemPointerHiddenWhileTyping = true
         }) {
@@ -1250,10 +1277,27 @@ final class CompanionManager: ObservableObject {
     /// does, instead of being answered out loud. Anything else, or no
     /// text field in focus, is a normal question.
     private func answerOrWriteIntoFocusedField(transcript: String) {
-        let mightBeWriteRequest = activeTaskRecorder == nil
+        // While Clicky is acting in an app, what the user says belongs to
+        // that run: "yes", "stop", or a correction.
+        if let activeComputerActionRun {
+            discardPendingKeyReleaseCaptures()
+            handleSpeechDuringComputerActionRun(transcript, run: activeComputerActionRun)
+            return
+        }
+
+        let isNotBusyWithAnotherMode = activeTaskRecorder == nil
             && activeClickAlongWalkthrough == nil
+            && activeTaskReplay == nil
+        let mightBeWriteRequest = isNotBusyWithAnotherMode
             && DictationWriteRequestDetector.isPushToTalkWriteRequest(transcript)
-        guard mightBeWriteRequest else {
+        // "Search for the Dune trailer and play it": do it in the apps.
+        // Never with a highlight (that's a question about the marked part).
+        let mightBeActionRequest = isNotBusyWithAnotherMode
+            && isActingInAppsAllowed
+            && pendingScreenHighlightGesture == nil
+            && !TaskRecordingVoiceCommand.isAskingToStartRecording(transcript)
+            && ComputerActionRequestDetector.isActionRequest(transcript)
+        guard mightBeWriteRequest || mightBeActionRequest else {
             sendTranscriptToClaudeWithScreenshot(transcript: transcript)
             return
         }
@@ -1263,15 +1307,24 @@ final class CompanionManager: ObservableObject {
             let focusedField = await Task.detached(priority: .userInitiated) {
                 FocusedTextFieldReader.readFocusedTextField()
             }.value
-            if focusedField?.acceptsText != true, ReplyRequestDetector.isReplyRequest(transcript) {
-                // No reply box yet: open it like a person would.
-                self.discardPendingKeyReleaseCaptures()
-                self.currentResponseTask?.cancel()
-                self.speechSynthesisProvider.stopPlayback()
-                self.openReplyBoxThenWrite(instruction: transcript)
+            let isWritingIntoFocusedField = mightBeWriteRequest
+                && focusedField?.acceptsText == true
+                && focusedField?.isSecureTextField != true
+            if !isWritingIntoFocusedField, mightBeActionRequest || ReplyRequestDetector.isReplyRequest(transcript) {
+                if self.isActingInAppsAllowed {
+                    // Do it like a person would: open the reply box, search
+                    // box or app, then type, one look at the screen at a time.
+                    self.startComputerActionRun(goal: transcript)
+                } else {
+                    // Acting in apps is off: only the reply shortcut.
+                    self.discardPendingKeyReleaseCaptures()
+                    self.currentResponseTask?.cancel()
+                    self.speechSynthesisProvider.stopPlayback()
+                    self.openReplyBoxThenWrite(instruction: transcript)
+                }
                 return
             }
-            guard let focusedField, focusedField.acceptsText, !focusedField.isSecureTextField else {
+            guard let focusedField, focusedField.acceptsText, !focusedField.isSecureTextField, mightBeWriteRequest else {
                 print("⌨️ Dictation: \"\(transcript)\" sounds like a writing request but no text field has focus (\(focusedField?.role ?? "no role")), answering out loud")
                 self.sendTranscriptToClaudeWithScreenshot(transcript: transcript)
                 return
@@ -1537,6 +1590,642 @@ final class CompanionManager: ObservableObject {
             print("⚠️ Dictation: \"write it for me\" request failed: \(error)")
             return nil
         }
+    }
+
+    // MARK: - Do It For Me (ComputerActions.swift, ComputerActionPerformer.swift)
+
+    /// Starts carrying out a request in the user's apps: each turn reads
+    /// the front window and the screen, asks the model for the next action
+    /// or two, and does them with the blue cursor showing where.
+    private func startComputerActionRun(goal: String) {
+        if let previousComputerActionRun = activeComputerActionRun {
+            finishComputerActionRun(previousComputerActionRun, spokenLine: nil, reasonForLogs: "a new request came in")
+        }
+        discardPendingKeyReleaseCaptures()
+        currentResponseTask?.cancel()
+        speechSynthesisProvider.stopPlayback()
+        stopScreenDrawingAndEraseMarks()
+        sentScreenImagesPreviewPanelManager.hidePreviewNow()
+
+        if !isOverlayVisible {
+            overlayWindowManager.hasShownOverlayBefore = true
+            overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
+            isOverlayVisible = true
+        }
+
+        let computerActionRun = ComputerActionRun(goal: goal)
+        activeComputerActionRun = computerActionRun
+        print("🤖 Do it: starting \"\(goal)\"")
+
+        computerActionPanelManager.panelState.onStopPressed = { [weak self, weak computerActionRun] in
+            guard let self, let computerActionRun else { return }
+            self.finishComputerActionRun(computerActionRun, spokenLine: "okay, stopped.", reasonForLogs: "Stop pressed")
+        }
+        computerActionPanelManager.panelState.onConfirmPressed = { [weak self, weak computerActionRun] in
+            guard let self, let computerActionRun else { return }
+            self.performConfirmedComputerAction(in: computerActionRun)
+        }
+        computerActionPanelManager.panelState.onDeclinePressed = { [weak self, weak computerActionRun] in
+            guard let self, let computerActionRun else { return }
+            self.finishComputerActionRun(computerActionRun, spokenLine: "okay, i left it for you.", reasonForLogs: "Don't pressed")
+        }
+        computerActionPanelManager.show(goalText: goal)
+        startWatchingForEscapeDuringComputerAction()
+        continueComputerActionRun(computerActionRun)
+    }
+
+    private func continueComputerActionRun(_ computerActionRun: ComputerActionRun) {
+        computerActionRun.loopTask?.cancel()
+        computerActionRun.waitingState = .notWaiting
+        computerActionRun.loopTask = Task { @MainActor [weak self] in
+            await self?.runComputerActionTurns(computerActionRun)
+        }
+    }
+
+    private func isStillRunning(_ computerActionRun: ComputerActionRun) -> Bool {
+        !Task.isCancelled && activeComputerActionRun === computerActionRun
+    }
+
+    /// Look, ask, act, until the model says done, asks something, needs a
+    /// yes, or the limits are reached.
+    private func runComputerActionTurns(_ computerActionRun: ComputerActionRun) async {
+        guard let chatProvider = try? makeChatProviderForCurrentSelection() else {
+            finishComputerActionRun(computerActionRun, spokenLine: "i need a chat model first. pick one in the menu bar panel.", reasonForLogs: "no chat provider")
+            return
+        }
+
+        while isStillRunning(computerActionRun) {
+            let secondsSinceStart = Date().timeIntervalSince(computerActionRun.startDate)
+            guard computerActionRun.modelTurnCount < ComputerActionRun.maximumModelTurnCount,
+                  secondsSinceStart < ComputerActionRun.maximumDurationInSeconds else {
+                finishComputerActionRun(computerActionRun, spokenLine: "that's taking a lot of steps, so i stopped here. tell me if i should keep going.", reasonForLogs: "step or time limit")
+                return
+            }
+            computerActionRun.modelTurnCount += 1
+            voiceState = .processing
+            computerActionPanelManager.updateStatus("Looking at the screen", stepCount: computerActionRun.modelTurnCount)
+
+            guard let windowReading = await readFrontWindowForComputerAction(),
+                  isStillRunning(computerActionRun) else {
+                if isStillRunning(computerActionRun) {
+                    finishComputerActionRun(computerActionRun, spokenLine: "i couldn't read that window. is accessibility still on for me?", reasonForLogs: "no window reading")
+                }
+                return
+            }
+            if let leftOutReason = windowReading.leftOutReason {
+                finishComputerActionRun(computerActionRun, spokenLine: "i won't touch that window. \(leftOutReason).", reasonForLogs: "never-send window")
+                return
+            }
+            let screenCaptures = await captureScreenForComputerAction(
+                windowReading: windowReading,
+                goal: computerActionRun.goal,
+                turnNumber: computerActionRun.modelTurnCount
+            )
+            guard isStillRunning(computerActionRun) else { return }
+            computerActionRun.latestWindowReading = windowReading
+            computerActionRun.latestScreenCaptures = screenCaptures
+
+            let userPrompt = ComputerActionPrompt.stepPrompt(
+                goal: computerActionRun.goal,
+                windowOutline: windowReading.outlineText,
+                stepsSoFar: computerActionRun.stepsSoFar,
+                userNotes: computerActionRun.userNotes,
+                stepNumber: computerActionRun.modelTurnCount,
+                maximumStepCount: ComputerActionRun.maximumModelTurnCount,
+                screenshotNote: screenCaptures.isEmpty
+                    ? "No screenshot this turn; go by the outline."
+                    : "The screenshot is \(screenCaptures[0].screenshotWidthInPixels)x\(screenCaptures[0].screenshotHeightInPixels) pixels."
+            )
+            computerActionPanelManager.updateStatus("Thinking about the next step")
+
+            let modelReply: String
+            do {
+                modelReply = try await askModelForNextComputerActions(
+                    chatProvider: chatProvider,
+                    screenCaptures: screenCaptures,
+                    userPrompt: userPrompt
+                )
+            } catch {
+                guard isStillRunning(computerActionRun) else { return }
+                print("⚠️ Do it: the model request failed: \(error)")
+                finishComputerActionRun(computerActionRun, spokenLine: "sorry, i couldn't reach the model just now.", reasonForLogs: "model request failed")
+                return
+            }
+            guard isStillRunning(computerActionRun) else { return }
+            print("🤖 Do it: turn \(computerActionRun.modelTurnCount) reply:\n\(modelReply)")
+
+            let computerActions = ComputerActionReplyParser.actions(fromModelReply: modelReply)
+            if computerActions.isEmpty {
+                computerActionRun.unusableReplyCount += 1
+                if computerActionRun.unusableReplyCount >= 2 {
+                    finishComputerActionRun(computerActionRun, spokenLine: "i'm not sure how to do that one here.", reasonForLogs: "no usable actions twice")
+                    return
+                }
+                computerActionRun.stepsSoFar.append("(your last reply had no action lines; answer with a ```act block)")
+                continue
+            }
+
+            actionLoop: for computerAction in computerActions {
+                guard isStillRunning(computerActionRun) else { return }
+                let stepOutcome = await performComputerAction(computerAction, in: computerActionRun, userAlreadyConfirmed: false)
+                switch stepOutcome {
+                case .keepGoing:
+                    continue
+                case .lookAgain:
+                    break actionLoop
+                case .waitForUser, .finished:
+                    return
+                }
+            }
+        }
+    }
+
+    /// Reads the front window off the main thread.
+    private func readFrontWindowForComputerAction() async -> ComputerActionWindowReading? {
+        let neverSendEntries = neverSendListEntries
+        return await Task.detached(priority: .userInitiated) {
+            ComputerActionScreenReader.readFrontWindow(neverSendEntries: neverSendEntries)
+        }.value
+    }
+
+    /// The display with the front window (else the one under the mouse),
+    /// never-send windows left out and secrets covered, like a question.
+    private func captureScreenForComputerAction(
+        windowReading: ComputerActionWindowReading,
+        goal: String,
+        turnNumber: Int
+    ) async -> [CompanionScreenCapture] {
+        do {
+            let screenContextSnapshot = try await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendListEntries)
+            let frontWindowDisplayIndex = screenContextSnapshot.visibleWindows
+                .first(where: { $0.owningProcessIdentifier == windowReading.processIdentifier })?
+                .displayIndex
+            let displayIndex = frontWindowDisplayIndex ?? screenContextSnapshot.cursorDisplayIndex
+            var sensitiveScreenAreas: [SensitiveScreenArea] = screenContextSnapshot.leftOutWindowAreas
+            if isHidingSensitiveInfoBeforeSending {
+                sensitiveScreenAreas += await Self.findSensitiveScreenAreas(in: screenContextSnapshot)
+            }
+            let screenCaptures = SensitiveScreenAreaHiding.coveringSensitiveAreas(
+                sensitiveScreenAreas,
+                in: ScreenContextImageBuilder.makeImagesToSend(for: [.wholeDisplay(displayIndex: displayIndex)], from: screenContextSnapshot),
+                snapshot: screenContextSnapshot
+            )
+            Self.saveSentImagesForDebugging(
+                screenCaptures,
+                question: goal,
+                reasonForLogs: "do it for me, turn \(turnNumber): the display with \(windowReading.applicationName)"
+            )
+            return screenCaptures
+        } catch {
+            print("⚠️ Do it: couldn't capture the screen, going by the outline only: \(error)")
+            return []
+        }
+    }
+
+    /// One model turn, text only back, with a time limit.
+    private func askModelForNextComputerActions(
+        chatProvider: any BuddyChatProvider,
+        screenCaptures: [CompanionScreenCapture],
+        userPrompt: String
+    ) async throws -> String {
+        let images = screenCaptures.map { screenCapture in
+            (data: screenCapture.imageData, label: screenCapture.label)
+        }
+        let modelRequestTask = Task<String, Error> { @MainActor in
+            let (modelReply, _) = try await chatProvider.analyzeImageStreaming(
+                images: images,
+                systemPrompt: ComputerActionPrompt.systemPrompt(),
+                conversationHistory: [],
+                userPrompt: userPrompt,
+                onTextChunk: { _ in }
+            )
+            return modelReply
+        }
+        let timeoutTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(45))
+            modelRequestTask.cancel()
+        }
+        defer {
+            timeoutTask.cancel()
+        }
+        return try await withTaskCancellationHandler {
+            try await modelRequestTask.value
+        } onCancel: {
+            modelRequestTask.cancel()
+        }
+    }
+
+    /// Does one action. Anything that can't be undone waits for a yes
+    /// first, whatever the model asked for.
+    private func performComputerAction(
+        _ computerAction: ComputerAction,
+        in computerActionRun: ComputerActionRun,
+        userAlreadyConfirmed: Bool
+    ) async -> ComputerActionStepOutcome {
+        let windowReading = computerActionRun.latestWindowReading
+
+        switch computerAction {
+        case .say(let spokenText):
+            speakWalkthroughLine(spokenText)
+            return .keepGoing
+
+        case .done(let summary):
+            computerActionRun.stepsSoFar.append("finished: \(summary)")
+            finishComputerActionRun(computerActionRun, spokenLine: summary, reasonForLogs: "the model said done")
+            return .finished
+
+        case .ask(let question):
+            computerActionRun.waitingState = .answer(question: question)
+            computerActionRun.stepsSoFar.append("asked the user: \(question)")
+            voiceState = .idle
+            computerActionPanelManager.waitForAnswer(question + " Answer with Control+Option.")
+            speakWalkthroughLine(question)
+            endComputerActionRunIfStillWaiting(computerActionRun, afterSeconds: 120)
+            return .waitForUser
+
+        case .wait(let seconds):
+            computerActionPanelManager.updateStatus("Waiting for the page")
+            try? await Task.sleep(for: .seconds(seconds))
+            computerActionRun.stepsSoFar.append("waited \(String(format: "%.1f", seconds)) s")
+            return .keepGoing
+
+        case .openApp(let applicationName):
+            computerActionPanelManager.updateStatus("Opening \(applicationName)")
+            let openedApplicationName = await ComputerActionAppOpener.openApplication(named: applicationName)
+            if let openedApplicationName {
+                computerActionRun.stepsSoFar.append("opened the app \(openedApplicationName)")
+                try? await Task.sleep(for: .seconds(1.5))
+            } else {
+                computerActionRun.stepsSoFar.append("couldn't find an app called \"\(applicationName)\" on this Mac")
+            }
+            return .lookAgain
+
+        case .openURL(let addressText):
+            guard let webAddress = ComputerActionAddressRules.webAddress(from: addressText) else {
+                computerActionRun.stepsSoFar.append("didn't open \"\(addressText.prefix(80))\": only http and https web addresses can be opened")
+                return .lookAgain
+            }
+            let isOnNeverSendList = neverSendListEntries.contains { neverSendEntry in
+                NeverSendList.isWebsiteEntry(neverSendEntry) && NeverSendList.websiteEntry(neverSendEntry, matchesAddress: webAddress)
+            }
+            if isOnNeverSendList {
+                computerActionRun.stepsSoFar.append("didn't open \(webAddress.host ?? "that site"): it's on the user's never-send list")
+                return .lookAgain
+            }
+            computerActionPanelManager.updateStatus("Opening \(webAddress.host ?? "the page")")
+            let didOpen = await ComputerActionAppOpener.openWebAddress(webAddress)
+            computerActionRun.stepsSoFar.append(didOpen ? "opened \(webAddress.absoluteString.prefix(200))" : "couldn't open \(webAddress.absoluteString.prefix(200))")
+            try? await Task.sleep(for: .seconds(2.5))
+            return .lookAgain
+
+        case .click(let actionTarget, let clickCount):
+            guard let resolvedTarget = resolveComputerActionTarget(actionTarget, in: computerActionRun) else {
+                computerActionRun.stepsSoFar.append("tried to click \(describe(actionTarget)), but it isn't on this screen any more")
+                return .lookAgain
+            }
+            if !userAlreadyConfirmed,
+               let confirmationReason = ComputerActionSafety.confirmationReason(forClickOnControlNamed: resolvedTarget.controlName, role: resolvedTarget.controlRole) {
+                return askToConfirmComputerAction(computerAction, reason: confirmationReason, in: computerActionRun)
+            }
+            let shortLabel = resolvedTarget.controlName.map { String($0.prefix(30)) } ?? "here"
+            computerActionPanelManager.updateStatus("Clicking \u{201C}\(shortLabel)\u{201D}")
+            var clickFrame = resolvedTarget.frameInCoreGraphicsCoordinates
+            if let numberedElement = resolvedTarget.numberedElement, !numberedElement.isOnScreen {
+                clickFrame = await Task.detached(priority: .userInitiated) {
+                    ComputerActionPerformer.scrollIntoViewIfNeeded(numberedElement)
+                }.value
+            }
+            await flyCursorForComputerAction(toCoreGraphicsPoint: CGPoint(x: clickFrame.midX, y: clickFrame.midY), label: shortLabel)
+            guard isStillRunning(computerActionRun) else { return .finished }
+
+            computerActionPanelManager.setLettingClicksThrough(true)
+            let isInWebBrowser = windowReading?.isWebBrowser ?? false
+            let finalClickFrame = clickFrame
+            let didClick: Bool
+            if let numberedElement = resolvedTarget.numberedElement {
+                didClick = await Task.detached(priority: .userInitiated) {
+                    ComputerActionPerformer.press(numberedElement, frameInCoreGraphicsCoordinates: finalClickFrame, clickCount: clickCount, isInWebBrowser: isInWebBrowser)
+                }.value
+            } else {
+                let clickPoint = CGPoint(x: finalClickFrame.midX, y: finalClickFrame.midY)
+                didClick = await Task.detached(priority: .userInitiated) {
+                    ComputerActionPerformer.clickRealMouse(atCoreGraphicsPoint: clickPoint, clickCount: clickCount)
+                }.value
+            }
+            computerActionPanelManager.setLettingClicksThrough(false)
+            let clickWord = clickCount > 1 ? "double-clicked" : "clicked"
+            computerActionRun.stepsSoFar.append(didClick ? "\(clickWord) \(resolvedTarget.descriptionForModel)" : "tried to click \(resolvedTarget.descriptionForModel), but it didn't respond")
+            try? await Task.sleep(for: .seconds(1.0))
+            return .lookAgain
+
+        case .type(let actionTarget, let typedText):
+            if !userAlreadyConfirmed, let confirmationReason = ComputerActionSafety.confirmationReason(forTypedText: typedText) {
+                return askToConfirmComputerAction(computerAction, reason: confirmationReason, in: computerActionRun)
+            }
+            var typedIntoDescription = "the focused field"
+            if let actionTarget {
+                guard let resolvedTarget = resolveComputerActionTarget(actionTarget, in: computerActionRun) else {
+                    computerActionRun.stepsSoFar.append("tried to type into \(describe(actionTarget)), but it isn't on this screen any more")
+                    return .lookAgain
+                }
+                if resolvedTarget.numberedElement?.isSecureTextField == true {
+                    computerActionRun.stepsSoFar.append("did not type into \(resolvedTarget.descriptionForModel): Clicky never types into password fields")
+                    return .lookAgain
+                }
+                typedIntoDescription = resolvedTarget.descriptionForModel
+                computerActionPanelManager.updateStatus("Typing into \(resolvedTarget.controlName.map { "\u{201C}\($0.prefix(30))\u{201D}" } ?? "the field")")
+                var fieldFrame = resolvedTarget.frameInCoreGraphicsCoordinates
+                if let numberedElement = resolvedTarget.numberedElement, !numberedElement.isOnScreen {
+                    fieldFrame = await Task.detached(priority: .userInitiated) {
+                        ComputerActionPerformer.scrollIntoViewIfNeeded(numberedElement)
+                    }.value
+                }
+                await flyCursorForComputerAction(toCoreGraphicsPoint: CGPoint(x: fieldFrame.midX, y: fieldFrame.midY), label: "typing")
+                computerActionPanelManager.setLettingClicksThrough(true)
+                let isInWebBrowser = windowReading?.isWebBrowser ?? false
+                if let numberedElement = resolvedTarget.numberedElement {
+                    let finalFieldFrame = fieldFrame
+                    await Task.detached(priority: .userInitiated) {
+                        ComputerActionPerformer.focusTextField(numberedElement, frameInCoreGraphicsCoordinates: finalFieldFrame, isInWebBrowser: isInWebBrowser)
+                    }.value
+                } else {
+                    let clickPoint = CGPoint(x: fieldFrame.midX, y: fieldFrame.midY)
+                    _ = await Task.detached(priority: .userInitiated) {
+                        ComputerActionPerformer.clickRealMouse(atCoreGraphicsPoint: clickPoint, clickCount: 1)
+                    }.value
+                }
+                computerActionPanelManager.setLettingClicksThrough(false)
+                try? await Task.sleep(for: .seconds(0.3))
+                // A one-line field (a search box) is cleared first, like a
+                // person selecting the old query; a message box is not.
+                if resolvedTarget.numberedElement?.isMultiLineTextInput == false,
+                   let selectAllKeys = ComputerActionKeyCombination.parse("cmd+a") {
+                    ComputerActionPerformer.pressKeys(selectAllKeys)
+                    try? await Task.sleep(for: .seconds(0.1))
+                }
+            } else {
+                computerActionPanelManager.updateStatus("Typing")
+            }
+
+            let focusedField = await Task.detached(priority: .userInitiated) {
+                FocusedTextFieldReader.readFocusedTextField()
+            }.value
+            if focusedField?.isSecureTextField == true {
+                computerActionRun.stepsSoFar.append("did not type: the focused field is a password field")
+                return .lookAgain
+            }
+            DictationTextInserter.pasteIntoFocusedField(typedText)
+            try? await Task.sleep(for: .seconds(0.5))
+            computerActionRun.stepsSoFar.append("typed \(typedText.count) characters into \(typedIntoDescription): \u{201C}\(typedText.prefix(80))\(typedText.count > 80 ? "…" : "")\u{201D}")
+            return .keepGoing
+
+        case .press(let keyCombinationText):
+            guard let keyCombination = ComputerActionKeyCombination.parse(keyCombinationText) else {
+                computerActionRun.stepsSoFar.append("didn't press \"\(keyCombinationText)\": not a key Clicky knows")
+                return .lookAgain
+            }
+            if !userAlreadyConfirmed {
+                // Ask the app what has focus now (typing may have moved it).
+                let focusedField = await Task.detached(priority: .userInitiated) {
+                    FocusedTextFieldReader.readFocusedTextField()
+                }.value
+                let focusedElementRole = focusedField?.role ?? windowReading?.focusedElementRole
+                if let confirmationReason = ComputerActionSafety.confirmationReason(
+                    forKeyCombination: keyCombination,
+                    focusedElementRole: focusedElementRole,
+                    focusedElementIsMultiLineTextInput: focusedElementRole == "AXTextArea"
+                ) {
+                    return askToConfirmComputerAction(computerAction, reason: confirmationReason, in: computerActionRun)
+                }
+            }
+            computerActionPanelManager.updateStatus("Pressing \(ComputerActionSafety.spokenKeyName(keyCombination.normalizedName))")
+            ComputerActionPerformer.pressKeys(keyCombination)
+            computerActionRun.stepsSoFar.append("pressed \(keyCombination.normalizedName)")
+            try? await Task.sleep(for: .seconds(1.0))
+            return .lookAgain
+
+        case .scroll(let actionTarget, let direction):
+            var scrollPoint: CGPoint?
+            if let actionTarget, let resolvedTarget = resolveComputerActionTarget(actionTarget, in: computerActionRun) {
+                scrollPoint = CGPoint(x: resolvedTarget.frameInCoreGraphicsCoordinates.midX, y: resolvedTarget.frameInCoreGraphicsCoordinates.midY)
+            } else if let windowFrame = windowReading?.windowFrameInCoreGraphicsCoordinates {
+                scrollPoint = CGPoint(x: windowFrame.midX, y: windowFrame.midY)
+            }
+            guard let scrollPoint else {
+                computerActionRun.stepsSoFar.append("couldn't scroll: no window to scroll")
+                return .lookAgain
+            }
+            computerActionPanelManager.updateStatus("Scrolling \(direction.rawValue)")
+            await flyCursorForComputerAction(toCoreGraphicsPoint: scrollPoint, label: "scrolling")
+            computerActionPanelManager.setLettingClicksThrough(true)
+            await Task.detached(priority: .userInitiated) {
+                ComputerActionPerformer.scroll(atCoreGraphicsPoint: scrollPoint, direction: direction)
+            }.value
+            computerActionPanelManager.setLettingClicksThrough(false)
+            computerActionRun.stepsSoFar.append("scrolled \(direction.rawValue)")
+            try? await Task.sleep(for: .seconds(0.7))
+            return .lookAgain
+        }
+    }
+
+    /// A control or spot the action points at, in screen coordinates.
+    private struct ResolvedComputerActionTarget {
+        let numberedElement: ComputerActionElement?
+        let frameInCoreGraphicsCoordinates: CGRect
+        let controlName: String?
+        let controlRole: String?
+        let descriptionForModel: String
+    }
+
+    private func resolveComputerActionTarget(
+        _ actionTarget: ComputerActionTarget,
+        in computerActionRun: ComputerActionRun
+    ) -> ResolvedComputerActionTarget? {
+        switch actionTarget {
+        case .element(let elementNumber):
+            guard let numberedElement = computerActionRun.latestWindowReading?.element(numbered: elementNumber) else { return nil }
+            let nameText = numberedElement.name.isEmpty ? "" : " \u{201C}\(numberedElement.name.prefix(60))\u{201D}"
+            return ResolvedComputerActionTarget(
+                numberedElement: numberedElement,
+                frameInCoreGraphicsCoordinates: numberedElement.frameInCoreGraphicsCoordinates,
+                controlName: numberedElement.name.isEmpty ? nil : numberedElement.name,
+                controlRole: numberedElement.role,
+                descriptionForModel: "[\(elementNumber)] \(numberedElement.readableRoleName)\(nameText)"
+            )
+        case .screenshotPoint(let pointX, let pointY):
+            guard let screenCapture = computerActionRun.latestScreenCaptures.first else { return nil }
+            let appKitPoint = ScreenshotCoordinateMapper.appKitGlobalPoint(
+                forScreenshotPixelPoint: CGPoint(x: pointX, y: pointY),
+                in: screenCapture
+            )
+            let primaryDisplayHeight = NSScreen.screens.first?.frame.height ?? 0
+            let coreGraphicsPoint = CGPoint(x: appKitPoint.x, y: primaryDisplayHeight - appKitPoint.y)
+            // The control under the spot, if Accessibility knows it, so a
+            // pixel click on "Send" still needs a yes.
+            let controlUnderPoint = PrecisePointingSnapper.pointableControl(atCoreGraphicsPoint: coreGraphicsPoint)
+            let controlName = controlUnderPoint.map(\.nameText).flatMap { $0.isEmpty ? nil : $0 }
+            return ResolvedComputerActionTarget(
+                numberedElement: nil,
+                frameInCoreGraphicsCoordinates: CGRect(x: coreGraphicsPoint.x, y: coreGraphicsPoint.y, width: 0, height: 0),
+                controlName: controlName,
+                controlRole: controlUnderPoint?.role,
+                descriptionForModel: "the spot (\(Int(pointX)), \(Int(pointY)))\(controlName.map { " on \u{201C}\($0.prefix(60))\u{201D}" } ?? "")"
+            )
+        }
+    }
+
+    private func describe(_ actionTarget: ComputerActionTarget) -> String {
+        switch actionTarget {
+        case .element(let elementNumber):
+            return "[\(elementNumber)]"
+        case .screenshotPoint(let pointX, let pointY):
+            return "(\(Int(pointX)), \(Int(pointY)))"
+        }
+    }
+
+    /// The blue cursor flies to where Clicky is about to click or type, so
+    /// the user can see what's happening, like a person reaching over.
+    private func flyCursorForComputerAction(toCoreGraphicsPoint coreGraphicsPoint: CGPoint, label: String) async {
+        if !isOverlayVisible {
+            overlayWindowManager.hasShownOverlayBefore = true
+            overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
+            isOverlayVisible = true
+        }
+        let primaryDisplayHeight = NSScreen.screens.first?.frame.height ?? 0
+        let appKitPoint = CGPoint(x: coreGraphicsPoint.x, y: primaryDisplayHeight - coreGraphicsPoint.y)
+        let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(appKitPoint) }) ?? Self.screenUnderMouse()
+        voiceState = .idle
+        detectedElementBubbleText = label
+        detectedElementDisplayFrame = targetScreen.frame
+        detectedElementScreenLocation = appKitPoint
+        try? await Task.sleep(for: .seconds(0.75))
+    }
+
+    private func askToConfirmComputerAction(
+        _ computerAction: ComputerAction,
+        reason confirmationReason: String,
+        in computerActionRun: ComputerActionRun
+    ) -> ComputerActionStepOutcome {
+        computerActionRun.waitingState = .confirmation(pendingAction: computerAction, reason: confirmationReason)
+        voiceState = .idle
+        print("🤖 Do it: waiting for a yes to \(confirmationReason)")
+        computerActionPanelManager.askForConfirmation("Ready to \(confirmationReason). Press Do it or say yes.")
+        speakWalkthroughLine("ready to \(confirmationReason). should i?")
+        endComputerActionRunIfStillWaiting(computerActionRun, afterSeconds: 120)
+        return .waitForUser
+    }
+
+    /// Yes (by voice or the pill's Do it): do the held action, then go on.
+    private func performConfirmedComputerAction(in computerActionRun: ComputerActionRun) {
+        guard activeComputerActionRun === computerActionRun,
+              case .confirmation(let pendingAction, let confirmationReason) = computerActionRun.waitingState else { return }
+        computerActionRun.waitingState = .notWaiting
+        computerActionRun.stepsSoFar.append("the user said yes to: \(confirmationReason)")
+        print("🤖 Do it: the user said yes to \(confirmationReason)")
+        computerActionPanelManager.updateStatus("Doing it")
+        computerActionRun.loopTask?.cancel()
+        computerActionRun.loopTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let stepOutcome = await self.performComputerAction(pendingAction, in: computerActionRun, userAlreadyConfirmed: true)
+            guard stepOutcome != .finished, stepOutcome != .waitForUser, self.isStillRunning(computerActionRun) else { return }
+            await self.runComputerActionTurns(computerActionRun)
+        }
+    }
+
+    /// Push-to-talk while Clicky is acting: "yes", "no", "stop", an answer
+    /// to its question, or a correction ("no, the second video").
+    private func handleSpeechDuringComputerActionRun(_ transcript: String, run computerActionRun: ComputerActionRun) {
+        let voiceReply = ComputerActionVoiceReply.classify(transcript)
+        print("🤖 Do it: heard \"\(transcript)\" while acting (\(voiceReply))")
+        switch computerActionRun.waitingState {
+        case .confirmation:
+            switch voiceReply {
+            case .yes:
+                performConfirmedComputerAction(in: computerActionRun)
+            case .no, .stop:
+                finishComputerActionRun(computerActionRun, spokenLine: "okay, i left it for you.", reasonForLogs: "the user said no")
+            case .other(let spokenWords):
+                computerActionRun.stepsSoFar.append("asked the user to confirm; instead they said something else, so it was not done")
+                computerActionRun.userNotes.append(spokenWords)
+                continueComputerActionRun(computerActionRun)
+            }
+        case .answer:
+            if voiceReply == .stop {
+                finishComputerActionRun(computerActionRun, spokenLine: "okay, stopping here.", reasonForLogs: "the user said stop")
+                return
+            }
+            computerActionRun.userNotes.append("answered: \(transcript)")
+            continueComputerActionRun(computerActionRun)
+        case .notWaiting:
+            if voiceReply == .stop || voiceReply == .no {
+                finishComputerActionRun(computerActionRun, spokenLine: "okay, stopped.", reasonForLogs: "the user said stop")
+                return
+            }
+            computerActionRun.userNotes.append(transcript)
+            continueComputerActionRun(computerActionRun)
+        }
+    }
+
+    /// A question or a yes nobody answers ends quietly after a while.
+    private func endComputerActionRunIfStillWaiting(_ computerActionRun: ComputerActionRun, afterSeconds waitLimitInSeconds: Double) {
+        let modelTurnCountWhenAsked = computerActionRun.modelTurnCount
+        Task { @MainActor [weak self, weak computerActionRun] in
+            try? await Task.sleep(for: .seconds(waitLimitInSeconds))
+            guard let self, let computerActionRun,
+                  self.activeComputerActionRun === computerActionRun,
+                  computerActionRun.isWaitingForUser,
+                  computerActionRun.modelTurnCount == modelTurnCountWhenAsked else { return }
+            self.finishComputerActionRun(computerActionRun, spokenLine: nil, reasonForLogs: "no answer for \(Int(waitLimitInSeconds)) s")
+        }
+    }
+
+    private func stopComputerActionRun(reason: String, spokenGoodbye: String?) {
+        guard let activeComputerActionRun else { return }
+        finishComputerActionRun(activeComputerActionRun, spokenLine: spokenGoodbye, reasonForLogs: reason)
+    }
+
+    private func finishComputerActionRun(_ computerActionRun: ComputerActionRun, spokenLine: String?, reasonForLogs: String) {
+        guard activeComputerActionRun === computerActionRun else { return }
+        activeComputerActionRun = nil
+        computerActionRun.loopTask?.cancel()
+        stopWatchingForEscapeDuringComputerAction()
+        computerActionPanelManager.hide()
+        computerActionPanelManager.setLettingClicksThrough(false)
+        if voiceState == .processing { voiceState = .idle }
+        print("🤖 Do it: finished (\(reasonForLogs)) after \(computerActionRun.modelTurnCount) turn(s): \(computerActionRun.stepsSoFar.joined(separator: " | "))")
+        if let spokenLine, !spokenLine.isEmpty {
+            speakWalkthroughLine(spokenLine)
+        }
+        // One history entry, so a follow-up question knows what was done.
+        if !computerActionRun.stepsSoFar.isEmpty {
+            conversationHistory.append((
+                userTranscript: computerActionRun.goal,
+                assistantResponse: "(Clicky did this in the user's apps: \(computerActionRun.stepsSoFar.suffix(8).joined(separator: "; ")))"
+            ))
+            if conversationHistory.count > 10 {
+                conversationHistory.removeFirst(conversationHistory.count - 10)
+            }
+        }
+        scheduleTransientHideIfNeeded()
+    }
+
+    private func startWatchingForEscapeDuringComputerAction() {
+        guard computerActionEscapeKeyMonitor == nil else { return }
+        computerActionEscapeKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] keyDownEvent in
+            let escapeKeyCode: UInt16 = 53
+            guard keyDownEvent.keyCode == escapeKeyCode,
+                  keyDownEvent.cgEvent?.getIntegerValueField(.eventSourceUserData) != ComputerActionPerformer.syntheticEventTag else { return }
+            Task { @MainActor [weak self] in
+                self?.stopComputerActionRun(reason: "Escape pressed", spokenGoodbye: "okay, stopped.")
+            }
+        }
+    }
+
+    private func stopWatchingForEscapeDuringComputerAction() {
+        if let computerActionEscapeKeyMonitor {
+            NSEvent.removeMonitor(computerActionEscapeKeyMonitor)
+        }
+        computerActionEscapeKeyMonitor = nil
     }
 
     // MARK: - Companion Prompt

@@ -489,6 +489,7 @@ struct CompanionPanelView: View {
     private var otherSettingsSection: some View {
         PanelSection(title: nil) {
             teachClickyATaskRow
+            actInAppsToggleRow
             dictationKeyRow
             if companionManager.dictationKeyOption != .off {
                 polishDictationWithAIToggleRow
@@ -558,6 +559,22 @@ struct CompanionPanelView: View {
                     companionManager.startRecordingTaskFromPanel()
                 }
             }
+        )
+    }
+
+    /// On by default: "search for the Dune trailer and play it" makes
+    /// Clicky click and type in your apps. See ComputerActions.swift.
+    private var actInAppsToggleRow: some View {
+        PanelToggleRow(
+            systemImageName: "hand.tap",
+            title: "Let Clicky use my apps",
+            helpText: companionManager.isActingInAppsAllowed
+                ? "Say \u{201C}search for\u{2026}\u{201D} or \u{201C}reply to this\u{201D} and Clicky does it. It asks before sending, buying or deleting"
+                : "Clicky only explains and points",
+            isOn: Binding(
+                get: { companionManager.isActingInAppsAllowed },
+                set: { companionManager.setActingInAppsAllowed($0) }
+            )
         )
     }
 
