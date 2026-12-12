@@ -41,7 +41,27 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
     private var modelLoadingTask: Task<Void, Error>?
 
     /// Set once the model has downloaded and loaded.
-    private(set) var isReadyToSpeak = false
+    var isReadyToSpeak: Bool {
+        preparationState == .ready
+    }
+
+    private(set) var preparationState: BuddySpeechPreparationState = .notStarted {
+        didSet {
+            guard preparationState != oldValue else { return }
+            onPreparationStateChanged?()
+        }
+    }
+
+    var onPreparationStateChanged: (() -> Void)?
+
+    /// Set once the downloads are done and the model is loading. Progress
+    /// reports still on their way to the main actor are ignored after
+    /// that, so the bar doesn't reappear over "Setting it up".
+    private var haveVoiceFilesFinishedDownloading = false
+
+    /// The big Core ML models are most of the ~330 MB; the small G2P
+    /// (spelling to sounds) files that follow get the last sliver of the bar.
+    private static let shareOfDownloadBarForMainModels = 0.95
 
     // MARK: - Playback
 
@@ -136,8 +156,50 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
         }
 
         let kokoroManager = self.kokoroManager
-        let newModelLoadingTask = Task<Void, Error> {
+        // Until a download reports progress this is "setting up": on later
+        // launches nothing downloads and the load takes well under a second.
+        preparationState = .settingUp
+        haveVoiceFilesFinishedDownloading = false
+        // FluidAudio calls these from its download threads; each report
+        // hops to the main actor to move the bar.
+        let mainModelsDownloadProgressHandler: ProgressHandler = { downloadProgress in
+            Task { @MainActor [weak self] in
+                self?.recordDownloadProgress(
+                    downloadProgress,
+                    barStartFraction: 0,
+                    barEndFraction: Self.shareOfDownloadBarForMainModels
+                )
+            }
+        }
+        let spellingModelsDownloadProgressHandler: ProgressHandler = { downloadProgress in
+            Task { @MainActor [weak self] in
+                self?.recordDownloadProgress(
+                    downloadProgress,
+                    barStartFraction: Self.shareOfDownloadBarForMainModels,
+                    barEndFraction: 1
+                )
+            }
+        }
+
+        let newModelLoadingTask = Task<Void, Error> { [weak self] in
             let loadStartDate = Date()
+
+            // `KokoroAneManager.initialize()` downloads whatever is missing
+            // but takes no progress callback, so the same downloads run here
+            // first, with one, into the same cache folder. `initialize()`
+            // then finds every file already there and only loads them.
+            try await KokoroAneResourceDownloader.ensureModels(
+                variant: .english,
+                progressHandler: mainModelsDownloadProgressHandler
+            )
+            try await KokoroAneResourceDownloader.ensureG2PAssets(
+                progressHandler: spellingModelsDownloadProgressHandler
+            )
+
+            // This task runs on the main actor (it was started from it);
+            // only the downloads above and the load below run elsewhere.
+            self?.haveVoiceFilesFinishedDownloading = true
+            self?.preparationState = .settingUp
             try await kokoroManager.initialize()
             let loadDurationSeconds = Date().timeIntervalSince(loadStartDate)
             print("🔊 Kokoro TTS: model ready in \(String(format: "%.1f", loadDurationSeconds))s")
@@ -146,11 +208,41 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
 
         do {
             try await newModelLoadingTask.value
-            isReadyToSpeak = true
+            preparationState = .ready
         } catch {
             modelLoadingTask = nil
+            preparationState = .failed
             throw error
         }
+    }
+
+    /// Turns one FluidAudio progress report into the download bar's state.
+    /// Reports hop to the main actor in separate tasks, so they can arrive
+    /// out of order: the bar only ever moves forward.
+    private func recordDownloadProgress(
+        _ downloadProgress: DownloadProgress,
+        barStartFraction: Double,
+        barEndFraction: Double
+    ) {
+        guard !haveVoiceFilesFinishedDownloading else { return }
+        switch preparationState {
+        case .ready, .failed:
+            return
+        case .notStarted, .settingUp, .downloading:
+            break
+        }
+
+        if case .compiling = downloadProgress.phase {
+            preparationState = .settingUp
+            return
+        }
+
+        let clampedOperationFraction = min(1, max(0, downloadProgress.fractionCompleted))
+        let barFraction = barStartFraction + (barEndFraction - barStartFraction) * clampedOperationFraction
+        if case .downloading(let barFractionShownSoFar) = preparationState, barFraction <= barFractionShownSoFar {
+            return
+        }
+        preparationState = .downloading(fractionCompleted: barFraction)
     }
 
     // MARK: - Gapless Clip Playback
