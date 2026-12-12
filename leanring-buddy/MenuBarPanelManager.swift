@@ -16,6 +16,9 @@ import SwiftUI
 
 extension Notification.Name {
     static let clickyDismissPanel = Notification.Name("clickyDismissPanel")
+    /// The panel's content changed height (a settings tab or the never-send
+    /// editor), so the window refits and stays pinned under the menu bar.
+    static let clickyPanelContentSizeChanged = Notification.Name("clickyPanelContentSizeChanged")
 }
 
 /// Custom NSPanel subclass that can become the key window even with
@@ -30,6 +33,7 @@ final class MenuBarPanelManager: NSObject {
     private var panel: NSPanel?
     private var clickOutsideMonitor: Any?
     private var dismissPanelObserver: NSObjectProtocol?
+    private var panelContentSizeObserver: NSObjectProtocol?
 
     private let companionManager: CompanionManager
     private let panelWidth: CGFloat = 340
@@ -47,6 +51,15 @@ final class MenuBarPanelManager: NSObject {
         ) { [weak self] _ in
             self?.hidePanel()
         }
+
+        panelContentSizeObserver = NotificationCenter.default.addObserver(
+            forName: .clickyPanelContentSizeChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.panel?.isVisible == true else { return }
+            self.positionPanelBelowStatusItem()
+        }
     }
 
     deinit {
@@ -54,6 +67,9 @@ final class MenuBarPanelManager: NSObject {
             NSEvent.removeMonitor(monitor)
         }
         if let observer = dismissPanelObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = panelContentSizeObserver {
             NotificationCenter.default.removeObserver(observer)
         }
     }
