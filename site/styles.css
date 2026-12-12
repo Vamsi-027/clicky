@@ -50,12 +50,6 @@ a:active { color: var(--color-accent-edge); }
 .bar__links a:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 0; }
 .bar__puck { position: absolute; left: 0; top: var(--space-2xs); height: 44px; width: 0; border-radius: var(--radius-pill); background: var(--color-paper); box-shadow: var(--shadow-key); opacity: 0; transition: translate var(--dur-long) var(--ease-out), opacity var(--dur-short) var(--ease-out); }
 .bar__end { justify-self: end; display: flex; align-items: center; gap: var(--space-sm); }
-.icon-key { display: inline-grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: var(--radius-pill); background: var(--color-paper-2); color: var(--color-ink-2); cursor: pointer; transition: background-color var(--dur-short) var(--ease-out), color var(--dur-short) var(--ease-out); }
-.icon-key:hover { background: var(--color-paper-3); }
-.icon-key:active { transform: scale(0.94); }
-.icon-key:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
-.icon-key[aria-pressed="false"] { color: var(--color-muted); }
-.icon-key[aria-pressed="true"] .icon-key__off, .icon-key[aria-pressed="false"] .icon-key__on { display: none; }
 
 /* ── Hero ─────────────────────────────────────────────── */
 .hero { padding-block: var(--space-xl) var(--section-pad); }

@@ -2,7 +2,7 @@
 // folder as it is. Everything here is an extra: with scripting off the page
 // reads in full and the download buttons still go to the latest GitHub release.
 // It runs the download links, the mascot's eyes, its little show on the desk,
-// the replay steps, the hold keys, the drawing sounds, the nav and the
+// the replay steps, the hold keys, the nav and the
 // page-wide Clicky that shows off on each section as it scrolls in.
 // ── Download buttons: point straight at the newest DMG ──────────────────────
 // The buttons start on github.com/…/releases/latest. If GitHub's API answers,
@@ -35,47 +35,6 @@ async function pointDownloadButtonsAtLatestDmg() {
 pointDownloadButtonsAtLatestDmg();
 
 const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-// ── Drawing sounds: the app's own Pop and Tink, after the first click ──
-const penSounds = (() => {
-  let audioContext = null;
-  const decodedSounds = {};
-  let soundsAreOn = localStorage.getItem('clickyDrawingSoundsOn') !== 'false';
-  const soundToggleButton = document.querySelector('[data-sound-toggle]');
-  function showSoundState() {
-    if (!soundToggleButton) return;
-    soundToggleButton.setAttribute('aria-pressed', String(soundsAreOn));
-    soundToggleButton.title = soundsAreOn ? 'Turn drawing sounds off' : 'Turn drawing sounds on';
-  }
-  async function unlock() {
-    if (audioContext) return;
-    audioContext = new AudioContext();
-    for (const soundName of ['pop', 'tink', 'bottle']) {
-      try {
-        const response = await fetch(`media/sounds/${soundName}.wav`);
-        decodedSounds[soundName] = await audioContext.decodeAudioData(await response.arrayBuffer());
-      } catch (soundLoadError) { /* stays silent */ }
-    }
-  }
-  ['pointerdown', 'keydown'].forEach((eventName) => window.addEventListener(eventName, unlock, { once: true }));
-  soundToggleButton?.addEventListener('click', () => {
-    soundsAreOn = !soundsAreOn;
-    localStorage.setItem('clickyDrawingSoundsOn', String(soundsAreOn));
-    showSoundState();
-  });
-  showSoundState();
-  return {
-    play(soundName) {
-      if (!soundsAreOn || !audioContext || !decodedSounds[soundName]) return;
-      const source = audioContext.createBufferSource();
-      const volume = audioContext.createGain();
-      volume.gain.value = 0.15;
-      source.buffer = decodedSounds[soundName];
-      source.connect(volume).connect(audioContext.destination);
-      source.start();
-    },
-  };
-})();
 
 // ── Eyes that follow the visitor's pointer ──
 const pupilRestingCenters = [...document.querySelectorAll('[data-pupil]')].map((pupil) => ({
@@ -127,7 +86,6 @@ function drawPen(pathData, box, viewBox) {
   penPath.getBoundingClientRect();
   penPath.style.transition = 'stroke-dashoffset 800ms cubic-bezier(0.65, 0, 0.35, 1)';
   penPath.style.strokeDashoffset = '0';
-  penSounds.play('pop');
 }
 
 function ringAround(element) {
@@ -142,7 +100,6 @@ function addInkNote(className, text, left, top) {
   note.textContent = text;
   Object.assign(note.style, { left: `${left}px`, top: `${top}px` });
   deskInk.appendChild(note);
-  penSounds.play('tink');
 }
 
 async function clearInk() {
@@ -334,7 +291,6 @@ function penMark(box, viewBox, pathData, extraClass = '') {
   penPath.getBoundingClientRect();
   penPath.style.transition = 'stroke-dashoffset 800ms cubic-bezier(0.65, 0, 0.35, 1)';
   penPath.style.strokeDashoffset = '0';
-  penSounds.play('pop');
   return holder;
 }
 function ring(element) {
@@ -365,7 +321,6 @@ async function writeNote(runNumber, x, y, text) {
   note.className = 'ink-write';
   Object.assign(note.style, { left: `${x}px`, top: `${y}px` });
   pageInk.appendChild(note);
-  penSounds.play('tink');
   for (const letter of text) { note.textContent += letter; await pause(runNumber, 45); }
   note.dataset.done = '';
   return note;
@@ -376,7 +331,6 @@ function sticky(x, y, text) {
   note.textContent = text;
   Object.assign(note.style, { left: `${x}px`, top: `${y}px` });
   pageInk.appendChild(note);
-  penSounds.play('tink');
   return note;
 }
 function spotlight(element) {
@@ -385,7 +339,6 @@ function spotlight(element) {
   spot.className = 'ink-spot';
   Object.assign(spot.style, { left: `${box.left - 8}px`, top: `${box.top - 8}px`, width: `${box.width + 16}px`, height: `${box.height + 16}px` });
   pageInk.appendChild(spot);
-  penSounds.play('bottle');
   return spot;
 }
 async function fadeAllInk() {
