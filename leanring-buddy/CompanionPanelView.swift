@@ -853,6 +853,81 @@ struct ClickyMascotFace: View {
     }
 }
 
+/// Clicky's own highlighter stroke behind a group title: the same wobbly,
+/// translucent band `highlight(...)` draws on screen, sitting on the lower
+/// part of the words like a real marker. It sweeps in once (0.35 s) when
+/// the panel opens and is simply there with Reduce Motion. The title text
+/// is navy on top of it (12.1:1 on the light blue band).
+private struct PanelSectionTitleHighlighterMark: View {
+    let title: String
+
+    @Environment(\.accessibilityReduceMotion) private var isReduceMotionOn
+    @State private var highlighterRevealProgress: Double = 0
+
+    /// The same title always gets the same wobble, so the mark doesn't
+    /// change shape each time the panel opens.
+    private var stableWobbleSeed: UInt64 {
+        title.unicodeScalars.reduce(UInt64(7)) { runningSeed, unicodeScalar in
+            runningSeed &* 31 &+ UInt64(unicodeScalar.value)
+        }
+    }
+
+    var body: some View {
+        GeometryReader { titleGeometry in
+            // Lower 60% of the line, sticking out a little on both sides.
+            let bandHeight = titleGeometry.size.height * 0.6
+            PanelHighlighterBandShape(
+                wobbleSeed: stableWobbleSeed,
+                bandHeight: bandHeight,
+                revealProgress: highlighterRevealProgress
+            )
+            .stroke(
+                ClickyPanelStyle.brandBlue.opacity(0.28),
+                style: StrokeStyle(lineWidth: bandHeight, lineCap: .butt, lineJoin: .round)
+            )
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .onAppear {
+            if isReduceMotionOn {
+                highlighterRevealProgress = 1
+            } else {
+                highlighterRevealProgress = 0
+                withAnimation(.easeOut(duration: 0.35)) {
+                    highlighterRevealProgress = 1
+                }
+            }
+        }
+    }
+}
+
+/// The highlighter's center line, trimmed to how far it has been drawn.
+/// A Shape (not a Canvas) so SwiftUI can animate `revealProgress`.
+private struct PanelHighlighterBandShape: Shape {
+    let wobbleSeed: UInt64
+    let bandHeight: CGFloat
+    var revealProgress: Double
+
+    var animatableData: Double {
+        get { revealProgress }
+        set { revealProgress = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let bandRect = CGRect(
+            x: rect.minX - 3,
+            y: rect.maxY - bandHeight - 1,
+            width: rect.width + 6,
+            height: bandHeight
+        )
+        guard let highlighterPath = ScreenDrawingMarkPathBuilder.strokePath(
+            for: .highlight(rect: bandRect),
+            wobbleSeed: wobbleSeed
+        ) else { return Path() }
+        return highlighterPath.trimmedPath(from: 0, to: revealProgress)
+    }
+}
+
 /// A small group of rows with an optional quiet title, inset from the panel
 /// edge so row highlights float inside it.
 private struct PanelSection<SectionContent: View>: View {
@@ -864,7 +939,8 @@ private struct PanelSection<SectionContent: View>: View {
             if let title {
                 Text(title)
                     .font(ClickyPanelStyle.sectionTitleFont)
-                    .foregroundColor(ClickyPanelStyle.tertiaryText)
+                    .foregroundColor(ClickyPanelStyle.primaryText)
+                    .background(PanelSectionTitleHighlighterMark(title: title))
                     .padding(.horizontal, ClickyPanelStyle.rowHorizontalPadding)
                     .padding(.top, 2)
                     .padding(.bottom, 2)
