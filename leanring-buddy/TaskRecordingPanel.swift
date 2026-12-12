@@ -338,10 +338,7 @@ private struct TaskRecordingReviewCardView: View {
 
             ClickyStripActionBar {
                 if panelState.isCleaningUpSteps {
-                    ProgressView()
-                        .controlSize(.small)
-                        .scaleEffect(0.7)
-                        .frame(width: 14, height: 14)
+                    ClickyThinkingOrb(orbDiameter: 16, drawsWhiteDotEdges: false)
                     ClickyStripHintText(text: "Tidying up the steps…")
                 } else if let cleanUpProblemText = panelState.cleanUpProblemText {
                     ClickyStripHintText(text: cleanUpProblemText)

@@ -100,7 +100,7 @@ enum BuddyNavigationMode {
 // Each screen gets its own BlueCursorView. The view checks whether
 // the cursor is currently on THIS screen and only shows the buddy
 // triangle when it is. During voice interaction, the triangle is
-// replaced by a waveform (listening), spinner (processing), or
+// replaced by a waveform (listening), thinking orb (processing), or
 // streaming text bubble (responding).
 struct BlueCursorView: View {
     let screenFrame: CGRect
@@ -234,7 +234,7 @@ struct BlueCursorView: View {
             }
 
             // Blue triangle cursor — shown when idle or while TTS is playing (responding).
-            // All three states (triangle, waveform, spinner) stay in the view tree
+            // All three states (triangle, waveform, thinking orb) stay in the view tree
             // permanently and cross-fade via opacity so SwiftUI doesn't remove/re-insert
             // them (which caused a visible cursor "pop").
             //
@@ -272,8 +272,12 @@ struct BlueCursorView: View {
                 .animation(.spring(response: 0.2, dampingFraction: 1.0, blendDuration: 0), value: cursorPosition)
                 .animation(.easeIn(duration: 0.15), value: companionManager.voiceState)
 
-            // Blue spinner — shown while the AI is processing (transcription + Claude + waiting for TTS)
-            BlueCursorSpinnerView()
+            // Thinking orb — shown while the AI is processing (transcription + model + waiting for TTS).
+            // Stays in the tree like the other two states; its animation pauses while hidden.
+            ClickyThinkingOrb(
+                orbDiameter: 20,
+                isThinking: buddyIsVisibleOnThisScreen && companionManager.voiceState == .processing
+            )
                 .opacity(buddyIsVisibleOnThisScreen && companionManager.voiceState == .processing ? cursorOpacity : 0)
                 .position(cursorPosition)
                 .animation(.spring(response: 0.2, dampingFraction: 1.0, blendDuration: 0), value: cursorPosition)
@@ -716,33 +720,6 @@ private struct BlueCursorWaveformView: View {
         let reactiveHeight = easedAudioPowerLevel * 10 * listeningBarProfile[barIndex]
         let idlePulse = (sin(animationPhase) + 1) / 2 * 1.5
         return 3 + reactiveHeight + idlePulse
-    }
-}
-
-// MARK: - Blue Cursor Spinner
-
-/// A small blue spinning indicator that replaces the triangle cursor
-/// while the AI is processing a voice input. One flat blue arc on a pale
-/// track (no gradient, no glow); it spins only while Clicky is working.
-private struct BlueCursorSpinnerView: View {
-    @State private var isSpinning = false
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .stroke(Color.white.opacity(0.85), lineWidth: 2.5)
-            Circle()
-                .trim(from: 0.0, to: 0.3)
-                .stroke(DS.Colors.overlayCursorBlue, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                .rotationEffect(.degrees(isSpinning ? 360 : 0))
-        }
-            .frame(width: 14, height: 14)
-            .shadow(color: Color.black.opacity(0.25), radius: 2, x: 0, y: 1)
-            .onAppear {
-                withAnimation(.linear(duration: 0.8).repeatForever(autoreverses: false)) {
-                    isSpinning = true
-                }
-            }
     }
 }
 

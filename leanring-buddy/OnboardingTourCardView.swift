@@ -296,8 +296,7 @@ private struct OnboardingAnswersStepView: View {
                         readyRow
                     } else if chatGPTSignInManager.isSigningIn {
                         HStack(spacing: 8) {
-                            ProgressView()
-                                .controlSize(.small)
+                            ClickyThinkingOrb(orbDiameter: 16, drawsWhiteDotEdges: false)
                             Text("Finish signing in in your browser. I'll wait.")
                                 .font(.system(size: 13))
                                 .foregroundColor(ClickyPanelStyle.secondaryText)
@@ -641,8 +640,7 @@ private struct OnboardingPermissionsStepView: View {
             }
         case .testScreenshot:
             if companionManager.isRequestingScreenContent {
-                ProgressView()
-                    .controlSize(.small)
+                ClickyThinkingOrb(orbDiameter: 16, drawsWhiteDotEdges: false)
             } else {
                 OnboardingPrimaryButton(title: "Check") {
                     companionManager.requestScreenContentPermission()
