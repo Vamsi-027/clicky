@@ -8,8 +8,7 @@
 //  Look: a light, translucent panel in the spirit of Raycast and Arc. Rows
 //  are an inset list of plain words with a rounded hover highlight (no icon
 //  on every row), native switches and pop-up menus, keycaps for the
-//  shortcut, settings split into three tabs (Answers, Privacy, General)
-//  under a quiet switcher, and a text-only action bar. Clicky blue is the only color: it marks
+//  shortcut, group titles in Clicky's hand, and a text-only action bar. Clicky blue is the only color: it marks
 //  the brand cursor, switches that are on, links and the one primary button.
 //  The panel is always drawn in the light appearance (set on the window in
 //  MenuBarPanelManager) so it stays white and blue in dark mode too.
@@ -79,9 +78,6 @@ struct CompanionPanelView: View {
     /// is never left sitting in the panel.
     @State private var pastedAPIKeyInput: String = ""
     @State private var isNeverSendListExpanded: Bool = false
-    /// Which settings tab is open. Remembered between openings so the panel
-    /// comes back where the user left it.
-    @AppStorage("panelSelectedSettingsTab") private var selectedSettingsTab: PanelSettingsTab = .answers
     @State private var neverSendEntryInput: String = ""
 
     private var isReadyToUse: Bool {
@@ -99,20 +95,17 @@ struct CompanionPanelView: View {
                 // settings from most to least used, app-level items last.
                 tasksSection
 
-                PanelSettingsTabSwitcher(selectedSettingsTab: $selectedSettingsTab)
-                    .padding(.horizontal, ClickyPanelStyle.listInset + 4)
-                    .padding(.top, 4)
+                panelSeparator
 
-                // One tab's rows at a time. The tab names the group, so the
-                // sections carry no title of their own.
-                switch selectedSettingsTab {
-                case .answers:
-                    answersSection
-                case .privacy:
-                    privacySection
-                case .general:
-                    generalSection
-                }
+                answersSection
+
+                panelSeparator
+
+                privacySection
+
+                panelSeparator
+
+                generalSection
 
                 // Show Clicky toggle — hidden for now
                 // panelSeparator
@@ -132,18 +125,6 @@ struct CompanionPanelView: View {
         )
         .environment(\.colorScheme, .light)
         .tint(ClickyPanelStyle.brandBlue)
-        .onChange(of: selectedSettingsTab) { _ in
-            // The tabs differ in height; the panel window is sized from its
-            // content, so ask it to fit and stay pinned under the menu bar.
-            DispatchQueue.main.async {
-                NotificationCenter.default.post(name: .clickyPanelContentSizeChanged, object: nil)
-            }
-        }
-        .onChange(of: isNeverSendListExpanded) { _ in
-            DispatchQueue.main.async {
-                NotificationCenter.default.post(name: .clickyPanelContentSizeChanged, object: nil)
-            }
-        }
     }
 
     // MARK: - Header
@@ -197,7 +178,7 @@ struct CompanionPanelView: View {
     /// Where answers come from: the ChatGPT plan sign-in, a pasted API key,
     /// or the Clicky Worker, plus the model picker for that provider.
     private var answersSection: some View {
-        PanelSection(title: nil) {
+        PanelSection(title: "Answers") {
             chatProviderPickerRow
 
             switch companionManager.selectedChatProviderKind {
@@ -376,7 +357,7 @@ struct CompanionPanelView: View {
     // MARK: - Privacy
 
     private var privacySection: some View {
-        PanelSection(title: nil) {
+        PanelSection(title: "Privacy") {
             // What you see, what's left out, what's covered, then the
             // one switch that sends more than usual.
             sentScreenImagesReviewModeRow
@@ -529,7 +510,7 @@ struct CompanionPanelView: View {
 
     /// App-wide preferences and the intro replay.
     private var generalSection: some View {
-        PanelSection(title: nil) {
+        PanelSection(title: "General") {
             drawingSoundsToggleRow
             replayIntroRow
         }
@@ -869,84 +850,6 @@ struct ClickyMascotFace: View {
         .frame(width: markSize, height: markSize)
         .rotationEffect(.degrees(-35))
         .animation(.easeOut(duration: 0.2), value: isLookingUp)
-    }
-}
-
-/// The three settings tabs in the panel.
-enum PanelSettingsTab: String, CaseIterable, Identifiable {
-    case answers
-    case privacy
-    case general
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .answers: return "Answers"
-        case .privacy: return "Privacy"
-        case .general: return "General"
-        }
-    }
-}
-
-/// A quiet switcher for the settings tabs: words in a faint track, with a
-/// white puck under the open tab that slides to the next one (200 ms, no
-/// bounce; it jumps with Reduce Motion). Blue is kept for switches, so the
-/// open tab is marked by the puck and darker text, not by color.
-private struct PanelSettingsTabSwitcher: View {
-    @Binding var selectedSettingsTab: PanelSettingsTab
-
-    @Environment(\.accessibilityReduceMotion) private var isReduceMotionOn
-    @Namespace private var selectedTabPuckNamespace
-    @State private var hoveredSettingsTab: PanelSettingsTab? = nil
-
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(PanelSettingsTab.allCases) { settingsTab in
-                let isSelected = settingsTab == selectedSettingsTab
-                let isHovered = settingsTab == hoveredSettingsTab
-
-                Button(action: {
-                    withAnimation(isReduceMotionOn ? nil : .easeOut(duration: 0.2)) {
-                        selectedSettingsTab = settingsTab
-                    }
-                }) {
-                    Text(settingsTab.title)
-                        .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                        .foregroundColor(
-                            isSelected || isHovered
-                                ? ClickyPanelStyle.primaryText
-                                : ClickyPanelStyle.secondaryText
-                        )
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 26)
-                        .background {
-                            if isSelected {
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(Color.white)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .strokeBorder(ClickyPanelStyle.panelEdge, lineWidth: 0.5)
-                                    )
-                                    .shadow(color: ClickyPanelStyle.primaryText.opacity(0.08), radius: 1, x: 0, y: 1)
-                                    .matchedGeometryEffect(id: "selectedTabPuck", in: selectedTabPuckNamespace)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .onHover { isHoveringNow in
-                    hoveredSettingsTab = isHoveringNow ? settingsTab : (hoveredSettingsTab == settingsTab ? nil : hoveredSettingsTab)
-                }
-                .pointerCursor()
-                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-            }
-        }
-        .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(ClickyPanelStyle.keycapFill)
-        )
     }
 }
 
