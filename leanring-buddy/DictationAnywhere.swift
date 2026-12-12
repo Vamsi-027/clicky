@@ -395,7 +395,25 @@ nonisolated enum DictationWriteRequestDetector {
         "hey clicky", "clicky", "please", "can you", "could you", "would you", "can you please", "could you please",
     ]
 
+    /// Verbs that clearly ask for text to be typed, used when the words
+    /// came through push-to-talk (Control+Option), where "fix this" or
+    /// "make this work" are questions to answer, not text to type.
+    private static let pushToTalkWritingVerbs: [String] = [
+        "write", "draft", "reply", "respond", "compose", "rewrite", "rephrase", "reword"
+    ]
+
     static func isWriteRequest(_ transcript: String) -> Bool {
+        isWriteRequest(transcript, allowedInstructionVerbs: instructionVerbs)
+    }
+
+    /// Push-to-talk version: "write a reply to this email" said with
+    /// Control+Option while a text field has focus is typed there too,
+    /// but only for verbs that can only mean "write it for me".
+    static func isPushToTalkWriteRequest(_ transcript: String) -> Bool {
+        isWriteRequest(transcript, allowedInstructionVerbs: pushToTalkWritingVerbs)
+    }
+
+    private static func isWriteRequest(_ transcript: String, allowedInstructionVerbs: [String]) -> Bool {
         var normalizedText = transcript.lowercased()
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: .punctuationCharacters)
@@ -413,7 +431,7 @@ nonisolated enum DictationWriteRequestDetector {
         }
 
         guard let firstWord = normalizedText.split(separator: " ").first.map(String.init),
-              instructionVerbs.contains(firstWord) else {
+              allowedInstructionVerbs.contains(firstWord) else {
             return false
         }
         // Long dictation that happens to start with "make" or "write" is
@@ -519,6 +537,28 @@ nonisolated enum FocusedTextFieldReader {
     /// Reads the system-wide focused element. Runs off the main thread;
     /// each call gives the other app 0.25 s.
     static func readFocusedTextField() -> FocusedTextFieldInfo? {
+        // Chrome, Brave, Arc and Electron apps (Slack, Discord…) only
+        // report their web text boxes through Accessibility once asked to
+        // build that tree. The first time, it can take a moment.
+        let frontApplication = NSWorkspace.shared.frontmostApplication
+        let frontApplicationIsChromium = frontApplication?.bundleIdentifier.map {
+            ScreenCaptureExclusion.chromiumBrowserBundleIdentifiers.contains($0)
+        } ?? false
+        if let frontApplication {
+            let frontApplicationElement = AXUIElementCreateApplication(frontApplication.processIdentifier)
+            AXUIElementSetMessagingTimeout(frontApplicationElement, 0.25)
+            AccessibilityElementReading.turnOnChromiumAccessibilityTree(in: frontApplicationElement)
+        }
+
+        let firstReading = readFocusedElement()
+        if frontApplicationIsChromium, firstReading?.acceptsText != true {
+            Thread.sleep(forTimeInterval: 0.2)
+            return readFocusedElement() ?? firstReading
+        }
+        return firstReading
+    }
+
+    private static func readFocusedElement() -> FocusedTextFieldInfo? {
         let systemWideElement = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(systemWideElement, 0.25)
 

@@ -182,4 +182,13 @@ struct DictationAnywhereTests {
         #expect(DictationWriteRequestDetector.textToType(fromModelReply: "```\nThanks!\n```") == "Thanks!")
         #expect(DictationWriteRequestDetector.textToType(fromModelReply: "\"On my way.\"") == "On my way.")
     }
+
+    @Test func pushToTalkWriteRequestsUseOnlyClearWritingVerbs() {
+        #expect(DictationWriteRequestDetector.isPushToTalkWriteRequest("Write a reply to this email"))
+        #expect(DictationWriteRequestDetector.isPushToTalkWriteRequest("Hey Clicky, draft a response to this."))
+        #expect(DictationWriteRequestDetector.isPushToTalkWriteRequest("Rewrite this to sound friendlier"))
+        #expect(!DictationWriteRequestDetector.isPushToTalkWriteRequest("Fix this error for me"))
+        #expect(!DictationWriteRequestDetector.isPushToTalkWriteRequest("Make this work"))
+        #expect(!DictationWriteRequestDetector.isPushToTalkWriteRequest("What does this email say?"))
+    }
 }

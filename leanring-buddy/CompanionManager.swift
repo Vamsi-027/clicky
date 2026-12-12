@@ -1055,7 +1055,7 @@ final class CompanionManager: ObservableObject {
                         self?.lastTranscript = finalTranscript
                         print("🗣️ Companion received transcript: \(finalTranscript)")
                         ClickyAnalytics.trackUserMessageSent(transcript: finalTranscript)
-                        self?.sendTranscriptToClaudeWithScreenshot(transcript: finalTranscript)
+                        self?.answerOrWriteIntoFocusedField(transcript: finalTranscript)
                     }
                 )
             }
@@ -1239,6 +1239,39 @@ final class CompanionManager: ObservableObject {
         dictationFocusedFieldTask = nil
         buddyDictationManager.cancelCurrentDictation(preserveDraftText: false)
         isDictatingIntoField = false
+    }
+
+    /// "Write a reply to this email" said with push-to-talk while a text
+    /// field has focus is written into that field, like the dictation key
+    /// does, instead of being answered out loud. Anything else, or no
+    /// text field in focus, is a normal question.
+    private func answerOrWriteIntoFocusedField(transcript: String) {
+        let mightBeWriteRequest = activeTaskRecorder == nil
+            && activeClickAlongWalkthrough == nil
+            && DictationWriteRequestDetector.isPushToTalkWriteRequest(transcript)
+        guard mightBeWriteRequest else {
+            sendTranscriptToClaudeWithScreenshot(transcript: transcript)
+            return
+        }
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let focusedField = await Task.detached(priority: .userInitiated) {
+                FocusedTextFieldReader.readFocusedTextField()
+            }.value
+            guard let focusedField, focusedField.acceptsText, !focusedField.isSecureTextField else {
+                print("⌨️ Dictation: \"\(transcript)\" sounds like a writing request but no text field has focus (\(focusedField?.role ?? "no role")), answering out loud")
+                self.sendTranscriptToClaudeWithScreenshot(transcript: transcript)
+                return
+            }
+            print("⌨️ Dictation: push-to-talk writing request, writing into the \(focusedField.role ?? "field") in \(focusedField.applicationName ?? "unknown app")")
+            self.discardPendingKeyReleaseCaptures()
+            self.currentResponseTask?.cancel()
+            self.speechSynthesisProvider.stopPlayback()
+            self.isDictatingIntoField = true
+            self.dictationFocusedFieldTask = Task.detached { () -> FocusedTextFieldInfo? in focusedField }
+            self.typeDictatedTranscript(transcript)
+        }
     }
 
     /// Plain dictation is cleaned up and typed; an instruction like "write
