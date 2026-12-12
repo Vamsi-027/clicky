@@ -58,6 +58,9 @@ final class CompanionManager: ObservableObject {
     /// loading. Shown on the tour card while it downloads (about 330 MB).
     @Published private(set) var isVoiceReadyToSpeak = false
 
+    /// Where the voice download stands, for the tour's download bar.
+    @Published private(set) var voicePreparationState: BuddySpeechPreparationState = .notStarted
+
     let buddyDictationManager = BuddyDictationManager()
     let globalPushToTalkShortcutMonitor = GlobalPushToTalkShortcutMonitor()
     let overlayWindowManager = OverlayWindowManager()
@@ -694,6 +697,9 @@ final class CompanionManager: ObservableObject {
 
         // Start loading the on-device voice model now (downloading it on
         // first launch) so the first spoken reply doesn't wait on it.
+        speechSynthesisProvider.onPreparationStateChanged = { [weak self] in
+            self?.mirrorVoicePreparationState()
+        }
         speechSynthesisProvider.prepareInBackground()
 
         // Embed the screen decision example phrases now, right after launch,
@@ -795,11 +801,8 @@ final class CompanionManager: ObservableObject {
         let micAuthStatus = AVCaptureDevice.authorizationStatus(for: .audio)
         hasMicrophonePermission = micAuthStatus == .authorized
 
-        // Checked on the same timer, for the tour card's download note.
-        let voiceIsReadyNow = speechSynthesisProvider.isReadyToSpeak
-        if isVoiceReadyToSpeak != voiceIsReadyNow {
-            isVoiceReadyToSpeak = voiceIsReadyNow
-        }
+        // Also checked on the same timer, in case a change was missed.
+        mirrorVoicePreparationState()
 
         // Debug: log permission state on changes
         if previouslyHadAccessibility != hasAccessibilityPermission
@@ -4024,14 +4027,37 @@ final class CompanionManager: ObservableObject {
         return drawingLines.joined(separator: "\n")
     }
 
+    // MARK: - Onboarding Tour: Voice Download
+
+    /// Copies the voice's download state into the published properties
+    /// the tour card watches.
+    private func mirrorVoicePreparationState() {
+        let currentVoicePreparationState = speechSynthesisProvider.preparationState
+        if voicePreparationState != currentVoicePreparationState {
+            voicePreparationState = currentVoicePreparationState
+        }
+        let voiceIsReadyNow = speechSynthesisProvider.isReadyToSpeak
+        if isVoiceReadyToSpeak != voiceIsReadyNow {
+            isVoiceReadyToSpeak = voiceIsReadyNow
+        }
+    }
+
+    /// "Try again" on the tour's voice download card after a failed
+    /// download (usually no internet). Files already downloaded are kept.
+    func retryVoiceDownload() {
+        guard voicePreparationState == .failed else { return }
+        speechSynthesisProvider.prepareInBackground()
+    }
+
     // MARK: - Onboarding Tour: Opening
 
     /// The very first moment of the tour, before any card: the blue cursor
     /// appears and Clicky waves by handwriting a big "hi" across the screen,
     /// writes who it is, points, circles its own "hi" and leaves a sticky
     /// note, then the welcome card appears. Nothing is captured or sent.
-    /// On first launch the voice is usually still downloading, so this
-    /// plays silently on the same timing (the notes carry the words).
+    /// On first launch the tour waits for the voice download first (with a
+    /// download bar); only if the user chose to start without it does this
+    /// play silently on the same timing (the notes carry the words).
     func performOnboardingOpening() async {
         prepareForOnboardingPerformance()
         let openingScreen = Self.screenUnderMouse()

@@ -47,7 +47,11 @@ struct OnboardingTourCardView: View {
     private var stepContent: some View {
         switch onboardingTour.currentStep {
         case .welcome:
-            OnboardingWelcomeStepView(onboardingTour: onboardingTour)
+            if onboardingTour.isWaitingForVoiceBeforeOpening {
+                OnboardingVoiceDownloadStepView(onboardingTour: onboardingTour, companionManager: companionManager)
+            } else {
+                OnboardingWelcomeStepView(onboardingTour: onboardingTour)
+            }
         case .answers:
             OnboardingAnswersStepView(onboardingTour: onboardingTour, companionManager: companionManager)
         case .permissions:
@@ -102,6 +106,163 @@ private struct OnboardingWelcomeStepView: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Voice Download (before the opening)
+
+/// First launch: Clicky's voice (the Kokoro model, about 330 MB) has to
+/// download before the opening can talk. This card shows the download and
+/// gets out of the way by itself once the voice is ready, so the "hi" is
+/// spoken, not silent.
+private struct OnboardingVoiceDownloadStepView: View {
+    @ObservedObject var onboardingTour: OnboardingTourController
+    @ObservedObject var companionManager: CompanionManager
+
+    /// The Kokoro model's download size, for the "N of 330 MB" note.
+    private static let approximateVoiceDownloadSizeInMegabytes: Double = 330
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            OnboardingStage(label: "Warming up", stageHeight: 112) {
+                OnboardingVoiceDownloadScene(hasFailed: hasFailed)
+            }
+
+            VStack(alignment: .leading, spacing: 0) {
+                OnboardingTitleText(text: hasFailed ? "I lost my voice on the way" : "Finding my voice")
+                OnboardingLeadText(text: leadText)
+                    .padding(.top, 5)
+
+                OnboardingDownloadProgressBar(fractionCompleted: barFraction, isIndeterminate: isSettingUp, hasFailed: hasFailed)
+                    .padding(.top, 16)
+
+                HStack {
+                    Text(statusText)
+                        .foregroundColor(hasFailed ? ClickyPanelStyle.errorText : ClickyPanelStyle.secondaryText)
+                    Spacer()
+                    Text(sizeText)
+                        .foregroundColor(ClickyPanelStyle.tertiaryText)
+                        .monospacedDigit()
+                }
+                .font(.system(size: 12))
+                .padding(.top, 7)
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 16)
+            .padding(.bottom, 18)
+
+            OnboardingCardFooter {
+                ClickyStripHintText(text: hasFailed ? "Files already downloaded are kept." : "One time only. Then I'm instant.")
+                Spacer(minLength: 8)
+                OnboardingTextButton(title: "Start without voice") {
+                    onboardingTour.startOpeningWithoutWaitingForVoice()
+                }
+                if hasFailed {
+                    OnboardingPrimaryButton(title: "Try again") {
+                        companionManager.retryVoiceDownload()
+                    }
+                }
+            }
+        }
+    }
+
+    private var hasFailed: Bool {
+        companionManager.voicePreparationState == .failed
+    }
+
+    private var isSettingUp: Bool {
+        switch companionManager.voicePreparationState {
+        case .notStarted, .settingUp:
+            return true
+        case .downloading, .ready, .failed:
+            return false
+        }
+    }
+
+    private var barFraction: Double {
+        switch companionManager.voicePreparationState {
+        case .downloading(let fractionCompleted):
+            return fractionCompleted
+        case .ready:
+            return 1
+        case .notStarted, .settingUp, .failed:
+            return 0
+        }
+    }
+
+    private var leadText: String {
+        if hasFailed {
+            return "The download stopped, probably the internet. Check your connection and try again."
+        }
+        return "I talk right here on your Mac, no cloud, so my voice downloads once first. I'll say hi the moment it lands."
+    }
+
+    private var statusText: String {
+        switch companionManager.voicePreparationState {
+        case .downloading(let fractionCompleted):
+            return "Downloading · \(Int((fractionCompleted * 100).rounded(.down)))%"
+        case .notStarted:
+            return "Starting the download"
+        case .settingUp:
+            return "Setting it up for your Mac"
+        case .ready:
+            return "Ready"
+        case .failed:
+            return "Download failed"
+        }
+    }
+
+    private var sizeText: String {
+        guard case .downloading(let fractionCompleted) = companionManager.voicePreparationState else {
+            return "about 330 MB"
+        }
+        let downloadedMegabytes = Int((fractionCompleted * Self.approximateVoiceDownloadSizeInMegabytes).rounded(.down))
+        return "\(downloadedMegabytes) of ~\(Int(Self.approximateVoiceDownloadSizeInMegabytes)) MB"
+    }
+}
+
+/// A thin rounded track with a Clicky blue fill. While nothing can be
+/// measured (setting up), a short blue piece slides back and forth instead.
+private struct OnboardingDownloadProgressBar: View {
+    let fractionCompleted: Double
+    let isIndeterminate: Bool
+    let hasFailed: Bool
+
+    private static let barHeight: CGFloat = 8
+    private static let slidingPieceShareOfTrack: CGFloat = 0.28
+    private static let slidingLoopLengthInSeconds: Double = 1.4
+
+    var body: some View {
+        GeometryReader { geometryProxy in
+            let trackWidth = geometryProxy.size.width
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.black.opacity(0.07))
+
+                if isIndeterminate && !hasFailed {
+                    TimelineView(.animation) { timeline in
+                        let loopProgress = OnboardingSceneTiming.loopProgress(at: timeline.date, loopLengthInSeconds: Self.slidingLoopLengthInSeconds)
+                        // There and back: 0 → 1 → 0 over one loop, eased.
+                        let thereAndBackProgress = loopProgress < 0.5
+                            ? OnboardingSceneTiming.stretch(loopProgress, from: 0, to: 0.5)
+                            : 1 - OnboardingSceneTiming.stretch(loopProgress, from: 0.5, to: 1)
+                        let slidingPieceWidth = trackWidth * Self.slidingPieceShareOfTrack
+                        Capsule()
+                            .fill(ClickyPanelStyle.brandBlue)
+                            .frame(width: slidingPieceWidth)
+                            .offset(x: (trackWidth - slidingPieceWidth) * thereAndBackProgress)
+                    }
+                } else {
+                    Capsule()
+                        .fill(hasFailed ? ClickyPanelStyle.errorText.opacity(0.55) : ClickyPanelStyle.brandBlue)
+                        // Never thinner than a dot, so the bar shows it started.
+                        .frame(width: max(Self.barHeight, trackWidth * CGFloat(min(1, max(0, fractionCompleted)))))
+                        .animation(.easeOut(duration: 0.35), value: fractionCompleted)
+                }
+            }
+        }
+        .frame(height: Self.barHeight)
+        .clipShape(Capsule())
     }
 }
 
@@ -1076,6 +1237,12 @@ private struct OnboardingVoiceDownloadStatus: View {
                     .font(.system(size: 9, weight: .bold))
                     .foregroundColor(ClickyPanelStyle.brandBlue)
                 ClickyStripHintText(text: "Clicky's voice is ready")
+            } else if case .downloading(let fractionCompleted) = companionManager.voicePreparationState {
+                ProgressView()
+                    .controlSize(.mini)
+                ClickyStripHintText(text: "Downloading Clicky's voice · \(Int((fractionCompleted * 100).rounded(.down)))%")
+            } else if companionManager.voicePreparationState == .failed {
+                ClickyStripHintText(text: "Clicky's voice didn't download")
             } else {
                 ProgressView()
                     .controlSize(.mini)
@@ -1177,6 +1344,71 @@ private struct OnboardingWelcomeScene: View {
         }
         .padding(.top, 24)
         .allowsHitTesting(false)
+    }
+}
+
+/// Voice download: the cursor clears its throat. Sound waves ripple out
+/// from it one after another, and it tries a "testing, testing…". When the
+/// download failed, the waves stop and it shrugs instead.
+private struct OnboardingVoiceDownloadScene: View {
+    let hasFailed: Bool
+
+    private static let loopLengthInSeconds: Double = 2.4
+    private static let soundWaveCount = 3
+
+    var body: some View {
+        TimelineView(.animation) { timeline in
+            let loopProgress = OnboardingSceneTiming.loopProgress(at: timeline.date, loopLengthInSeconds: Self.loopLengthInSeconds)
+
+            HStack(spacing: 14) {
+                ZStack(alignment: .leading) {
+                    OnboardingStageCursor()
+                        .frame(width: 20, height: 20)
+                    ForEach(0..<Self.soundWaveCount, id: \.self) { soundWaveIndex in
+                        OnboardingSoundWaveArc()
+                            .stroke(
+                                ClickyPanelStyle.brandBlue.opacity(soundWaveOpacity(soundWaveIndex: soundWaveIndex, loopProgress: loopProgress)),
+                                style: StrokeStyle(lineWidth: 3, lineCap: .round)
+                            )
+                            .frame(width: 12 + CGFloat(soundWaveIndex) * 11, height: 16 + CGFloat(soundWaveIndex) * 13)
+                            .offset(x: 22)
+                    }
+                }
+                .frame(width: 70, height: 50, alignment: .leading)
+
+                OnboardingStagePill(text: hasFailed ? "uh. no signal?" : "testing, testing…")
+            }
+            .padding(.top, 22)
+        }
+        .allowsHitTesting(false)
+    }
+
+    /// Each wave lights up a little after the one before it, then they all
+    /// fade together before the loop starts again. Pale and still after a
+    /// failed download.
+    private func soundWaveOpacity(soundWaveIndex: Int, loopProgress: Double) -> Double {
+        if hasFailed {
+            return 0.12
+        }
+        let waveStartProgress = Double(soundWaveIndex) * 0.18
+        let waveLitAmount = Double(OnboardingSceneTiming.stretch(loopProgress, from: waveStartProgress, to: waveStartProgress + 0.25))
+        let allWavesFadedAmount = Double(OnboardingSceneTiming.stretch(loopProgress, from: 0.75, to: 0.95))
+        return 0.15 + 0.85 * waveLitAmount * (1 - allWavesFadedAmount)
+    }
+}
+
+/// The right half of a circle: one ripple of sound.
+private struct OnboardingSoundWaveArc: Shape {
+    func path(in rect: CGRect) -> Path {
+        var soundWavePath = Path()
+        soundWavePath.addArc(
+            center: CGPoint(x: rect.minX, y: rect.midY),
+            radius: rect.height / 2,
+            startAngle: .degrees(-50),
+            endAngle: .degrees(50),
+            clockwise: false
+        )
+        return soundWavePath
     }
 }
 
