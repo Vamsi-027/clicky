@@ -91,12 +91,7 @@ struct CompanionPanelView: View {
             panelSeparator
 
             if isReadyToUse {
-                // Ordered like a native menu: the one command first, then
-                // settings from most to least used, app-level items last.
-                tasksSection
-
-                panelSeparator
-
+                // Settings from most to least used, then Skills last.
                 answersSection
 
                 panelSeparator
@@ -106,6 +101,10 @@ struct CompanionPanelView: View {
                 panelSeparator
 
                 generalSection
+
+                panelSeparator
+
+                tasksSection
 
                 // Show Clicky toggle — hidden for now
                 // panelSeparator
@@ -498,7 +497,7 @@ struct CompanionPanelView: View {
 
     // MARK: - Tasks
 
-    /// Things Clicky can learn. Comes first, like the top item of a native menu.
+    /// Things Clicky can learn. Last group, just above the action bar.
     private var tasksSection: some View {
         PanelSection(title: "Skills") {
             teachClickyATaskRow
