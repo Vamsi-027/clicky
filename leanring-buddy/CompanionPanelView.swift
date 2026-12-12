@@ -498,10 +498,9 @@ struct CompanionPanelView: View {
 
     // MARK: - Tasks
 
-    /// The panel's one command, first like the top item of a native menu.
-    /// No title: the row says what it does.
+    /// Things Clicky can learn. Comes first, like the top item of a native menu.
     private var tasksSection: some View {
-        PanelSection(title: nil) {
+        PanelSection(title: "Skills") {
             teachClickyATaskRow
         }
     }
@@ -854,8 +853,8 @@ struct ClickyMascotFace: View {
 }
 
 /// Clicky's own highlighter stroke behind a group title: the same wobbly,
-/// translucent band `highlight(...)` draws on screen, sitting on the lower
-/// part of the words like a real marker. It sweeps in once (0.35 s) when
+/// translucent band `highlight(...)` draws on screen, covering the whole
+/// word like a real marker. It sweeps in once (0.35 s) when
 /// the panel opens and is simply there with Reduce Motion. The title text
 /// is navy on top of it (12.1:1 on the light blue band).
 private struct PanelSectionTitleHighlighterMark: View {
@@ -874,8 +873,8 @@ private struct PanelSectionTitleHighlighterMark: View {
 
     var body: some View {
         GeometryReader { titleGeometry in
-            // Lower 60% of the line, sticking out a little on both sides.
-            let bandHeight = titleGeometry.size.height * 0.6
+            // Covers the whole line of text, a little taller than it.
+            let bandHeight = titleGeometry.size.height + 4
             PanelHighlighterBandShape(
                 wobbleSeed: stableWobbleSeed,
                 bandHeight: bandHeight,
@@ -915,9 +914,9 @@ private struct PanelHighlighterBandShape: Shape {
 
     func path(in rect: CGRect) -> Path {
         let bandRect = CGRect(
-            x: rect.minX - 3,
-            y: rect.maxY - bandHeight - 1,
-            width: rect.width + 6,
+            x: rect.minX - 5,
+            y: rect.midY - bandHeight / 2,
+            width: rect.width + 10,
             height: bandHeight
         )
         guard let highlighterPath = ScreenDrawingMarkPathBuilder.strokePath(
