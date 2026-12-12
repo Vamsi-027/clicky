@@ -2,7 +2,7 @@
 //  OverlayWindow.swift
 //  leanring-buddy
 //
-//  System-wide transparent overlay window for blue glowing cursor.
+//  System-wide transparent overlay window for the blue cursor.
 //  One OverlayWindow is created per screen so the cursor buddy
 //  seamlessly follows the cursor across multiple monitors.
 //
@@ -96,7 +96,7 @@ enum BuddyNavigationMode {
     case pointingAtTarget
 }
 
-// SwiftUI view for the blue glowing cursor pointer.
+// SwiftUI view for the blue cursor pointer.
 // Each screen gets its own BlueCursorView. The view checks whether
 // the cursor is currently on THIS screen and only shows the buddy
 // triangle when it is. During voice interaction, the triangle is
@@ -161,7 +161,7 @@ struct BlueCursorView: View {
     @State private var buddyFlightScale: CGFloat = 1.0
 
     /// Scale factor for the navigation speech bubble's pop-in entrance.
-    /// Starts at 0.5 and springs to 1.0 when the first character appears.
+    /// Starts at 0.92 and eases to 1.0 when the first character appears.
     @State private var navigationBubbleScale: CGFloat = 1.0
 
     /// True when the buddy is flying BACK to the cursor after pointing.
@@ -169,12 +169,12 @@ struct BlueCursorView: View {
     @State private var isReturningToCursor: Bool = false
 
     private let navigationPointerPhrases = [
-        "right here!",
-        "this one!",
-        "over here!",
-        "click this!",
-        "here it is!",
-        "found it!"
+        "right here",
+        "this one",
+        "over here",
+        "click this",
+        "here it is",
+        "found it"
     ]
 
     var body: some View {
@@ -196,23 +196,24 @@ struct BlueCursorView: View {
                 screenFrame: screenFrame
             )
 
-            // Navigation pointer bubble — shown when buddy arrives at a detected element.
-            // Pops in with a scale-bounce (0.5x → 1.0x spring) and a bright initial
-            // glow that settles, creating a "materializing" effect.
+            // Navigation pointer bubble, shown when buddy arrives at a detected element.
+            // Fades in with a small eased grow (0.92x to 1x, no overshoot). The
+            // deeper accent blue keeps the white words at 4.97:1, and a thin
+            // white edge lifts it off blue or busy screens without a glow.
             if buddyNavigationMode == .pointingAtTarget && !navigationBubbleText.isEmpty {
                 Text(navigationBubbleText)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(ClickyFonts.spoken(size: 13))
                     .foregroundColor(.white)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 9)
                     .padding(.vertical, 4)
                     .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(DS.Colors.overlayCursorBlue)
-                            .shadow(
-                                color: DS.Colors.overlayCursorBlue.opacity(0.5 + (1.0 - navigationBubbleScale) * 1.0),
-                                radius: 6 + (1.0 - navigationBubbleScale) * 16,
-                                x: 0, y: 0
-                            )
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(ClickyPanelStyle.brandBlueForText)
+                            .shadow(color: Color.black.opacity(0.22), radius: 3, x: 0, y: 1)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.9), lineWidth: 1)
                     )
                     .fixedSize()
                     .overlay(
@@ -224,8 +225,8 @@ struct BlueCursorView: View {
                     .scaleEffect(navigationBubbleScale)
                     .opacity(navigationBubbleOpacity)
                     .position(x: cursorPosition.x + 10 + (navigationBubbleSize.width / 2), y: cursorPosition.y + 18)
-                    .animation(.spring(response: 0.2, dampingFraction: 0.6, blendDuration: 0), value: cursorPosition)
-                    .animation(.spring(response: 0.4, dampingFraction: 0.6), value: navigationBubbleScale)
+                    .animation(.spring(response: 0.2, dampingFraction: 1.0, blendDuration: 0), value: cursorPosition)
+                    .animation(.easeOut(duration: 0.2), value: navigationBubbleScale)
                     .animation(.easeOut(duration: 0.5), value: navigationBubbleOpacity)
                     .onPreferenceChange(NavigationBubbleSizePreferenceKey.self) { newSize in
                         navigationBubbleSize = newSize
@@ -237,20 +238,24 @@ struct BlueCursorView: View {
             // permanently and cross-fade via opacity so SwiftUI doesn't remove/re-insert
             // them (which caused a visible cursor "pop").
             //
-            // During cursor following: fast spring animation for snappy tracking.
+            // During cursor following: a fast, critically damped spring, so it
+            // tracks snappily without overshooting the mouse.
             // During navigation: NO implicit animation — the frame-by-frame bezier
             // timer controls position directly at 60fps for a smooth arc flight.
+            // A thin white edge and a small soft shadow keep it visible on
+            // blue, dark or busy screens, instead of a blue glow.
             Triangle()
                 .fill(DS.Colors.overlayCursorBlue)
+                .overlay(Triangle().stroke(Color.white, lineWidth: 1.5))
                 .frame(width: 16, height: 16)
                 .rotationEffect(.degrees(triangleRotationDegrees))
-                .shadow(color: DS.Colors.overlayCursorBlue, radius: 8 + (buddyFlightScale - 1.0) * 20, x: 0, y: 0)
+                .shadow(color: Color.black.opacity(0.3), radius: 2, x: 0, y: 1)
                 .scaleEffect(buddyFlightScale)
                 .opacity(buddyIsVisibleOnThisScreen && (companionManager.voiceState == .idle || companionManager.voiceState == .responding) ? cursorOpacity : 0)
                 .position(cursorPosition)
                 .animation(
                     buddyNavigationMode == .followingCursor
-                        ? .spring(response: 0.2, dampingFraction: 0.6, blendDuration: 0)
+                        ? .spring(response: 0.2, dampingFraction: 1.0, blendDuration: 0)
                         : nil,
                     value: cursorPosition
                 )
@@ -264,14 +269,14 @@ struct BlueCursorView: View {
             BlueCursorWaveformView(audioPowerLevel: companionManager.currentAudioPowerLevel)
                 .opacity(buddyIsVisibleOnThisScreen && companionManager.voiceState == .listening ? cursorOpacity : 0)
                 .position(cursorPosition)
-                .animation(.spring(response: 0.2, dampingFraction: 0.6, blendDuration: 0), value: cursorPosition)
+                .animation(.spring(response: 0.2, dampingFraction: 1.0, blendDuration: 0), value: cursorPosition)
                 .animation(.easeIn(duration: 0.15), value: companionManager.voiceState)
 
             // Blue spinner — shown while the AI is processing (transcription + Claude + waiting for TTS)
             BlueCursorSpinnerView()
                 .opacity(buddyIsVisibleOnThisScreen && companionManager.voiceState == .processing ? cursorOpacity : 0)
                 .position(cursorPosition)
-                .animation(.spring(response: 0.2, dampingFraction: 0.6, blendDuration: 0), value: cursorPosition)
+                .animation(.spring(response: 0.2, dampingFraction: 1.0, blendDuration: 0), value: cursorPosition)
                 .animation(.easeIn(duration: 0.15), value: companionManager.voiceState)
 
         }
@@ -442,7 +447,7 @@ struct BlueCursorView: View {
     /// Animates the buddy along a quadratic bezier arc from its current position
     /// to the specified destination. The triangle rotates to face its direction
     /// of travel (tangent to the curve) each frame, scales up at the midpoint
-    /// for a "swooping" feel, and the glow intensifies during flight.
+    /// for a "swooping" feel, and it grows a little during flight.
     private func animateBezierFlightArc(
         to destination: CGPoint,
         onComplete: @escaping () -> Void
@@ -526,17 +531,17 @@ struct BlueCursorView: View {
         // Rotate back to default pointer angle now that we've arrived
         triangleRotationDegrees = -35.0
 
-        // Reset navigation bubble state — start small for the scale-bounce entrance
+        // Reset navigation bubble state, slightly small for the eased entrance
         navigationBubbleText = ""
         navigationBubbleOpacity = 1.0
         navigationBubbleSize = .zero
-        navigationBubbleScale = 0.5
+        navigationBubbleScale = 0.92
 
         // Use custom bubble text from the companion manager (e.g. a label the model gave)
         // if available, otherwise fall back to a random pointer phrase
         let pointerPhrase = companionManager.detectedElementBubbleText
             ?? navigationPointerPhrases.randomElement()
-            ?? "right here!"
+            ?? "right here"
 
         streamNavigationBubbleCharacter(phrase: pointerPhrase, characterIndex: 0) {
             // All characters streamed — hold for 3 seconds, then fly back
@@ -567,7 +572,7 @@ struct BlueCursorView: View {
         let charIndex = phrase.index(phrase.startIndex, offsetBy: characterIndex)
         navigationBubbleText.append(phrase[charIndex])
 
-        // On the first character, trigger the scale-bounce entrance
+        // On the first character, trigger the eased entrance
         if characterIndex == 0 {
             navigationBubbleScale = 1.0
         }
@@ -699,7 +704,7 @@ private struct BlueCursorWaveformView: View {
                         )
                 }
             }
-            .shadow(color: DS.Colors.overlayCursorBlue.opacity(0.6), radius: 6, x: 0, y: 0)
+            .shadow(color: Color.black.opacity(0.3), radius: 2, x: 0, y: 1)
             .animation(.linear(duration: 0.08), value: audioPowerLevel)
         }
     }
@@ -717,26 +722,22 @@ private struct BlueCursorWaveformView: View {
 // MARK: - Blue Cursor Spinner
 
 /// A small blue spinning indicator that replaces the triangle cursor
-/// while the AI is processing a voice input.
+/// while the AI is processing a voice input. One flat blue arc on a pale
+/// track (no gradient, no glow); it spins only while Clicky is working.
 private struct BlueCursorSpinnerView: View {
     @State private var isSpinning = false
 
     var body: some View {
-        Circle()
-            .trim(from: 0.15, to: 0.85)
-            .stroke(
-                AngularGradient(
-                    colors: [
-                        DS.Colors.overlayCursorBlue.opacity(0.0),
-                        DS.Colors.overlayCursorBlue
-                    ],
-                    center: .center
-                ),
-                style: StrokeStyle(lineWidth: 2.5, lineCap: .round)
-            )
+        ZStack {
+            Circle()
+                .stroke(Color.white.opacity(0.85), lineWidth: 2.5)
+            Circle()
+                .trim(from: 0.0, to: 0.3)
+                .stroke(DS.Colors.overlayCursorBlue, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .rotationEffect(.degrees(isSpinning ? 360 : 0))
+        }
             .frame(width: 14, height: 14)
-            .rotationEffect(.degrees(isSpinning ? 360 : 0))
-            .shadow(color: DS.Colors.overlayCursorBlue.opacity(0.6), radius: 6, x: 0, y: 0)
+            .shadow(color: Color.black.opacity(0.25), radius: 2, x: 0, y: 1)
             .onAppear {
                 withAnimation(.linear(duration: 0.8).repeatForever(autoreverses: false)) {
                     isSpinning = true

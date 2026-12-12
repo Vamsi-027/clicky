@@ -214,13 +214,12 @@ struct TaskRecordingPanelView: View {
     }
 }
 
-/// "● Watching · 3 steps   Say "done" when you're finished   Cancel  Done"
+/// "● Clicky is watching, 3 steps so far   Say "done" when you're finished   Cancel  Done"
 private struct TaskRecordingPillView: View {
     @ObservedObject var panelState: TaskRecordingPanelState
-    @State private var isDotDimmed = false
 
     private var stepCountText: String {
-        panelState.recordedEventCount == 1 ? "1 step" : "\(panelState.recordedEventCount) steps"
+        panelState.recordedEventCount == 1 ? "1 step so far" : "\(panelState.recordedEventCount) steps so far"
     }
 
     private var pillHintText: String {
@@ -235,15 +234,15 @@ private struct TaskRecordingPillView: View {
 
     var body: some View {
         HStack(spacing: 10) {
+            // A steady red dot, like macOS's own recording indicator: the
+            // step count changing is the sign of life, not a pulse.
             Circle()
-                .fill(Color(hex: "#E5484D"))
+                .fill(ClickyPanelStyle.errorText)
                 .frame(width: 8, height: 8)
-                .opacity(isDotDimmed ? 0.35 : 1)
-                .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: isDotDimmed)
-                .onAppear { isDotDimmed = true }
+                .accessibilityLabel("Recording")
 
             VStack(alignment: .leading, spacing: 1) {
-                Text("Clicky is watching · \(stepCountText)")
+                Text("Clicky is watching, \(stepCountText)")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(ClickyPanelStyle.primaryText)
                 Text(pillHintText)
@@ -276,7 +275,7 @@ private struct TaskRecordingReviewCardView: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Save this task")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(ClickyFonts.display(size: 17))
                     .foregroundColor(ClickyPanelStyle.primaryText)
 
                 TextField("Task name", text: $panelState.taskName)

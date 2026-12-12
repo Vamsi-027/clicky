@@ -654,26 +654,38 @@ struct ScreenDrawingMarksView: View {
     @ObservedObject var screenDrawingCanvas: ScreenDrawingCanvas
     let screenFrame: CGRect
 
-    /// Handwriting that ships with macOS (sticky notes only; labels use
-    /// solid pills because handwriting in ink color was hard to read on busy
-    /// or dark screens).
-    private static let handwritingFontName = "Noteworthy-Bold"
-    /// Labels and written notes sit on a solid card in the mark's ink
-    /// (cursor blue by default) with white text, with a thin white edge so the
-    /// card still stands out on blue or busy backgrounds.
+    /// Labels, notes and sticky notes use Clicky's display face (Shantell
+    /// Sans, bundled), the same hand as the download site's notes. Labels
+    /// and written notes sit on a solid card in a deeper step of the mark's
+    /// ink with white text (text in ink alone was hard to read on busy or
+    /// dark screens; every card passes 4.5:1, see `cardFillColor`), with a
+    /// thin white edge so the card still stands out on blue backgrounds.
     private static let textCardTextColor = Color.white
-    /// White on yellow is unreadable, so yellow cards get dark text.
-    private static let textOnYellowCardColor = Color(red: 0.13, green: 0.12, blue: 0.1)
+    /// White on yellow is unreadable, so yellow cards get Clicky's navy ink
+    /// (11:1).
+    private static let textOnYellowCardColor = Color(hex: "#0E1C36")
 
     private static func textColor(onCardOfColor cardColor: Color) -> Color {
         cardColor == swiftUIColor(for: .yellow) ? textOnYellowCardColor : textCardTextColor
     }
 
-    private static let labelPillFontSize: CGFloat = 15
-    private static let writtenNoteFontSize: CGFloat = 16
+    /// The bright inks are right for lines but too light under small white
+    /// text, so cards use a deeper step of the same hue. Contrast of white
+    /// on each: blue 4.97, red 5.62, green 5.62, orange 6.06, purple 5.96.
+    private static func cardFillColor(forInkColor inkColor: Color) -> Color {
+        if inkColor == swiftUIColor(for: .blue) { return Color(hex: "#076BE3") }
+        if inkColor == swiftUIColor(for: .red) { return Color(hex: "#C62828") }
+        if inkColor == swiftUIColor(for: .green) { return Color(hex: "#007834") }
+        if inkColor == swiftUIColor(for: .orange) { return Color(hex: "#A84300") }
+        if inkColor == swiftUIColor(for: .purple) { return Color(hex: "#7B3FD6") }
+        return inkColor
+    }
+
+    private static let labelPillFontSize: CGFloat = 16
+    private static let writtenNoteFontSize: CGFloat = 17
     private static let penLineWidth: CGFloat = 3.5
     private static let stickyNotePaperColor = Color(red: 1.0, green: 0.95, blue: 0.69)
-    private static let stickyNoteInkColor = Color(red: 0.22, green: 0.2, blue: 0.16)
+    private static let stickyNoteInkColor = Color(hex: "#0E1C36")
 
     static func swiftUIColor(for inkColor: ScreenDrawingInkColor) -> Color {
         switch inkColor {
@@ -767,23 +779,29 @@ struct ScreenDrawingMarksView: View {
             case .frame:
                 // Dashed, a little thinner than the pen, so it reads as "this
                 // whole area" rather than "this one thing".
-                graphicsContext.drawLayer { glowContext in
-                    glowContext.addFilter(.shadow(color: penColor.opacity(0.5), radius: 3))
-                    glowContext.stroke(
-                        revealedPath,
-                        with: .color(penColor),
-                        style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round, dash: [10, 7])
-                    )
-                }
+                // A white casing under the ink (instead of a glow) keeps the
+                // line readable on dark, blue or busy screens.
+                graphicsContext.stroke(
+                    revealedPath,
+                    with: .color(.white.opacity(0.85)),
+                    style: StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round, dash: [10, 7])
+                )
+                graphicsContext.stroke(
+                    revealedPath,
+                    with: .color(penColor),
+                    style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round, dash: [10, 7])
+                )
             default:
-                graphicsContext.drawLayer { glowContext in
-                    glowContext.addFilter(.shadow(color: penColor.opacity(0.6), radius: 4))
-                    glowContext.stroke(
-                        revealedPath,
-                        with: .color(penColor),
-                        style: StrokeStyle(lineWidth: Self.penLineWidth, lineCap: .round, lineJoin: .round)
-                    )
-                }
+                graphicsContext.stroke(
+                    revealedPath,
+                    with: .color(.white.opacity(0.85)),
+                    style: StrokeStyle(lineWidth: Self.penLineWidth + 2.5, lineCap: .round, lineJoin: .round)
+                )
+                graphicsContext.stroke(
+                    revealedPath,
+                    with: .color(penColor),
+                    style: StrokeStyle(lineWidth: Self.penLineWidth, lineCap: .round, lineJoin: .round)
+                )
             }
         }
 
@@ -868,10 +886,8 @@ struct ScreenDrawingMarksView: View {
             // A badge that pops in.
             let badgeRadius: CGFloat = 13 * CGFloat(min(1, revealProgress * 1.15))
             let badgeRect = CGRect(x: center.x - badgeRadius, y: center.y - badgeRadius, width: badgeRadius * 2, height: badgeRadius * 2)
-            graphicsContext.drawLayer { badgeContext in
-                badgeContext.addFilter(.shadow(color: penColor.opacity(0.6), radius: 4))
-                badgeContext.fill(Path(ellipseIn: badgeRect), with: .color(penColor))
-            }
+            graphicsContext.fill(Path(ellipseIn: badgeRect.insetBy(dx: -1.5, dy: -1.5)), with: .color(.white.opacity(0.9)))
+            graphicsContext.fill(Path(ellipseIn: badgeRect), with: .color(Self.cardFillColor(forInkColor: penColor)))
             var numberContext = graphicsContext
             numberContext.opacity *= revealProgress
             numberContext.draw(
@@ -897,7 +913,7 @@ struct ScreenDrawingMarksView: View {
         let cardPadding: CGFloat = 12
         let cardWidth = ScreenDrawingMarkPathBuilder.stickyNoteWidthInPoints
         let noteTextView = Text(noteText)
-            .font(.custom(Self.handwritingFontName, size: 17))
+            .font(ClickyFonts.display(size: 17))
             .foregroundColor(Self.stickyNoteInkColor)
         let resolvedNoteText = graphicsContext.resolve(noteTextView)
         let measuredTextSize = resolvedNoteText.measure(in: CGSize(width: cardWidth - cardPadding * 2, height: 400))
@@ -942,7 +958,7 @@ struct ScreenDrawingMarksView: View {
         let verticalPadding: CGFloat = 5
         let resolvedLabelText = graphicsContext.resolve(
             Text(text)
-                .font(.system(size: Self.labelPillFontSize, weight: .semibold, design: .rounded))
+                .font(ClickyFonts.spoken(size: Self.labelPillFontSize))
                 .foregroundColor(Self.textColor(onCardOfColor: cardColor))
         )
         let measuredTextSize = resolvedLabelText.measure(in: CGSize(width: 320, height: 200))
@@ -987,7 +1003,7 @@ struct ScreenDrawingMarksView: View {
 
         func styledNoteText(_ text: String) -> Text {
             Text(text)
-                .font(.system(size: Self.writtenNoteFontSize, weight: .semibold, design: .rounded))
+                .font(ClickyFonts.spoken(size: Self.writtenNoteFontSize))
                 .foregroundColor(noteTextColor)
         }
 
@@ -1021,12 +1037,12 @@ struct ScreenDrawingMarksView: View {
         )
     }
 
-    /// The shared look of labels and written notes: a solid fill in the
-    /// mark's ink with a soft drop shadow and a thin white edge.
+    /// The shared look of labels and written notes: a solid fill in a deeper
+    /// step of the mark's ink, a small soft shadow and a thin white edge.
     private func drawTextCardBackground(_ cardPath: Path, cardColor: Color, in graphicsContext: GraphicsContext) {
         graphicsContext.drawLayer { shadowContext in
-            shadowContext.addFilter(.shadow(color: .black.opacity(0.35), radius: 5, x: 0, y: 2))
-            shadowContext.fill(cardPath, with: .color(cardColor))
+            shadowContext.addFilter(.shadow(color: .black.opacity(0.3), radius: 3, x: 0, y: 1))
+            shadowContext.fill(cardPath, with: .color(Self.cardFillColor(forInkColor: cardColor)))
         }
         graphicsContext.stroke(cardPath, with: .color(.white.opacity(0.85)), lineWidth: 1.25)
     }

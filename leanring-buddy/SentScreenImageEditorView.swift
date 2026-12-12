@@ -172,8 +172,8 @@ struct SentScreenImageEditorView: View {
                 .offset(x: hiddenAreaInPicture.minX, y: hiddenAreaInPicture.minY)
             }
 
-            // Clicky's own boxes over secrets: same solid box, with an
-            // amber edge so they read as "found for you".
+            // Clicky's own boxes over secrets: same solid box, with a
+            // dashed white edge so they read as "found for you".
             if !editorState.currentEdits.isShowingAutomaticallyHiddenAreas {
                 ForEach(Array(editorState.currentEdits.automaticallyHiddenAreasInNormalizedImageCoordinates.enumerated()), id: \.offset) { _, automaticallyHiddenAreaInNormalizedImageCoordinates in
                     let automaticallyHiddenAreaInPicture = rectInPicture(
@@ -182,7 +182,7 @@ struct SentScreenImageEditorView: View {
                     )
                     Rectangle()
                         .fill(hiddenAreaBoxColor)
-                        .overlay(Rectangle().stroke(DS.Colors.warning.opacity(0.8), lineWidth: 1))
+                        .overlay(Rectangle().stroke(Color.white.opacity(0.85), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
                         .frame(width: automaticallyHiddenAreaInPicture.width, height: automaticallyHiddenAreaInPicture.height)
                         .offset(x: automaticallyHiddenAreaInPicture.minX, y: automaticallyHiddenAreaInPicture.minY)
                         .allowsHitTesting(false)
@@ -274,11 +274,11 @@ struct SentScreenImageEditorView: View {
         return HStack(spacing: 8) {
             Image(systemName: isShowingAutomaticallyHiddenAreas ? "lock.open" : "lock.fill")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundColor(ClickyPanelStyle.warningText)
+                .foregroundColor(ClickyPanelStyle.primaryText)
 
             Text(isShowingAutomaticallyHiddenAreas
                  ? "\(areaWord) that looked private will be sent uncovered"
-                 : "Clicky hid \(areaWord) that looked private (amber edges)")
+                 : "Clicky hid \(areaWord) that looked private (dashed edges)")
                 .font(.system(size: 11))
                 .foregroundColor(ClickyPanelStyle.secondaryText)
 
