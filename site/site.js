@@ -151,42 +151,65 @@ async function clearInk() {
   deskInk.replaceChildren();
 }
 
+// The desk show plays once when the desk comes into view and leaves its marks up,
+// like a finished answer. Pointing at the desk plays it again. No endless loop.
+let deskShowIsPlaying = false;
 async function performOnTheDesk() {
+  if (deskShowIsPlaying) return;
+  deskShowIsPlaying = true;
   const exportButton = desk.querySelector('[data-spot="export"]');
   const snacksRow = desk.querySelector('[data-spot="total"]');
-  while (true) {
-    moveMascotNear(exportButton, 'Right here, boss.');
-    await wait(1000);
-    ringAround(exportButton);
-    await wait(1700);
-    const snacksBox = rectangleInsideDesk(snacksRow);
-    moveMascotNear(snacksRow, 'Also… this number.');
-    await wait(1000);
-    drawPen(`M0 0 L ${snacksBox.width} 0`, { left: snacksBox.left, top: snacksBox.top + snacksBox.height - 4, width: snacksBox.width, height: 6 }, `0 -3 ${snacksBox.width} 6`);
-    await wait(700);
-    addInkNote('ink-sticky', 'we need to talk', snacksBox.left + snacksBox.width - 150, snacksBox.top + snacksBox.height + 18);
-    await wait(2600);
-    deskMascotLine.textContent = '';
-    await clearInk();
-    deskMascot.style.translate = '';
-    deskMascotLine.textContent = 'Ask me anything.';
-    await wait(2400);
-  }
+  await clearInk();
+  moveMascotNear(exportButton, 'Right here, boss.');
+  await wait(1000);
+  ringAround(exportButton);
+  await wait(1700);
+  const snacksBox = rectangleInsideDesk(snacksRow);
+  moveMascotNear(snacksRow, 'Also… this number.');
+  await wait(1000);
+  drawPen(`M0 0 L ${snacksBox.width} 0`, { left: snacksBox.left, top: snacksBox.top + snacksBox.height - 4, width: snacksBox.width, height: 6 }, `0 -3 ${snacksBox.width} 6`);
+  await wait(700);
+  addInkNote('ink-sticky', 'we need to talk', snacksBox.left + snacksBox.width - 150, snacksBox.top + snacksBox.height + 18);
+  await wait(1800);
+  deskMascotLine.textContent = 'Point here to see it again.';
+  deskShowIsPlaying = false;
 }
-if (desk && !prefersReducedMotion) performOnTheDesk();
+function playOnceWhenSeen(element, play) {
+  const seenObserver = new IntersectionObserver((entries) => {
+    if (entries.some((entry) => entry.isIntersecting)) { seenObserver.disconnect(); play(); }
+  }, { threshold: 0.45 });
+  seenObserver.observe(element);
+}
+if (desk && !prefersReducedMotion) {
+  playOnceWhenSeen(desk, performOnTheDesk);
+  desk.addEventListener('pointerenter', () => { if (desk.dataset.played) performOnTheDesk(); });
+  desk.addEventListener('pointerleave', () => { desk.dataset.played = 'yes'; });
+}
 
 // ── Replay steps tick along ──
 const replaySteps = [...document.querySelectorAll('[data-replay] [data-step]')];
 // The last list item is Clicky's note, not a step.
 let replayStepNow = 0;
-function showReplayStep() {
-  replaySteps.forEach((step, stepIndex) => {
-    step.dataset.state = stepIndex < replayStepNow ? 'done' : stepIndex === replayStepNow ? 'now' : '';
-  });
-  replayStepNow = (replayStepNow + 1) % (replaySteps.length + 1);
+// Ticks through the steps once when seen, then rests on "your turn". Hover plays it again.
+let replayIsPlaying = false;
+async function playReplayOnce() {
+  if (replayIsPlaying) return;
+  replayIsPlaying = true;
+  for (replayStepNow = 0; replayStepNow <= replaySteps.length; replayStepNow += 1) {
+    replaySteps.forEach((step, stepIndex) => {
+      step.dataset.state = stepIndex < replayStepNow ? 'done' : stepIndex === replayStepNow ? 'now' : '';
+    });
+    await wait(1100);
+  }
+  replayIsPlaying = false;
 }
-showReplayStep();
-if (!prefersReducedMotion) setInterval(showReplayStep, 1400);
+const replayList = document.querySelector('[data-replay]');
+if (replayList && !prefersReducedMotion) {
+  playOnceWhenSeen(replayList, playReplayOnce);
+  replayList.closest('.tile')?.addEventListener('pointerenter', playReplayOnce);
+} else {
+  replaySteps.forEach((step) => { step.dataset.state = 'done'; });
+}
 
 // ── Hold keys: a pretend push-to-talk ──
 const holdKeysButton = document.querySelector('[data-try-keys]');
@@ -265,8 +288,17 @@ function followAlong() {
   pageBuddyX += (goalX - pageBuddyX) * 0.12;
   pageBuddyY += (goalY - pageBuddyY) * 0.12;
   pageBuddy.style.translate = `${pageBuddyX}px ${pageBuddyY}px`;
-  pageBuddy.toggleAttribute('data-flip', pageBuddyX > window.innerWidth - 340);
-  pageBuddy.toggleAttribute('data-on-blue', Boolean(pageBuddyTarget && pageBuddyTarget.closest('.asks, .close')));
+  // Keep the speech line on screen: beside the cursor when it fits, slid left when it doesn't.
+  const buddyLine = pageBuddy.querySelector('[data-buddy-line]');
+  if (buddyLine && buddyLine.textContent) {
+    const lineWidth = buddyLine.offsetWidth;
+    const screenEdgeGap = 8;
+    const preferredLineLeft = 40;
+    const rightmostLineLeft = window.innerWidth - screenEdgeGap - lineWidth - pageBuddyX;
+    const leftmostLineLeft = screenEdgeGap - pageBuddyX;
+    buddyLine.style.left = `${Math.max(leftmostLineLeft, Math.min(preferredLineLeft, rightmostLineLeft))}px`;
+  }
+  pageBuddy.toggleAttribute('data-on-blue', Boolean(pageBuddyTarget && pageBuddyTarget.closest('.close')));
   requestAnimationFrame(followAlong);
 }
 
@@ -309,13 +341,14 @@ function ring(element) {
   const box = pageBox(element);
   return penMark({ left: box.left - 16, top: box.top - 12, width: box.width + 32, height: box.height + 24 }, '0 0 200 60',
     'M16 36 C 8 16, 70 4, 122 6 C 172 8, 197 22, 190 39 C 183 55, 118 58, 68 55 C 28 52, 4 43, 12 28 C 18 18, 44 10, 70 9',
-    element.closest('.asks, .close') ? 'ink-on-blue' : '');
+    element.closest('.close') ? 'ink-on-blue' : '');
 }
 function underline(element) {
   const box = pageBox(element);
   return penMark({ left: box.left - 4, top: box.top + box.height - 2, width: box.width + 8, height: 16 }, '0 0 200 20', 'M4 13 C 40 4, 72 18, 106 10 S 168 5, 196 12');
 }
-function check(x, y) { return penMark({ left: x, top: y, width: 30, height: 26 }, '0 0 30 26', 'M3 14 L 11 22 L 27 3', 'ink-check'); }
+// Kept inside the page width so a check never hangs off a phone screen.
+function check(x, y) { const keptInsideX = Math.max(4, Math.min(x, document.documentElement.clientWidth - 34)); return penMark({ left: keptInsideX, top: y, width: 30, height: 26 }, '0 0 30 26', 'M3 14 L 11 22 L 27 3', 'ink-check'); }
 function arrow(fromPoint, toPoint) {
   const boxLeft = Math.min(fromPoint.x, toPoint.x) - 40, boxTop = Math.min(fromPoint.y, toPoint.y) - 50;
   const boxWidth = Math.abs(toPoint.x - fromPoint.x) + 80, boxHeight = Math.abs(toPoint.y - fromPoint.y) + 100;
@@ -387,7 +420,7 @@ const pageShows = [
     ring(sendStep);
     await pause(runNumber, 800);
     const box = pageBox(byId('.tile--teach'));
-    sticky(box.left + box.width - 120, box.top - 22, 'record once!');
+    sticky(box.left + box.width - 120, box.top - 22, 'record it once');
     await say(runNumber, 'You do it once. I guide you every time after.', 2000);
   } },
   { part: byId('.tile--point'), async show(runNumber) {
@@ -409,7 +442,7 @@ const pageShows = [
     const tile = byId('.tile--circle');
     await flyTo(runNumber, byId('.mini__looped'), 'Let me just…');
     spotlight(tile);
-    await say(runNumber, 'Spotlight! Temper means melt it slowly.', 2200);
+    await say(runNumber, 'Temper means: melt it slowly.', 2200);
   } },
   { part: byId('.tile--tour'), async show(runNumber) {
     const miniPage = byId('.mini--page');
@@ -417,7 +450,7 @@ const pageShows = [
     const box = pageBox(miniPage);
     ring(miniPage);
     await pause(runNumber, 700);
-    await writeNote(runNumber, box.left + box.width - 150, box.top - 30, 'move it up!');
+    await writeNote(runNumber, box.left + box.width - 150, box.top - 30, 'move it up');
     await pause(runNumber, 1200);
   } },
   { part: byId('.privacy'), async show(runNumber) {
@@ -432,7 +465,7 @@ const pageShows = [
   } },
   { part: byId('.close'), async show(runNumber) {
     const download = byId('.close [data-download]');
-    await flyTo(runNumber, download, 'That’s the tour. Come get me!');
+    await flyTo(runNumber, download, 'That’s the tour. I live in your menu bar.');
     ring(download);
     await pause(runNumber, 2000);
   } },
