@@ -226,7 +226,7 @@ struct CompanionPanelView: View {
                 title: "Finish signing in in your browser…"
             ) {
                 HStack(spacing: 8) {
-                    ClickyThinkingOrb(orbDiameter: 16, drawsWhiteDotEdges: false)
+                    ClickyThinkingOrb(orbState: .connecting, orbDiameter: 18)
                     PanelLinkButton(title: "Cancel") {
                         chatGPTSignInManager.cancelSignIn()
                     }

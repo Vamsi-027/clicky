@@ -275,7 +275,9 @@ struct BlueCursorView: View {
             // Thinking orb — shown while the AI is processing (transcription + model + waiting for TTS).
             // Stays in the tree like the other two states; its animation pauses while hidden.
             ClickyThinkingOrb(
-                orbDiameter: 20,
+                orbState: .searching,
+                orbDiameter: 24,
+                sitsOnWhiteDisc: true,
                 isThinking: buddyIsVisibleOnThisScreen && companionManager.voiceState == .processing
             )
                 .opacity(buddyIsVisibleOnThisScreen && companionManager.voiceState == .processing ? cursorOpacity : 0)
