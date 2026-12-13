@@ -25,6 +25,11 @@ struct ComputerActionsTests {
         #expect(ComputerActionRequestDetector.isActionRequest("Turn on dark mode"))
         #expect(ComputerActionRequestDetector.isActionRequest("Find the Dune trailer on YouTube"))
         #expect(ComputerActionRequestDetector.isActionRequest("Could you please look up flights to Tokyo"))
+        #expect(ComputerActionRequestDetector.isActionRequest("Convert this JPEG image to PNG"))
+        #expect(ComputerActionRequestDetector.isActionRequest("can you convert my screenshot to a pdf"))
+        #expect(ComputerActionRequestDetector.isActionRequest("Take a screenshot of this window"))
+        #expect(ComputerActionRequestDetector.isActionRequest("Make a new folder on my desktop called receipts"))
+        #expect(ComputerActionRequestDetector.isActionRequest("Empty the trash"))
     }
 
     @Test func replyRequestsAreActionRequests() {
@@ -42,6 +47,8 @@ struct ComputerActionsTests {
         #expect(!ComputerActionRequestDetector.isActionRequest("write a poem about cats"))
         #expect(!ComputerActionRequestDetector.isActionRequest("turn this into a list"))
         #expect(!ComputerActionRequestDetector.isActionRequest("who is Virat Kohli"))
+        #expect(!ComputerActionRequestDetector.isActionRequest("convert 5 miles to kilometers"))
+        #expect(!ComputerActionRequestDetector.isActionRequest("change the world"))
     }
 
     // MARK: What the user says while Clicky acts

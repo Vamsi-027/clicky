@@ -103,6 +103,7 @@ nonisolated enum ComputerActionScreenReader {
         case "AXPopUpButton": return "pop-up menu"
         case "AXMenuButton": return "menu button"
         case "AXMenuItem": return "menu item"
+        case "AXMenuBarItem": return "menu"
         case "AXRow": return "row"
         case "AXSlider": return "slider"
         case "AXTab": return "tab"
@@ -260,6 +261,21 @@ nonisolated enum ComputerActionScreenReader {
             return leftOutReading(reason: leftOutWebsiteReason, windowTitle: windowTitle)
         }
 
+        // The app's menu bar, so jobs like "convert this to png" can go
+        // through File > Export the way a person would. Only the top
+        // titles, plus the items of a menu that is open right now (and of
+        // an open submenu inside it): closed menus would flood the list.
+        let menuBarLines = appendMenuBarElements(
+            of: applicationElement,
+            to: &numberedElements,
+            focusedElement: focusedElement,
+            visibleScreenFrames: visibleScreenFrames
+        )
+        if !menuBarLines.isEmpty {
+            outlineLines.append("Menu bar:")
+            outlineLines.append(contentsOf: menuBarLines)
+        }
+
         var headerLines: [String] = ["App: \(applicationName)"]
         if !windowTitle.isEmpty { headerLines.append("Window: \(windowTitle)") }
         if let pageAddress { headerLines.append("Page address: \(pageAddress.absoluteString.prefix(300))") }
@@ -287,6 +303,78 @@ nonisolated enum ComputerActionScreenReader {
             focusedElementRole: focusedElementRole,
             focusedElementIsMultiLineTextInput: focusedElementRole == (kAXTextAreaRole as String)
         )
+    }
+
+    /// Numbers the menu bar titles (and an open menu's items) after the
+    /// window's controls and returns their outline lines.
+    private static func appendMenuBarElements(
+        of applicationElement: AXUIElement,
+        to numberedElements: inout [ComputerActionElement],
+        focusedElement: AXUIElement?,
+        visibleScreenFrames: [CGRect]
+    ) -> [String] {
+        var menuBarReference: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(applicationElement, kAXMenuBarAttribute as CFString, &menuBarReference) == .success,
+              let menuBarReference,
+              CFGetTypeID(menuBarReference) == AXUIElementGetTypeID() else { return [] }
+        let menuBarElement = menuBarReference as! AXUIElement
+        AccessibilityElementReading.setShortMessagingTimeout(on: menuBarElement)
+
+        var menuBarLines: [String] = []
+
+        func isSelected(_ element: AXUIElement) -> Bool {
+            var selectedReference: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXSelectedAttribute as CFString, &selectedReference) == .success else { return false }
+            return (selectedReference as? Bool) == true
+        }
+
+        func addNumberedElement(_ element: AXUIElement, role: String, indent: String) -> Bool {
+            guard numberedElements.count < maximumNumberedElementCount + 60 else { return false }
+            let elementName = controlName(of: element, role: role)
+            guard !elementName.isEmpty,
+                  let elementFrame = AccessibilityElementReading.frameInCoreGraphicsCoordinates(of: element),
+                  elementFrame.width >= 2, elementFrame.height >= 2 else { return true }
+            let numberedElement = ComputerActionElement(
+                number: numberedElements.count + 1,
+                element: element,
+                role: role,
+                subrole: AccessibilityElementReading.stringAttribute(kAXSubroleAttribute, of: element),
+                name: elementName,
+                value: nil,
+                frameInCoreGraphicsCoordinates: elementFrame,
+                isOnScreen: visibleScreenFrames.contains { $0.intersects(elementFrame) },
+                isFocused: focusedElement.map { CFEqual($0, element) } ?? false
+            )
+            numberedElements.append(numberedElement)
+            menuBarLines.append(indent + outlineLine(for: numberedElement))
+            return true
+        }
+
+        /// Items of an open menu; an open submenu inside it is listed too.
+        func addItems(ofOpenMenuUnder parentElement: AXUIElement, indent: String, depth: Int) {
+            guard depth <= 2 else { return }
+            for menuElement in AccessibilityElementReading.children(of: parentElement)
+            where AccessibilityElementReading.stringAttribute(kAXRoleAttribute, of: menuElement) == (kAXMenuRole as String) {
+                for menuItemElement in AccessibilityElementReading.children(of: menuElement) {
+                    AccessibilityElementReading.setShortMessagingTimeout(on: menuItemElement)
+                    guard AccessibilityElementReading.stringAttribute(kAXRoleAttribute, of: menuItemElement) == (kAXMenuItemRole as String) else { continue }
+                    guard addNumberedElement(menuItemElement, role: kAXMenuItemRole as String, indent: indent) else { return }
+                    if isSelected(menuItemElement) {
+                        addItems(ofOpenMenuUnder: menuItemElement, indent: indent + "  ", depth: depth + 1)
+                    }
+                }
+            }
+        }
+
+        for menuBarItemElement in AccessibilityElementReading.children(of: menuBarElement) {
+            AccessibilityElementReading.setShortMessagingTimeout(on: menuBarItemElement)
+            guard AccessibilityElementReading.stringAttribute(kAXRoleAttribute, of: menuBarItemElement) == (kAXMenuBarItemRole as String) else { continue }
+            guard addNumberedElement(menuBarItemElement, role: kAXMenuBarItemRole as String, indent: "") else { break }
+            if isSelected(menuBarItemElement) {
+                addItems(ofOpenMenuUnder: menuBarItemElement, indent: "  ", depth: 1)
+            }
+        }
+        return menuBarLines
     }
 
     static func outlineLine(for numberedElement: ComputerActionElement) -> String {

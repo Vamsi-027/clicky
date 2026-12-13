@@ -2691,12 +2691,28 @@ final class CompanionManager: ObservableObject {
             }
             pageTour.startWatchingForUserScrolls()
         }
+        // The words alone didn't sound like "do it for me" (no known verb
+        // first), so the model decides: a request to do something on the
+        // Mac comes back as [DO_IT] and Clicky does it instead of
+        // explaining how. Only for plain questions, never mid-walkthrough,
+        // replay, recording, page tour or highlight.
+        let offersToDoItInstead = isActingInAppsAllowed
+            && activeComputerActionRun == nil
+            && activeTaskRecorder == nil
+            && activeTaskReplay == nil
+            && activeClickAlongWalkthrough == nil
+            && !preparedCompanionQuestion.isWalkthroughStep
+            && !preparedCompanionQuestion.isHighlightQuestion
+            && preparedCompanionQuestion.pageTour == nil
+        let doItNoteForSystemPrompt = offersToDoItInstead ? Self.doItInsteadNoteForSystemPrompt : ""
+
         var spokenReplyAttempt = try await streamSpokenReply(
             screenCaptures: screenCaptures,
             systemPrompt: Self.companionVoiceResponseSystemPrompt
                 + preparedCompanionQuestion.highlightNoteForSystemPrompt
                 + preparedCompanionQuestion.pageTourNoteForSystemPrompt
                 + preparedCompanionQuestion.walkthroughNoteForSystemPrompt
+                + doItNoteForSystemPrompt
                 + Self.screenContextNoteForSystemPrompt(
                     sentScreenCaptures: screenCaptures,
                     sendsLessThanEveryFullDisplay: preparedCompanionQuestion.sendsLessThanEveryFullDisplay,
@@ -2709,6 +2725,15 @@ final class CompanionManager: ObservableObject {
         )
 
         guard !Task.isCancelled else { return }
+
+        if offersToDoItInstead && Self.replyAsksToDoItInstead(spokenReplyAttempt.fullResponseText) {
+            print("🤖 Do it: the model says \"\(preparedCompanionQuestion.transcript)\" is a job to do, not a question")
+            speechSynthesisProvider.stopPlayback()
+            spokenReplyAttempt.screenDrawingConductor.cancel()
+            // The run looks at the screen itself, one step at a time.
+            startComputerActionRun(goal: preparedCompanionQuestion.transcript)
+            return
+        }
 
         // The model said it can't answer without seeing more of the
         // screen. Send every display in full, from the screenshots
@@ -4531,6 +4556,22 @@ final class CompanionManager: ObservableObject {
     /// The tag the model replies with when what it was sent isn't enough.
     private static let fullScreenRequestTag = "[NEED_SCREEN]"
 
+    /// The tag the model replies with when the user asked Clicky to do
+    /// something on their Mac rather than explain it ("convert this jpeg
+    /// to png"), so Do it for me takes over.
+    private static let doItInsteadTag = "[DO_IT]"
+
+    static func replyAsksToDoItInstead(_ responseText: String) -> Bool {
+        return responseText.contains(doItInsteadTag)
+    }
+
+    static let doItInsteadNoteForSystemPrompt = """
+
+
+    doing things for the user:
+    you can also use the user's mac for them: click, type, open apps and websites, use menus, the way a person would. if the user is asking you to do something on their computer for them (for example "convert this jpeg to png", "move these files into a new folder", "turn on do not disturb", "make this text bold", "send this to sam"), reply with only [DO_IT] and nothing else, and clicky will do it step by step. only when they ask you to do it. if they ask how to do something, want an explanation, or ask a question, answer normally as usual.
+    """
+
     static func replyAsksForTheFullScreen(_ responseText: String) -> Bool {
         return responseText.contains(fullScreenRequestTag)
     }
@@ -4538,7 +4579,9 @@ final class CompanionManager: ObservableObject {
     /// Removes a [NEED_SCREEN] tag so it is never spoken (for example if the
     /// model asks again after already getting every screen).
     static func removingFullScreenRequests(from responseText: String) -> String {
-        return responseText.replacingOccurrences(of: fullScreenRequestTag, with: "")
+        return responseText
+            .replacingOccurrences(of: fullScreenRequestTag, with: "")
+            .replacingOccurrences(of: doItInsteadTag, with: "")
     }
 
     /// Tells the model what it was sent this time and how to ask for more.

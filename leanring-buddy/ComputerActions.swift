@@ -39,6 +39,13 @@ nonisolated enum ComputerActionRequestDetector {
         "schedule", "set", "turn", "switch", "mute", "unmute", "put", "watch", "start", "download",
         "save", "copy", "paste", "select", "rename", "move", "bookmark", "subscribe", "like",
         "reply", "respond", "compose", "write", "draft", "go", "look", "find",
+        "convert", "export", "import", "resize", "compress", "rotate", "crop", "flip", "duplicate",
+        "delete", "remove", "trash", "empty", "print", "share", "upload", "attach", "install",
+        "uninstall", "update", "sort", "organize", "zip", "unzip", "extract", "archive", "quit",
+        "minimize", "maximize", "hide", "refresh", "reload", "scroll", "zoom", "enable", "disable",
+        "change", "edit", "book", "order", "buy", "call", "text", "post", "tweet", "join", "log",
+        "sign", "clear", "undo", "redo", "mark", "pin", "star", "forward", "record", "take",
+        "make", "new", "sync", "connect", "disconnect", "unsubscribe",
     ]
 
     /// Verbs that only count with a following word, so "go ahead and
@@ -48,6 +55,20 @@ nonisolated enum ComputerActionRequestDetector {
         "look": ["up", "for"],
         "turn": ["on", "off", "up", "down"],
         "switch": ["to", "on", "off"],
+        "take": ["a", "the", "me"],
+        "log": ["in", "into", "out", "me"],
+        "sign": ["in", "into", "out", "me", "up"],
+        "make": ["a", "new"],
+    ]
+
+    /// "convert", "change" and "edit" count only when they name a file,
+    /// a setting or something on screen: "convert this jpeg to png" is a
+    /// job, "convert five miles to kilometers" is a question.
+    private static let verbsNeedingAThingOnTheComputer: Set<String> = ["convert", "change", "edit", "export", "import", "compress", "resize"]
+    private static let thingsOnTheComputerWords: [String] = [
+        " this ", " these ", " that ", " it ", " my ", " file", " image", " photo", " picture", " screenshot",
+        " video", " pdf", " document", " folder", " jpeg", " jpg", " png", " heic", " gif", " tiff", " webp",
+        " mp3", " mp4", " mov", " wav", " docx", " csv", " xlsx", " pages", " keynote", " wallpaper", " setting",
     ]
 
     /// Writing verbs: a "do it" request only when it names something to
@@ -69,6 +90,12 @@ nonisolated enum ComputerActionRequestDetector {
 
         if let requiredFollowingWords = verbsNeedingAFollowingWord[firstWord] {
             guard words.count >= 2, requiredFollowingWords.contains(words[1]) else { return false }
+        }
+        if verbsNeedingAThingOnTheComputer.contains(firstWord) {
+            guard thingsOnTheComputerWords.contains(where: { paddedText.contains($0) }) else { return false }
+            // "convert 5 miles to km": numbers with units are questions.
+            let wordAfterVerb = words.count >= 2 ? words[1] : ""
+            if wordAfterVerb.first?.isNumber == true { return false }
         }
         if firstWord == "find" {
             guard findPlaceWords.contains(where: { paddedText.contains($0) }) else { return false }
@@ -517,6 +544,7 @@ nonisolated enum ComputerActionPrompt {
         - Use the outline's numbers whenever the control is listed. Use pixels only when it isn't.
         - The fastest way to search the web or a site is open_url with the search address: Google https://www.google.com/search?q=..., YouTube https://www.youtube.com/results?search_query=..., Amazon, Maps, Wikipedia and so on. When the user says to search in the app they are in, use that app's own search box instead.
         - After anything that changes the screen (a click, opening something, pressing a key, scrolling), stop the block; you'll see the new screen next turn. type(...) followed by press("return") is fine in one block.
+        - The app's menu bar is listed at the end of the outline (the open menu's items under it). Use the app's own menus and dialogs for jobs like converting, exporting, resizing or renaming files: for example select the file in Finder, open it with the right app (open_app or double_click), then File, Export. Work on the file the user means: the selected one, the one on screen, or ask(...) if it's unclear.
         - To play a video or song, open it (click its title or thumbnail), then check the next screen that it plays.
         - To write an email or reply: open the reply or compose box first (find the Reply button), read the whole thread in the outline, then type the full text into the box with type(...), using \\n for new lines. Write it in the user's voice, ready to send, with no placeholders unless you truly don't know a detail.
         - Never press Send, Post, Buy, Pay, Delete or anything that can't be undone unless the user asked for exactly that; Clicky will ask them to confirm first anyway. If they only asked you to write something, stop once it is written and say it's ready for them to check.
