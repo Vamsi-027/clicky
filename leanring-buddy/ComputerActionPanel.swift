@@ -10,6 +10,7 @@
 //
 
 import AppKit
+import Combine
 import SwiftUI
 
 enum ComputerActionPanelPhase: Equatable {
