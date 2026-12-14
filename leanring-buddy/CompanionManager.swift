@@ -381,6 +381,32 @@ final class CompanionManager: ObservableObject {
         UserDefaults.standard.set(isEnabled, forKey: Self.playDrawingSoundsUserDefaultsKey)
     }
 
+    // MARK: - Typed Questions And Chat History (state)
+
+    /// Every question and answer, spoken or typed, for the typing card to
+    /// show. Text only, kept on this Mac. See CompanionChatHistory.swift.
+    let companionChatHistory = CompanionChatHistoryStore()
+
+    /// The card to type a question and scroll back through answers.
+    /// See TypedQuestionCard.swift.
+    private lazy var typedQuestionCardPanelManager = TypedQuestionCardPanelManager(chatHistoryStore: companionChatHistory)
+
+    /// ⌘⇧Space opens the typing card from any app.
+    private lazy var typedQuestionCardShortcut = TypedQuestionCardShortcut(onShortcutPressed: { [weak self] in
+        self?.toggleTypedQuestionCard()
+    })
+
+    private static let speakTypedAnswersUserDefaultsKey = "speakTypedAnswersAloud"
+
+    /// Off by default: typing usually means Clicky shouldn't talk (a
+    /// meeting, a call), so typed answers only show in the card. Spoken
+    /// questions are always answered out loud.
+    @Published private(set) var isSpeakingTypedAnswers: Bool =
+        UserDefaults.standard.bool(forKey: CompanionManager.speakTypedAnswersUserDefaultsKey)
+
+    /// True from a typed question until the next push-to-talk press.
+    private var lastQuestionWasTypedInCard: Bool = false
+
     /// The highlight drawn during the last push-to-talk, waiting for its
     /// transcript. Nil when the mouse barely moved (a normal question).
     private var pendingScreenHighlightGesture: ScreenHighlightGesture?
@@ -685,6 +711,7 @@ final class CompanionManager: ObservableObject {
         bindShortcutTransitions()
         bindChatGPTSignInStateObservation()
         startFollowingSystemPointerHiding()
+        setUpTypedQuestionCard()
         // Eagerly touch the Worker client so its TLS warmup handshake
         // completes before the first question. Only needed when the Worker
         // is the selected provider.
@@ -976,6 +1003,8 @@ final class CompanionManager: ObservableObject {
 
             // Cancel any in-progress response and TTS from a previous utterance
             currentResponseTask?.cancel()
+            companionChatHistory.markUnfinishedAnswersStopped()
+            lastQuestionWasTypedInCard = false
             sentScreenImagesPreviewPanelManager.hidePreviewNow()
             pendingScreenContextSnapshotTask?.cancel()
             pendingScreenContextSnapshotTask = nil
@@ -1172,12 +1201,29 @@ final class CompanionManager: ObservableObject {
     /// the spinner/processing state until TTS audio begins playing.
     /// Claude's response may include a [POINT:x,y:label] tag which triggers
     /// the buddy to fly to that element on screen.
-    private func sendTranscriptToClaudeWithScreenshot(transcript: String, walkthroughStepQuestion: String? = nil) {
+    private func sendTranscriptToClaudeWithScreenshot(
+        transcript: String,
+        walkthroughStepQuestion: String? = nil,
+        wasTypedInCard: Bool = false
+    ) {
+        // A typed question shows in the typing card right away, also when
+        // it is handled below without a chat answer (a note for a task
+        // being taught, a replay, a walkthrough), so it never vanishes.
+        var chatHistoryEntryIdentifier: UUID?
+        if walkthroughStepQuestion == nil && wasTypedInCard {
+            chatHistoryEntryIdentifier = companionChatHistory.addQuestion(transcript, wasTypedInCard: true)
+        }
+        let noteTypedQuestionHandledWithoutChatAnswer: (String) -> Void = { [weak self] noteFromClicky in
+            guard let self, let chatHistoryEntryIdentifier else { return }
+            self.companionChatHistory.finishAnswer(forEntryWithIdentifier: chatHistoryEntryIdentifier, withNoteFromClicky: noteFromClicky)
+        }
+
         // While recording a task, what the user says is a note about the
         // step just done, or "done" / "cancel".
         if walkthroughStepQuestion == nil, activeTaskRecorder != nil {
             discardPendingKeyReleaseCaptures()
             handleSpeechWhileRecordingTask(transcript)
+            noteTypedQuestionHandledWithoutChatAnswer("Passed to the task you're teaching me.")
             return
         }
         // "Watch me make a new branch": start recording instead of answering.
@@ -1185,6 +1231,7 @@ final class CompanionManager: ObservableObject {
            TaskRecordingVoiceCommand.isAskingToStartRecording(transcript) {
             discardPendingKeyReleaseCaptures()
             startRecordingTask(spokenRequestToStart: transcript)
+            noteTypedQuestionHandledWithoutChatAnswer("Watching. Do the task, then say \u{201C}done\u{201D} or press Done.")
             return
         }
         // "Replay convert and move a screenshot", "what tasks do you
@@ -1196,6 +1243,7 @@ final class CompanionManager: ObservableObject {
            ) {
             discardPendingKeyReleaseCaptures()
             handleTaskReplayRequest(taskReplayRequest)
+            noteTypedQuestionHandledWithoutChatAnswer("Guiding you through it on screen.")
             return
         }
 
@@ -1215,8 +1263,17 @@ final class CompanionManager: ObservableObject {
             case .other:
                 continueWalkthrough(after: .userSaid(spokenWords: transcript))
             }
+            noteTypedQuestionHandledWithoutChatAnswer("Passed to the step by step guide on screen.")
             return
         }
+
+        // A spoken question joins the history here, once it is known to
+        // get a chat answer. Walkthrough steps don't (they aren't questions).
+        if walkthroughStepQuestion == nil && chatHistoryEntryIdentifier == nil {
+            chatHistoryEntryIdentifier = companionChatHistory.addQuestion(transcript, wasTypedInCard: false)
+        }
+        // A constant copy for the answer's task below.
+        let answerChatHistoryEntryIdentifier = chatHistoryEntryIdentifier
 
         currentResponseTask?.cancel()
         speechSynthesisProvider.stopPlayback()
@@ -1450,7 +1507,9 @@ final class CompanionManager: ObservableObject {
                     sensitiveScreenAreas: sensitiveScreenAreas,
                     screenCaptures: screenCaptures,
                     sendsLessThanEveryFullDisplay: screenContextDecision.sendsLessThanEveryFullDisplay,
-                    wereScreenImagesChosenByUser: false
+                    wereScreenImagesChosenByUser: false,
+                    chatHistoryEntryIdentifier: answerChatHistoryEntryIdentifier,
+                    wasTypedInCard: wasTypedInCard
                 )
 
                 // Show the user what is about to go to the model. In "Ask
@@ -1472,7 +1531,10 @@ final class CompanionManager: ObservableObject {
         do {
             try await companionResponseSteps()
         } catch is CancellationError {
-            // User spoke again — response was interrupted
+            // User spoke again — response was interrupted. Also when the
+            // strip was closed in "Ask before sending" mode: the card then
+            // says the answer stopped instead of looking forever.
+            companionChatHistory.markUnfinishedAnswersStopped()
         } catch {
             ClickyAnalytics.trackResponseError(error: error.localizedDescription)
             print("⚠️ Companion response error: \(error)")
@@ -1485,9 +1547,16 @@ final class CompanionManager: ObservableObject {
             if let setupError = error as? BuddyChatProviderSetupError {
                 // Something the user can fix, like signing in or adding
                 // a key, so tell them what to do.
-                speakCreditsErrorFallback(utterance: setupError.spokenExplanation)
+                companionChatHistory.markUnfinishedAnswersFailed(explanation: setupError.spokenExplanation)
+                // A quiet typed question gets the reason in the card only.
+                if !isAnsweringQuietlyBecauseTyped {
+                    speakCreditsErrorFallback(utterance: setupError.spokenExplanation)
+                }
             } else {
-                speakCreditsErrorFallback()
+                companionChatHistory.markUnfinishedAnswersFailed(explanation: "Couldn't get an answer. Check your connection and try again.")
+                if !isAnsweringQuietlyBecauseTyped {
+                    speakCreditsErrorFallback()
+                }
             }
         }
 
@@ -1535,6 +1604,12 @@ final class CompanionManager: ObservableObject {
         /// True once the user removed images or chose to send none, so
         /// Clicky never adds screens back on its own ([NEED_SCREEN]).
         var wereScreenImagesChosenByUser: Bool
+        /// Where the answer goes in the typing card's history. Nil for a
+        /// walkthrough step.
+        let chatHistoryEntryIdentifier: UUID?
+        /// Typed in the typing card: answered quietly unless the card's
+        /// speaker is on, and the model is told it was typed.
+        let wasTypedInCard: Bool
     }
 
     /// Streams the reply to a prepared question, asks again with every
@@ -1555,6 +1630,7 @@ final class CompanionManager: ObservableObject {
                 + preparedCompanionQuestion.highlightNoteForSystemPrompt
                 + preparedCompanionQuestion.pageTourNoteForSystemPrompt
                 + preparedCompanionQuestion.walkthroughNoteForSystemPrompt
+                + (preparedCompanionQuestion.wasTypedInCard ? Self.typedQuestionNoteForSystemPrompt : "")
                 + Self.screenContextNoteForSystemPrompt(
                     sentScreenCaptures: screenCaptures,
                     sendsLessThanEveryFullDisplay: preparedCompanionQuestion.sendsLessThanEveryFullDisplay,
@@ -1563,7 +1639,9 @@ final class CompanionManager: ObservableObject {
             historyForAPI: preparedCompanionQuestion.historyForAPI,
             questionForModel: preparedCompanionQuestion.questionForModel,
             allowWebSearch: preparedCompanionQuestion.isHighlightQuestion,
-            chatProvider: preparedCompanionQuestion.chatProvider
+            chatProvider: preparedCompanionQuestion.chatProvider,
+            chatHistoryEntryIdentifier: preparedCompanionQuestion.chatHistoryEntryIdentifier,
+            speaksReplyAloud: shouldSpeakAnswer(to: preparedCompanionQuestion)
         )
 
         guard !Task.isCancelled else { return }
@@ -1613,6 +1691,7 @@ final class CompanionManager: ObservableObject {
                     + preparedCompanionQuestion.highlightNoteForSystemPrompt
                     + preparedCompanionQuestion.pageTourNoteForSystemPrompt
                     + preparedCompanionQuestion.walkthroughNoteForSystemPrompt
+                    + (preparedCompanionQuestion.wasTypedInCard ? Self.typedQuestionNoteForSystemPrompt : "")
                     + Self.screenContextNoteForSystemPrompt(
                         sentScreenCaptures: screenCaptures,
                         sendsLessThanEveryFullDisplay: everyFullDisplayQuestion.sendsLessThanEveryFullDisplay,
@@ -1621,7 +1700,9 @@ final class CompanionManager: ObservableObject {
                 historyForAPI: preparedCompanionQuestion.historyForAPI,
                 questionForModel: preparedCompanionQuestion.questionForModel,
                 allowWebSearch: preparedCompanionQuestion.isHighlightQuestion,
-                chatProvider: preparedCompanionQuestion.chatProvider
+                chatProvider: preparedCompanionQuestion.chatProvider,
+                chatHistoryEntryIdentifier: preparedCompanionQuestion.chatHistoryEntryIdentifier,
+                speaksReplyAloud: shouldSpeakAnswer(to: preparedCompanionQuestion)
             )
 
             guard !Task.isCancelled else { return }
@@ -1759,6 +1840,13 @@ final class CompanionManager: ObservableObject {
             return
         }
 
+        if let chatHistoryEntryIdentifier = preparedCompanionQuestion.chatHistoryEntryIdentifier {
+            companionChatHistory.finishAnswer(
+                forEntryWithIdentifier: chatHistoryEntryIdentifier,
+                spokenTextForHistory: spokenText
+            )
+        }
+
         // Save this exchange to conversation history (with the point tag
         // stripped so it doesn't confuse future context)
         conversationHistory.append((
@@ -1801,6 +1889,108 @@ final class CompanionManager: ObservableObject {
             ClickyAnalytics.trackTTSError(error: error.localizedDescription)
             print("⚠️ Speech synthesis error: \(error)")
         }
+    }
+
+    // MARK: - Typed Questions And Chat History
+
+    private static let typedQuestionNoteForSystemPrompt = """
+
+
+    typed question:
+    the user typed this question in clicky's chat card instead of speaking, often because they can't talk right now (a meeting or a call). your reply is shown as text in the card, and spoken only if they turned the voice on. everything else stays the same: same style, and point or draw on screen when it helps.
+    """
+
+    private func setUpTypedQuestionCard() {
+        let cardState = typedQuestionCardPanelManager.cardState
+        cardState.isSpeakingTypedAnswers = isSpeakingTypedAnswers
+        cardState.onSendPressed = { [weak self] typedQuestionText in
+            self?.askTypedQuestion(typedQuestionText)
+        }
+        cardState.onClosePressed = { [weak self] in
+            self?.typedQuestionCardPanelManager.hideCard()
+        }
+        cardState.onClearHistoryPressed = { [weak self] in
+            self?.clearChatHistory()
+        }
+        cardState.onSpeakTypedAnswersToggled = { [weak self] isEnabled in
+            self?.setSpeakingTypedAnswers(isEnabled)
+        }
+        typedQuestionCardShortcut.start()
+    }
+
+    /// From the menu bar panel's "Type a question" row.
+    func openTypedQuestionCard() {
+        NotificationCenter.default.post(name: .clickyDismissPanel, object: nil)
+        typedQuestionCardPanelManager.showCard()
+    }
+
+    /// From ⌘⇧Space: opens the card, or closes it if it's already in use.
+    func toggleTypedQuestionCard() {
+        NotificationCenter.default.post(name: .clickyDismissPanel, object: nil)
+        typedQuestionCardPanelManager.toggleCard()
+    }
+
+    func setSpeakingTypedAnswers(_ isEnabled: Bool) {
+        isSpeakingTypedAnswers = isEnabled
+        typedQuestionCardPanelManager.cardState.isSpeakingTypedAnswers = isEnabled
+        UserDefaults.standard.set(isEnabled, forKey: Self.speakTypedAnswersUserDefaultsKey)
+        // Turning the voice off while a typed answer is being read aloud
+        // silences it right away.
+        if !isEnabled && lastQuestionWasTypedInCard {
+            speechSynthesisProvider.stopPlayback()
+        }
+    }
+
+    /// "Forget": the card's history and the model's memory of the
+    /// conversation, so the next question starts fresh.
+    func clearChatHistory() {
+        companionChatHistory.removeAllEntries()
+        conversationHistory.removeAll()
+        lastAnsweredCompanionQuestionIdentifier = nil
+        print("💬 Chat history: cleared")
+    }
+
+    /// A question typed in the card: answered like a spoken one (the screen
+    /// it needs, the strip, secrets covered, pointing and drawing).
+    func askTypedQuestion(_ typedQuestionText: String) {
+        guard !onboardingTour.isBlockingPushToTalk else { return }
+        print("⌨️ Typing card: \"\(typedQuestionText)\"")
+
+        // Same clean slate as pressing push-to-talk.
+        transientHideTask?.cancel()
+        transientHideTask = nil
+        if !isClickyCursorEnabled && !isOverlayVisible {
+            overlayWindowManager.hasShownOverlayBefore = true
+            overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
+            isOverlayVisible = true
+        }
+        currentResponseTask?.cancel()
+        sentScreenImagesPreviewPanelManager.hidePreviewNow()
+        // Nothing was captured at a key release for this question, so the
+        // screens are captured when it is sent (Clicky's own windows,
+        // including this card, are never in the capture).
+        discardPendingKeyReleaseCaptures()
+        speechSynthesisProvider.stopPlayback()
+        clearDetectedElementLocation()
+        stopScreenDrawingAndEraseMarks()
+        // The blue cursor shows the answer's pointing even if the user was
+        // typing in another app a moment ago.
+        isSystemPointerHiddenWhileTyping = false
+        isSystemPointerHiddenWhileIdleInFullScreen = false
+
+        lastTranscript = typedQuestionText
+        lastQuestionWasTypedInCard = true
+        sendTranscriptToClaudeWithScreenshot(transcript: typedQuestionText, wasTypedInCard: true)
+    }
+
+    /// True when the question being answered was typed and the card's
+    /// speaker is off, so even an error isn't said out loud.
+    private var isAnsweringQuietlyBecauseTyped: Bool {
+        lastQuestionWasTypedInCard && !isSpeakingTypedAnswers
+    }
+
+    private func shouldSpeakAnswer(to preparedCompanionQuestion: PreparedCompanionQuestion) -> Bool {
+        !preparedCompanionQuestion.wasTypedInCard || isSpeakingTypedAnswers
     }
 
     // MARK: - Click-Along Walkthrough
@@ -3108,7 +3298,9 @@ final class CompanionManager: ObservableObject {
         historyForAPI: [(userPlaceholder: String, assistantResponse: String)],
         questionForModel: String,
         allowWebSearch: Bool,
-        chatProvider: any BuddyChatProvider
+        chatProvider: any BuddyChatProvider,
+        chatHistoryEntryIdentifier: UUID?,
+        speaksReplyAloud: Bool
     ) async throws -> SpokenReplyAttempt {
         // Build image labels with the actual screenshot pixel dimensions
         // so Claude's coordinate space matches the image it sees. We
@@ -3118,10 +3310,17 @@ final class CompanionManager: ObservableObject {
             return (data: capture.imageData, label: capture.label + dimensionInfo)
         }
 
-        let speechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: { [weak self] in
-            guard let self, self.voiceState == .processing else { return }
-            self.voiceState = .responding
-        })
+        // A quiet typed answer still plays its drawing, on the timing the
+        // voice would have had, just without sound.
+        let speechStream: any BuddySpeechStream
+        if speaksReplyAloud {
+            speechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: { [weak self] in
+                guard let self, self.voiceState == .processing else { return }
+                self.voiceState = .responding
+            })
+        } else {
+            speechStream = SilentTimedSpeechStream()
+        }
         // Plain replies are spoken as before (everything from the first "["
         // is held back, so a [NEED_SCREEN] reply is never spoken). A reply
         // with a ```draw block is spoken line by line and drawn on screen.
@@ -3138,9 +3337,19 @@ final class CompanionManager: ObservableObject {
                 print("📥 First reply text after \(String(format: "%.1f", Date().timeIntervalSince(requestStartDate))) s")
             }
             replyTextArrivalTracker.hasReceivedAnyText = true
-            // No streaming text display, but the voice (and any drawing)
-            // follows the stream
+            // The voice (and any drawing) follows the stream, and so does
+            // the answer in the typing card.
             screenDrawingConductor.handleAccumulatedReplyText(accumulatedReplyText)
+            if let chatHistoryEntryIdentifier {
+                self.companionChatHistory.updateAnswerWhileStreaming(
+                    forEntryWithIdentifier: chatHistoryEntryIdentifier,
+                    partialReplyText: accumulatedReplyText
+                )
+            }
+            // No voice to wait for: the answer has started once text arrives.
+            if !speaksReplyAloud && self.voiceState == .processing {
+                self.voiceState = .responding
+            }
         }
 
         let fullResponseText: String

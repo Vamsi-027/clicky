@@ -80,6 +80,10 @@ struct CompanionPanelView: View {
             panelSeparator
 
             if isReadyToUse {
+                typedQuestionSection
+
+                panelSeparator
+
                 answersSection
 
                 panelSeparator
@@ -490,6 +494,24 @@ struct CompanionPanelView: View {
         PanelSection(title: nil) {
             teachClickyATaskRow
             drawingSoundsToggleRow
+        }
+    }
+
+    // MARK: - Typed Questions
+
+    /// Opens the card to type a question instead of talking, which also
+    /// shows past answers. See TypedQuestionCard.swift.
+    private var typedQuestionSection: some View {
+        PanelSection(title: nil) {
+            PanelActionRow(
+                systemImageName: "keyboard",
+                title: "Type a question",
+                trailingHintText: TypedQuestionCardShortcut.shortcutDescription,
+                helpText: "Type instead of talking, and scroll back through past answers",
+                action: {
+                    companionManager.openTypedQuestionCard()
+                }
+            )
         }
     }
 
