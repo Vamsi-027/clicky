@@ -71,51 +71,88 @@ final class MenuBarPanelManager: NSObject {
         button.target = self
     }
 
-    /// Draws Clicky's mascot as the menu bar icon: the tilted cursor
-    /// triangle with two eyes punched out, the same character as in the
-    /// panel and on the download site. It is a template image, so macOS
-    /// tints it for light and dark menu bars; the eyes are holes, so they
-    /// show the menu bar through them. Drawn in a handler so it stays sharp
-    /// on Retina screens.
+    /// Draws Clicky's logo as the menu bar icon: the download site's favicon
+    /// triangle (site/favicon.svg) with two eyes looking up at its tip, the
+    /// same drawing as the app icon. It is a template image, so macOS tints
+    /// it for light and dark menu bars. The eyes are holes with the pupils
+    /// left in, so you can still see where it looks. Drawn in a handler so
+    /// it stays sharp on Retina screens.
     private func makeClickyMenuBarIcon() -> NSImage {
         let iconSize: CGFloat = 18
-        let image = NSImage(size: NSSize(width: iconSize, height: iconSize), flipped: false) { iconRect in
-            let triangleSideLength: CGFloat = 15
-            let triangleHeight = triangleSideLength * sqrt(3.0) / 2.0
-            let centerPoint = CGPoint(x: iconRect.midX, y: iconRect.midY)
+        // The logo is drawn in the favicon's own 32-unit grid, where y
+        // points down like SVG. Units 1 to 31 fill the 18 pt icon.
+        let firstFaviconUnitShownInIcon: CGFloat = 1
+        let faviconUnitsShownAcrossIcon: CGFloat = 30
+        let faviconCenterPoint = CGPoint(x: 16, y: 16)
+        let triangleCornersInFaviconUnits = [
+            CGPoint(x: 16, y: 3),
+            CGPoint(x: 29, y: 26),
+            CGPoint(x: 3, y: 26)
+        ]
+        let eyeCentersInFaviconUnits = [CGPoint(x: 12.9, y: 19.4), CGPoint(x: 19.1, y: 19.4)]
+        // Each pupil sits up toward the tip and a little inward: it looks
+        // at whatever it points at.
+        let pupilOffsetsFromEyeCentersInFaviconUnits = [CGPoint(x: 0.2, y: -0.9), CGPoint(x: -0.2, y: -0.9)]
+        let eyeHoleRadiusInFaviconUnits: CGFloat = 2.85
+        let pupilRadiusInFaviconUnits: CGFloat = 1.35
+        // The favicon tilts the triangle -35 degrees (tip up and to the left).
+        let faviconTiltInRadians = -35.0 * CGFloat.pi / 180.0
 
-            // Same geometry as `Triangle`: the centroid sits at the center.
-            let mascotPath = NSBezierPath()
-            mascotPath.move(to: CGPoint(x: centerPoint.x, y: centerPoint.y + triangleHeight * 2 / 3))
-            mascotPath.line(to: CGPoint(x: centerPoint.x - triangleSideLength / 2, y: centerPoint.y - triangleHeight / 3))
-            mascotPath.line(to: CGPoint(x: centerPoint.x + triangleSideLength / 2, y: centerPoint.y - triangleHeight / 3))
-            mascotPath.close()
+        // flipped: true makes the drawing y point down, like the favicon.
+        let image = NSImage(size: NSSize(width: iconSize, height: iconSize), flipped: true) { _ in
+            let iconPointsPerFaviconUnit = iconSize / faviconUnitsShownAcrossIcon
 
-            // Eyes a little below the centroid, in the wide part, like the
-            // site's mascot. Even-odd filling turns them into holes.
-            let eyeDiameter = triangleSideLength * 0.2
-            let distanceBetweenEyeCenters = triangleSideLength * 0.34
-            let eyesCenterY = centerPoint.y - triangleSideLength * 0.1
-            for eyeSide in [-1.0, 1.0] {
-                let eyeCenterX = centerPoint.x + CGFloat(eyeSide) * distanceBetweenEyeCenters / 2
-                mascotPath.appendOval(in: NSRect(
-                    x: eyeCenterX - eyeDiameter / 2,
-                    y: eyesCenterY - eyeDiameter / 2,
-                    width: eyeDiameter,
-                    height: eyeDiameter
+            func iconPoint(fromFaviconPoint faviconPoint: CGPoint) -> CGPoint {
+                let distanceFromCenterX = faviconPoint.x - faviconCenterPoint.x
+                let distanceFromCenterY = faviconPoint.y - faviconCenterPoint.y
+                let tiltedFaviconPointX = faviconCenterPoint.x
+                    + distanceFromCenterX * cos(faviconTiltInRadians)
+                    - distanceFromCenterY * sin(faviconTiltInRadians)
+                let tiltedFaviconPointY = faviconCenterPoint.y
+                    + distanceFromCenterX * sin(faviconTiltInRadians)
+                    + distanceFromCenterY * cos(faviconTiltInRadians)
+                return CGPoint(
+                    x: (tiltedFaviconPointX - firstFaviconUnitShownInIcon) * iconPointsPerFaviconUnit,
+                    y: (tiltedFaviconPointY - firstFaviconUnitShownInIcon) * iconPointsPerFaviconUnit
+                )
+            }
+
+            func circleRect(centeredOnFaviconPoint faviconPoint: CGPoint, radiusInFaviconUnits: CGFloat) -> NSRect {
+                let centerInIcon = iconPoint(fromFaviconPoint: faviconPoint)
+                let radiusInIcon = radiusInFaviconUnits * iconPointsPerFaviconUnit
+                return NSRect(
+                    x: centerInIcon.x - radiusInIcon,
+                    y: centerInIcon.y - radiusInIcon,
+                    width: radiusInIcon * 2,
+                    height: radiusInIcon * 2
+                )
+            }
+
+            // The triangle with the eye holes cut out (even-odd filling).
+            let triangleWithEyeHolesPath = NSBezierPath()
+            triangleWithEyeHolesPath.move(to: iconPoint(fromFaviconPoint: triangleCornersInFaviconUnits[0]))
+            triangleWithEyeHolesPath.line(to: iconPoint(fromFaviconPoint: triangleCornersInFaviconUnits[1]))
+            triangleWithEyeHolesPath.line(to: iconPoint(fromFaviconPoint: triangleCornersInFaviconUnits[2]))
+            triangleWithEyeHolesPath.close()
+            for eyeCenter in eyeCentersInFaviconUnits {
+                triangleWithEyeHolesPath.appendOval(in: circleRect(
+                    centeredOnFaviconPoint: eyeCenter,
+                    radiusInFaviconUnits: eyeHoleRadiusInFaviconUnits
                 ))
             }
-            mascotPath.windingRule = .evenOdd
-
-            // Tilt it like the on-screen cursor (tip up and to the left).
-            var tiltTransform = AffineTransform.identity
-            tiltTransform.translate(x: centerPoint.x, y: centerPoint.y)
-            tiltTransform.rotate(byDegrees: 35)
-            tiltTransform.translate(x: -centerPoint.x, y: -centerPoint.y)
-            mascotPath.transform(using: tiltTransform)
+            triangleWithEyeHolesPath.windingRule = .evenOdd
 
             NSColor.black.setFill()
-            mascotPath.fill()
+            triangleWithEyeHolesPath.fill()
+
+            // The pupils, filled inside the holes.
+            for (eyeCenter, pupilOffset) in zip(eyeCentersInFaviconUnits, pupilOffsetsFromEyeCentersInFaviconUnits) {
+                let pupilCenter = CGPoint(x: eyeCenter.x + pupilOffset.x, y: eyeCenter.y + pupilOffset.y)
+                NSBezierPath(ovalIn: circleRect(
+                    centeredOnFaviconPoint: pupilCenter,
+                    radiusInFaviconUnits: pupilRadiusInFaviconUnits
+                )).fill()
+            }
             return true
         }
         image.isTemplate = true
