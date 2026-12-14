@@ -489,6 +489,7 @@ struct CompanionPanelView: View {
     private var otherSettingsSection: some View {
         PanelSection(title: nil) {
             teachClickyATaskRow
+            yourTasksRow
             drawingSoundsToggleRow
         }
     }
@@ -508,6 +509,21 @@ struct CompanionPanelView: View {
                 } else {
                     companionManager.startRecordingTaskFromPanel()
                 }
+            }
+        )
+    }
+
+    /// Every task taught with "watch me…", to replay, rename or delete
+    /// without remembering its name. See SavedTasksList.swift.
+    private var yourTasksRow: some View {
+        PanelActionRow(
+            systemImageName: "list.bullet",
+            title: "Your tasks",
+            trailingHintText: "or say \u{201C}replay\u{201D}",
+            helpText: "The tasks you taught Clicky. Replay, rename or delete them.",
+            action: {
+                NotificationCenter.default.post(name: .clickyDismissPanel, object: nil)
+                companionManager.showSavedTasksListFromPanel()
             }
         )
     }

@@ -85,7 +85,7 @@ This is the base layer. HeyClicky already has its own version of it (`target()` 
 
 ### PR 4. Saved tasks
 
-- **Panel list**: "Your tasks", with replay, rename and delete.
+- **Panel list**: "Your tasks", with replay, rename and delete. Built (SavedTasksList.swift): a card opened from the menu bar panel's "Your tasks" row.
 - **Export and import**: a single `.clickytask` file, so a teammate can import it. This is the "teach everyone after you" part of the pitch.
 - Optional later: "do it for me", where Clicky clicks itself. It's not in v1, because guiding is safer and it's what HeyClicky's Skills never shipped.
 
