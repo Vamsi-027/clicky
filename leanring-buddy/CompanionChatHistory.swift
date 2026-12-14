@@ -3,7 +3,7 @@
 //  leanring-buddy
 //
 //  The questions asked and the answers Clicky gave, spoken or typed, for
-//  the typing card (TypedQuestionCard.swift) to show and scroll back
+//  the chat at the top of the menu bar panel (TypedQuestionCard.swift) to show and scroll back
 //  through. Kept as text only (never screenshots) in
 //  ~/Library/Application Support/Clicky/Chat history.json, so past answers
 //  are still there after a restart. The model's own memory of the
@@ -29,7 +29,7 @@ struct CompanionChatHistoryEntry: Codable, Identifiable, Equatable {
 
     let id: UUID
     let questionText: String
-    let wasTypedInCard: Bool
+    let wasTypedInPanel: Bool
     let askedDate: Date
     var answerText: String
     /// For a drawing answer, what was drawn on screen, in the words given
@@ -40,7 +40,7 @@ struct CompanionChatHistoryEntry: Codable, Identifiable, Equatable {
 
 @MainActor
 final class CompanionChatHistoryStore: ObservableObject {
-    /// Oldest first, so the card lists them top to bottom like a chat.
+    /// Oldest first, so the panel lists them top to bottom like a chat.
     @Published private(set) var entries: [CompanionChatHistoryEntry] = []
 
     /// Old answers past this many are dropped from the file.
@@ -67,12 +67,12 @@ final class CompanionChatHistoryStore: ObservableObject {
     /// for an earlier question is marked stopped, since a new question
     /// always cancels the one before.
     @discardableResult
-    func addQuestion(_ questionText: String, wasTypedInCard: Bool) -> UUID {
+    func addQuestion(_ questionText: String, wasTypedInPanel: Bool) -> UUID {
         markUnfinishedAnswersStopped()
         let newEntry = CompanionChatHistoryEntry(
             id: UUID(),
             questionText: questionText,
-            wasTypedInCard: wasTypedInCard,
+            wasTypedInPanel: wasTypedInPanel,
             askedDate: Date(),
             answerText: "",
             drawnOnScreenDescription: nil,
@@ -186,7 +186,7 @@ final class CompanionChatHistoryStore: ObservableObject {
     }
 }
 
-/// Turns a model reply into words to show in the card: the spoken words of
+/// Turns a model reply into words to show in the panel: the spoken words of
 /// a plain reply or of a ```draw reply's say(...) lines, without tags,
 /// links or drawing calls.
 enum CompanionChatHistoryAnswerText {

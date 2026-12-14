@@ -74,9 +74,9 @@ struct CompanionChatHistoryTests {
 
     @Test func newQuestionStopsTheAnswerStillStreaming() {
         let (store, _) = makeStoreInTemporaryFolder()
-        let firstEntryIdentifier = store.addQuestion("what is this?", wasTypedInCard: true)
+        let firstEntryIdentifier = store.addQuestion("what is this?", wasTypedInPanel: true)
         store.updateAnswerWhileStreaming(forEntryWithIdentifier: firstEntryIdentifier, partialReplyText: "that's the ")
-        store.addQuestion("never mind, what's that?", wasTypedInCard: false)
+        store.addQuestion("never mind, what's that?", wasTypedInPanel: false)
 
         #expect(store.entries.count == 2)
         #expect(store.entries[0].answerState == .stopped)
@@ -86,7 +86,7 @@ struct CompanionChatHistoryTests {
 
     @Test func finishedAnswersAreSavedAndLoadedAgain() {
         let (store, historyFileURL) = makeStoreInTemporaryFolder()
-        let entryIdentifier = store.addQuestion("how do i commit?", wasTypedInCard: true)
+        let entryIdentifier = store.addQuestion("how do i commit?", wasTypedInPanel: true)
         store.finishAnswer(
             forEntryWithIdentifier: entryIdentifier,
             spokenTextForHistory: "hit commit (drawn on screen: pointed at \"commit\")"
@@ -97,12 +97,12 @@ struct CompanionChatHistoryTests {
         #expect(reloadedStore.entries[0].questionText == "how do i commit?")
         #expect(reloadedStore.entries[0].answerText == "hit commit")
         #expect(reloadedStore.entries[0].drawnOnScreenDescription == "pointed at \"commit\"")
-        #expect(reloadedStore.entries[0].wasTypedInCard)
+        #expect(reloadedStore.entries[0].wasTypedInPanel)
     }
 
     @Test func failedRequestSaysWhyInTheAnswer() {
         let (store, _) = makeStoreInTemporaryFolder()
-        store.addQuestion("what's on my screen?", wasTypedInCard: true)
+        store.addQuestion("what's on my screen?", wasTypedInPanel: true)
         store.markUnfinishedAnswersFailed(explanation: "Sign in with ChatGPT first.")
         #expect(store.entries[0].answerState == .failed)
         #expect(store.entries[0].answerText == "Sign in with ChatGPT first.")
@@ -111,7 +111,7 @@ struct CompanionChatHistoryTests {
     @Test func onlyTheNewestEntriesAreKept() {
         let (store, _) = makeStoreInTemporaryFolder()
         for questionNumber in 1...(CompanionChatHistoryStore.maximumKeptEntryCount + 5) {
-            store.addQuestion("question \(questionNumber)", wasTypedInCard: true)
+            store.addQuestion("question \(questionNumber)", wasTypedInPanel: true)
         }
         #expect(store.entries.count == CompanionChatHistoryStore.maximumKeptEntryCount)
         #expect(store.entries.first?.questionText == "question 6")
@@ -119,7 +119,7 @@ struct CompanionChatHistoryTests {
 
     @Test func clearingRemovesEverything() {
         let (store, historyFileURL) = makeStoreInTemporaryFolder()
-        let entryIdentifier = store.addQuestion("hi", wasTypedInCard: true)
+        let entryIdentifier = store.addQuestion("hi", wasTypedInPanel: true)
         store.finishAnswer(forEntryWithIdentifier: entryIdentifier, spokenTextForHistory: "hey!")
         store.removeAllEntries()
         #expect(store.entries.isEmpty)

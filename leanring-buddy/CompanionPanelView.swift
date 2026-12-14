@@ -80,7 +80,8 @@ struct CompanionPanelView: View {
             panelSeparator
 
             if isReadyToUse {
-                typedQuestionSection
+                // Type instead of talking, with past answers, first.
+                chatSection
 
                 panelSeparator
 
@@ -497,22 +498,27 @@ struct CompanionPanelView: View {
         }
     }
 
-    // MARK: - Typed Questions
+    // MARK: - Chat
 
-    /// Opens the card to type a question instead of talking, which also
-    /// shows past answers. See TypedQuestionCard.swift.
-    private var typedQuestionSection: some View {
-        PanelSection(title: nil) {
-            PanelActionRow(
-                systemImageName: "keyboard",
-                title: "Type a question",
-                trailingHintText: TypedQuestionCardShortcut.shortcutDescription,
-                helpText: "Type instead of talking, and scroll back through past answers",
-                action: {
-                    companionManager.openTypedQuestionCard()
-                }
-            )
-        }
+    /// Past answers and the box to type a question. See TypedQuestionCard.swift.
+    private var chatSection: some View {
+        PanelChatSection(
+            chatHistoryStore: companionManager.companionChatHistory,
+            isSpeakingTypedAnswers: companionManager.isSpeakingTypedAnswers,
+            typedQuestionFieldFocusRequestCount: companionManager.typedQuestionFieldFocusRequestCount,
+            onSendPressed: { typedQuestionText in
+                companionManager.askTypedQuestion(typedQuestionText)
+            },
+            onSpeakTypedAnswersToggled: { isEnabled in
+                companionManager.setSpeakingTypedAnswers(isEnabled)
+            },
+            onClearHistoryPressed: {
+                companionManager.clearChatHistory()
+            },
+            onEscapePressed: {
+                NotificationCenter.default.post(name: .clickyDismissPanel, object: nil)
+            }
+        )
     }
 
     /// "Watch me do this" (Show me once): Clicky watches the user do a task
