@@ -21,8 +21,8 @@ protocol BuddyChatProvider: AnyObject {
     /// Calls `onTextChunk` with the accumulated text so far each time new text
     /// arrives. Returns the full reply and how long the request took.
     /// `allowWebSearch` turns on the provider's own server-side web search
-    /// tool (used for highlight-to-search), so the model can look up what
-    /// the user highlighted. The search runs on the provider's servers and
+    /// tool (used for highlight-to-search and for questions about news
+    /// and other current things), so the model can look things up. The search runs on the provider's servers and
     /// only the answer text streams back.
     func analyzeImageStreaming(
         images: [(data: Data, label: String)],

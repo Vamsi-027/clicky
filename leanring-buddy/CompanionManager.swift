@@ -1535,6 +1535,29 @@ final class CompanionManager: ObservableObject {
         /// True once the user removed images or chose to send none, so
         /// Clicky never adds screens back on its own ([NEED_SCREEN]).
         var wereScreenImagesChosenByUser: Bool
+
+        /// Whether the provider's web search tool goes with the request.
+        /// Highlights always may search (they ask "what is this?"). Plain
+        /// questions may when they ask about something that changes over
+        /// time, like news, scores or prices; otherwise the model only
+        /// knows what it learned before its training cutoff. Walkthrough
+        /// steps and page tours are about the screen, so never.
+        var allowsWebSearch: Bool {
+            if isHighlightQuestion { return true }
+            if isWalkthroughStep || pageTour != nil { return false }
+            return WebSearchNeedDetector.isAskingForCurrentInformation(transcript)
+        }
+
+        /// Tells the model it can search and what today's date is (so
+        /// "latest" means now, not its training cutoff). Empty when web
+        /// search is off.
+        var webSearchNoteForSystemPrompt: String {
+            guard allowsWebSearch else { return "" }
+            return CompanionManager.webSearchNoteForSystemPrompt(
+                currentDate: Date(),
+                includesSearchInstructions: !isHighlightQuestion
+            )
+        }
     }
 
     /// Streams the reply to a prepared question, asks again with every
@@ -1542,6 +1565,9 @@ final class CompanionManager: ObservableObject {
     /// exchange to the conversation history.
     private func answerPreparedCompanionQuestion(_ preparedCompanionQuestion: PreparedCompanionQuestion) async throws {
         var screenCaptures = preparedCompanionQuestion.screenCaptures
+        if preparedCompanionQuestion.allowsWebSearch && !preparedCompanionQuestion.isHighlightQuestion {
+            print("🔎 Web search: on, the question asks about something current")
+        }
         if let pageTour = preparedCompanionQuestion.pageTour {
             activePageTour = pageTour
             pageTour.onUserScrolled = { [weak self] in
@@ -1553,6 +1579,7 @@ final class CompanionManager: ObservableObject {
             screenCaptures: screenCaptures,
             systemPrompt: Self.companionVoiceResponseSystemPrompt
                 + preparedCompanionQuestion.highlightNoteForSystemPrompt
+                + preparedCompanionQuestion.webSearchNoteForSystemPrompt
                 + preparedCompanionQuestion.pageTourNoteForSystemPrompt
                 + preparedCompanionQuestion.walkthroughNoteForSystemPrompt
                 + Self.screenContextNoteForSystemPrompt(
@@ -1562,7 +1589,7 @@ final class CompanionManager: ObservableObject {
                 ),
             historyForAPI: preparedCompanionQuestion.historyForAPI,
             questionForModel: preparedCompanionQuestion.questionForModel,
-            allowWebSearch: preparedCompanionQuestion.isHighlightQuestion,
+            allowWebSearch: preparedCompanionQuestion.allowsWebSearch,
             chatProvider: preparedCompanionQuestion.chatProvider
         )
 
@@ -1611,6 +1638,7 @@ final class CompanionManager: ObservableObject {
                 screenCaptures: screenCaptures,
                 systemPrompt: Self.companionVoiceResponseSystemPrompt
                     + preparedCompanionQuestion.highlightNoteForSystemPrompt
+                    + preparedCompanionQuestion.webSearchNoteForSystemPrompt
                     + preparedCompanionQuestion.pageTourNoteForSystemPrompt
                     + preparedCompanionQuestion.walkthroughNoteForSystemPrompt
                     + Self.screenContextNoteForSystemPrompt(
@@ -1620,7 +1648,7 @@ final class CompanionManager: ObservableObject {
                     ),
                 historyForAPI: preparedCompanionQuestion.historyForAPI,
                 questionForModel: preparedCompanionQuestion.questionForModel,
-                allowWebSearch: preparedCompanionQuestion.isHighlightQuestion,
+                allowWebSearch: preparedCompanionQuestion.allowsWebSearch,
                 chatProvider: preparedCompanionQuestion.chatProvider
             )
 
@@ -3373,6 +3401,26 @@ final class CompanionManager: ObservableObject {
             pageTourScreenCaptures.append(pageTourScreenCapture)
         }
         return pageTourScreenCaptures
+    }
+
+    /// Sent when the web search tool goes with the request. The date is
+    /// there because models don't know it, and without it they search for
+    /// (or answer with) news from around their training cutoff. A highlight
+    /// has its own search instructions, so it only gets the date.
+    nonisolated static func webSearchNoteForSystemPrompt(currentDate: Date, includesSearchInstructions: Bool) -> String {
+        let dateFormatter = DateFormatter()
+        dateFormatter.locale = Locale(identifier: "en_US")
+        dateFormatter.dateFormat = "EEEE, MMMM d, yyyy"
+        let todayLine = "today is \(dateFormatter.string(from: currentDate))."
+        guard includesSearchInstructions else {
+            return "\n\n" + todayLine + "\n"
+        }
+        return """
+
+
+        web search:
+        \(todayLine) you can search the web. the user asked about something that may have changed since you were trained, like news, scores, prices, weather or a release, so search first and answer from what you find, using the most recent results. never say you can't browse or that your knowledge has a cutoff. if the question turns out to be about what's on their screen, just answer it without searching. after searching, still answer in one or two spoken sentences, unless they asked for more. your reply is spoken, so don't put links, urls, citations or source names in it at all, not even in brackets, unless the user asks where it came from.
+        """
     }
 
     private static let highlightNoteForSystemPrompt = """
