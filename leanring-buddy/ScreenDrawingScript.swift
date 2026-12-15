@@ -269,14 +269,9 @@ nonisolated enum ScreenDrawingLineParser {
     }
 
     /// Splits on commas outside quotes. Quotes may be "double" or 'single',
-    /// with backslash escapes. A named argument like `screen: 2` keeps only
-    /// its value. Nil if a quote is never closed.
-    static func splitArguments(_ argumentsText: String) -> [ScreenDrawingArgument]? {
-        splitArgumentsKeepingNames(argumentsText)?.map(\.argument)
-    }
-
-    /// Same as `splitArguments`, but also returns each argument's name when
-    /// it was written as `name: value` or `name = value`.
+    /// with backslash escapes. Returns each argument with its name when it
+    /// was written as `name: value` or `name = value`. Nil if a quote is
+    /// never closed.
     static func splitArgumentsKeepingNames(_ argumentsText: String) -> [(name: String?, argument: ScreenDrawingArgument)]? {
         var namedArguments: [(name: String?, argument: ScreenDrawingArgument)] = []
         var currentArgumentText = ""

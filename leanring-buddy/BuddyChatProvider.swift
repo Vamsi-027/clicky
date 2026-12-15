@@ -86,14 +86,6 @@ nonisolated enum BuddyChatProviderKind: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Whether this provider is powered by a key the user pastes into the panel.
-    var requiresPastedAPIKey: Bool {
-        switch self {
-        case .openAIAPIKey, .anthropicAPIKey, .geminiAPIKey: return true
-        case .chatGPTSignIn, .clickyWorker: return false
-        }
-    }
-
     /// Keychain account name the pasted key is saved under, if any.
     var apiKeyKeychainAccountName: String? {
         switch self {
