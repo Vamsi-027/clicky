@@ -45,12 +45,21 @@ nonisolated struct ReplayVisualSearchRequest: @unchecked Sendable {
     let recordedClickPointOnScreen: CGPoint?
     /// The recorded control's size, for the ring. Nil when unknown.
     let recordedControlSize: CGSize?
+    /// Skills v2: the words under the click when recording (a nameless
+    /// control's own text, read from the screen). Nil when none.
+    var textUnderClick: String? = nil
+    /// Skills v2: steady words near the click and the click's offset from
+    /// them, for controls with no words of their own (icons, canvas spots).
+    var textAnchor: RecordedTextAnchor? = nil
 }
 
 /// A visual find: where to ring, and how it was found (for the logs).
 nonisolated struct ReplayVisualMatch: Equatable, Sendable {
     let frameOnScreen: CGRect
     let howItWasFound: String
+    /// Short kind for the skill's run log ("its words", "text anchor",
+    /// "picture").
+    var foundByKind: String = "on screen"
 }
 
 nonisolated enum ReplayVisualLocator {
@@ -67,42 +76,98 @@ nonisolated enum ReplayVisualLocator {
         // The cursor's display first: that's where the user is working.
         let displaysInSearchOrder = searchDisplays.sorted { $0.isCursorScreen && !$1.isCursorScreen }
 
-        if let recordedName = searchRequest.recordedName,
-           ReplayTextMatching.isWorthReadingOnScreen(recordedName) {
+        // Words to look for: the control's recorded name, else the words
+        // that were under the click (skills v2, read from the screen).
+        let wordsToFind = [searchRequest.recordedName, searchRequest.textUnderClick]
+            .compactMap { $0 }
+            .first { ReplayTextMatching.isWorthReadingOnScreen($0) }
+        let needsScreenText = wordsToFind != nil || searchRequest.textAnchor != nil
+        // Each display's text is read once and used by both text looks.
+        let recognizedTextByDisplay: [[RecognizedScreenText]] = needsScreenText
+            ? displaysInSearchOrder.map { recognizedText(on: $0) }
+            : []
+
+        if let wordsToFind {
             var textMatchFrames: [CGRect] = []
-            for searchDisplay in displaysInSearchOrder {
-                textMatchFrames += findTextOnDisplay(recordedName, on: searchDisplay)
+            for recognizedTextOnDisplay in recognizedTextByDisplay {
+                textMatchFrames += findText(wordsToFind, in: recognizedTextOnDisplay)
             }
             if let nearestTextFrame = nearest(textMatchFrames, to: searchRequest.recordedClickPointOnScreen) {
                 return ReplayVisualMatch(
                     frameOnScreen: nearestTextFrame.insetBy(dx: -4, dy: -3),
-                    howItWasFound: "its words \"\(recordedName)\" on screen (\(textMatchFrames.count) match\(textMatchFrames.count == 1 ? "" : "es"))"
+                    howItWasFound: "its words \"\(wordsToFind)\" on screen (\(textMatchFrames.count) match\(textMatchFrames.count == 1 ? "" : "es"))",
+                    foundByKind: "its words"
+                )
+            }
+        }
+
+        // A nameless control: find the steady words recorded beside it and
+        // go the same distance from them.
+        if let textAnchor = searchRequest.textAnchor {
+            var anchorFrames: [CGRect] = []
+            for recognizedTextOnDisplay in recognizedTextByDisplay {
+                anchorFrames += findText(textAnchor.text, in: recognizedTextOnDisplay)
+            }
+            // The anchor nearest where it was when recording.
+            let recordedAnchorCenter = searchRequest.recordedClickPointOnScreen.map {
+                CGPoint(
+                    x: $0.x - textAnchor.offsetFromAnchorCenterToClick.width,
+                    y: $0.y - textAnchor.offsetFromAnchorCenterToClick.height
+                )
+            }
+            if let nearestAnchorFrame = nearest(anchorFrames, to: recordedAnchorCenter) {
+                let clickPoint = RecordedTextAnchorFinder.clickPoint(anchorFrameOnScreenNow: nearestAnchorFrame, anchor: textAnchor)
+                let ringSize = ringSize(for: searchRequest.recordedControlSize)
+                return ReplayVisualMatch(
+                    frameOnScreen: CGRect(
+                        x: clickPoint.x - ringSize.width / 2,
+                        y: clickPoint.y - ringSize.height / 2,
+                        width: ringSize.width,
+                        height: ringSize.height
+                    ),
+                    howItWasFound: "beside the words \"\(textAnchor.text)\" (\(anchorFrames.count) match\(anchorFrames.count == 1 ? "" : "es"))",
+                    foundByKind: "text anchor"
                 )
             }
         }
 
         if let recordedClickPicture = searchRequest.recordedClickPicture {
-            for searchDisplay in displaysInSearchOrder {
-                guard let pictureMatch = findPictureOnDisplay(
-                    recordedClickPicture,
-                    clickPointInRecordedPicture: searchRequest.clickPointInRecordedPicture,
-                    on: searchDisplay
-                ) else { continue }
-                let ringSize = searchRequest.recordedControlSize.map {
-                    CGSize(width: min(max($0.width, 20), 400), height: min(max($0.height, 16), 200))
-                } ?? defaultRingSizeInPoints
-                return ReplayVisualMatch(
-                    frameOnScreen: CGRect(
-                        x: pictureMatch.clickPointOnScreen.x - ringSize.width / 2,
-                        y: pictureMatch.clickPointOnScreen.y - ringSize.height / 2,
-                        width: ringSize.width,
-                        height: ringSize.height
-                    ),
-                    howItWasFound: String(format: "its recorded picture (match %.2f, next best %.2f)", pictureMatch.score, pictureMatch.secondBestScore)
-                )
+            // The recorded size first; then a little smaller and bigger, for
+            // a window zoomed, a different display scale or a sidebar resized.
+            for pictureScale in pictureScalesToTry {
+                for searchDisplay in displaysInSearchOrder {
+                    guard let pictureMatch = findPictureOnDisplay(
+                        recordedClickPicture,
+                        clickPointInRecordedPicture: searchRequest.clickPointInRecordedPicture,
+                        pictureScale: pictureScale,
+                        on: searchDisplay
+                    ) else { continue }
+                    let baseRingSize = ringSize(for: searchRequest.recordedControlSize)
+                    let ringSize = CGSize(width: baseRingSize.width * pictureScale, height: baseRingSize.height * pictureScale)
+                    return ReplayVisualMatch(
+                        frameOnScreen: CGRect(
+                            x: pictureMatch.clickPointOnScreen.x - ringSize.width / 2,
+                            y: pictureMatch.clickPointOnScreen.y - ringSize.height / 2,
+                            width: ringSize.width,
+                            height: ringSize.height
+                        ),
+                        howItWasFound: String(format: "its recorded picture at %.0f%% size (match %.2f, next best %.2f)", pictureScale * 100, pictureMatch.score, pictureMatch.secondBestScore),
+                        foundByKind: "picture"
+                    )
+                }
             }
         }
         return nil
+    }
+
+    /// Picture sizes tried, in order (1 = as recorded).
+    static let pictureScalesToTry: [CGFloat] = [1.0, 0.8, 1.25]
+
+    /// The ring's size: the recorded control's, kept reasonable.
+    static func ringSize(for recordedControlSize: CGSize?) -> CGSize {
+        recordedControlSize.map {
+            CGSize(width: min(max($0.width, 20), 400), height: min(max($0.height, 16), 200))
+        } ?? defaultRingSizeInPoints
     }
 
     /// The candidate whose center is nearest the recorded click; the first
@@ -117,7 +182,14 @@ nonisolated enum ReplayVisualLocator {
 
     // MARK: Words On Screen
 
-    private static func findTextOnDisplay(_ recordedName: String, on searchDisplay: ReplayVisualSearchDisplay) -> [CGRect] {
+    /// One line Vision read, and the display it is on (for mapping boxes).
+    nonisolated struct RecognizedScreenText {
+        let recognizedText: VNRecognizedText
+        let lineBoundingBox: CGRect
+        let displayFrameInCoreGraphicsCoordinates: CGRect
+    }
+
+    private static func recognizedText(on searchDisplay: ReplayVisualSearchDisplay) -> [RecognizedScreenText] {
         let textRecognitionRequest = VNRecognizeTextRequest()
         textRecognitionRequest.recognitionLevel = .accurate
         // Control names are often not dictionary words ("Untitled-1").
@@ -129,13 +201,24 @@ nonisolated enum ReplayVisualLocator {
             print("🔁 Task replay: reading the screen's text failed: \(error)")
             return []
         }
-        let displayFrame = searchDisplay.displayFrameInCoreGraphicsCoordinates
+        return (textRecognitionRequest.results ?? []).compactMap { textObservation in
+            guard let recognizedText = textObservation.topCandidates(1).first else { return nil }
+            return RecognizedScreenText(
+                recognizedText: recognizedText,
+                lineBoundingBox: textObservation.boundingBox,
+                displayFrameInCoreGraphicsCoordinates: searchDisplay.displayFrameInCoreGraphicsCoordinates
+            )
+        }
+    }
+
+    private static func findText(_ wordsToFind: String, in recognizedLines: [RecognizedScreenText]) -> [CGRect] {
         var matchedFrames: [CGRect] = []
-        for textObservation in textRecognitionRequest.results ?? [] {
-            guard let recognizedText = textObservation.topCandidates(1).first else { continue }
-            guard let matchedRange = ReplayTextMatching.rangeOfName(recordedName, in: recognizedText.string) else { continue }
+        for recognizedLine in recognizedLines {
+            let recognizedText = recognizedLine.recognizedText
+            guard let matchedRange = ReplayTextMatching.rangeOfName(wordsToFind, in: recognizedText.string) else { continue }
             // The words' own box when Vision gives it, else the whole line.
-            let normalizedBox = (try? recognizedText.boundingBox(for: matchedRange))?.boundingBox ?? textObservation.boundingBox
+            let normalizedBox = (try? recognizedText.boundingBox(for: matchedRange))?.boundingBox ?? recognizedLine.lineBoundingBox
+            let displayFrame = recognizedLine.displayFrameInCoreGraphicsCoordinates
             // Vision boxes are normalized with a bottom-left origin.
             matchedFrames.append(CGRect(
                 x: displayFrame.minX + normalizedBox.minX * displayFrame.width,
@@ -168,13 +251,24 @@ nonisolated enum ReplayVisualLocator {
 
     private static func findPictureOnDisplay(
         _ recordedClickPicture: CGImage,
-        clickPointInRecordedPicture: CGPoint,
+        clickPointInRecordedPicture recordedClickPointInPicture: CGPoint,
+        pictureScale: CGFloat,
         on searchDisplay: ReplayVisualSearchDisplay
     ) -> PictureMatch? {
         let displayFrame = searchDisplay.displayFrameInCoreGraphicsCoordinates
+        // The recorded picture drawn at this scale; the patch stays the
+        // same size on screen around the scaled click point.
+        let scaledPictureSizeInPoints = CGSize(
+            width: (recordedPictureSizeInPoints.width * pictureScale).rounded(),
+            height: (recordedPictureSizeInPoints.height * pictureScale).rounded()
+        )
+        let clickPointInRecordedPicture = CGPoint(
+            x: recordedClickPointInPicture.x * pictureScale,
+            y: recordedClickPointInPicture.y * pictureScale
+        )
         let patchAreaInPicture = matchedPatchArea(
             clickPointInPicture: clickPointInRecordedPicture,
-            pictureSizeInPoints: recordedPictureSizeInPoints
+            pictureSizeInPoints: scaledPictureSizeInPoints
         )
 
         // Coarse: the whole display at one pixel per 3 points.
@@ -184,8 +278,8 @@ nonisolated enum ReplayVisualLocator {
                 height: Int(displayFrame.height / coarsePointsPerPixel)),
               let coarsePicture = GrayscalePixelBuffer.make(
                 from: recordedClickPicture,
-                width: Int(recordedPictureSizeInPoints.width / coarsePointsPerPixel),
-                height: Int(recordedPictureSizeInPoints.height / coarsePointsPerPixel)) else { return nil }
+                width: Int(scaledPictureSizeInPoints.width / coarsePointsPerPixel),
+                height: Int(scaledPictureSizeInPoints.height / coarsePointsPerPixel)) else { return nil }
         let coarsePatch = coarsePicture.cropped(to: CGRect(
             x: patchAreaInPicture.minX / coarsePointsPerPixel,
             y: patchAreaInPicture.minY / coarsePointsPerPixel,
@@ -214,8 +308,8 @@ nonisolated enum ReplayVisualLocator {
                 ofImageCoveringPoints: displayFrame.size),
               let finePicture = GrayscalePixelBuffer.make(
                 from: recordedClickPicture,
-                width: Int(recordedPictureSizeInPoints.width),
-                height: Int(recordedPictureSizeInPoints.height)) else { return nil }
+                width: Int(scaledPictureSizeInPoints.width),
+                height: Int(scaledPictureSizeInPoints.height)) else { return nil }
         let finePatch = finePicture.cropped(to: patchAreaInPicture)
         guard let fineResult = TemplateMatcher.bestMatch(of: finePatch, in: fineDisplayPart) else { return nil }
 
@@ -223,8 +317,8 @@ nonisolated enum ReplayVisualLocator {
         // comes from the coarse pass over the whole display.
         let isClearMatch = fineResult.score >= minimumMatchScore
             && coarseResult.score - coarseResult.secondBestScore >= minimumLeadOverNextBestScore
-        print(String(format: "🔁 Task replay: picture search: best %.2f, next best elsewhere %.2f (coarse), fine %.2f → %@",
-                     coarseResult.score, coarseResult.secondBestScore, fineResult.score, isClearMatch ? "found" : "not clear enough"))
+        print(String(format: "🔁 Task replay: picture search at %.0f%%: best %.2f, next best elsewhere %.2f (coarse), fine %.2f → %@",
+                     pictureScale * 100, coarseResult.score, coarseResult.secondBestScore, fineResult.score, isClearMatch ? "found" : "not clear enough"))
         guard isClearMatch else { return nil }
 
         let patchTopLeftInDisplayPoints = CGPoint(

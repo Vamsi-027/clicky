@@ -130,10 +130,43 @@ nonisolated enum TaskReplayRequestDetector {
             }
         }
 
+        // Skills v2: the task's goal and the ways the clean-up guessed
+        // someone would ask for it ("how do I export a slow zoom?"). One of
+        // them has to be named clearly.
+        if let askedTask = taskMatchingGoalOrExampleAsk(transcriptWords: transcriptWords, savedTasks: savedTasks) {
+            return .replay(askedTask)
+        }
+
         if hasReplayIntent && mentionsATask(normalizedTranscript) {
             return savedTasks.count == 1 ? .replay(savedTasks[0]) : .askWhichTask
         }
         return nil
+    }
+
+    /// The task one of whose asks (goal or example ask) the sentence
+    /// covers best, when it covers at least three quarters of that ask's
+    /// words and two or more of them.
+    static func taskMatchingGoalOrExampleAsk(transcriptWords: Set<String>, savedTasks: [RecordedTask]) -> RecordedTask? {
+        var bestTask: RecordedTask?
+        var bestCoverage = 0.0
+        var bestMatchedWordCount = 0
+        for savedTask in savedTasks {
+            var asks: [String] = savedTask.exampleAsks ?? []
+            if let goal = savedTask.goal { asks.insert(goal, at: 0) }
+            for ask in asks {
+                let askWords = Set(meaningfulWords(in: ask))
+                guard askWords.count >= 2 else { continue }
+                let matchedWordCount = transcriptWords.intersection(askWords).count
+                let coverage = Double(matchedWordCount) / Double(askWords.count)
+                if coverage > bestCoverage || (coverage == bestCoverage && matchedWordCount > bestMatchedWordCount) {
+                    bestTask = savedTask
+                    bestCoverage = coverage
+                    bestMatchedWordCount = matchedWordCount
+                }
+            }
+        }
+        guard bestCoverage >= coverageNeededWithoutReplayWords, bestMatchedWordCount >= 2 else { return nil }
+        return bestTask
     }
 
     private static func isAskingForTaskList(_ normalizedTranscript: String) -> Bool {
@@ -420,7 +453,13 @@ nonisolated enum TaskReplaySpeech {
 
         switch waitKind {
         case .clickOnRecordedControl:
-            break
+            // A menu item with a keyboard shortcut: say the faster way too.
+            if let menuItemShortcutText = recordedStep.target?.menuItemShortcutText,
+               !menuItemShortcutText.isEmpty,
+               !instruction.contains(menuItemShortcutText) {
+                if instruction.hasSuffix(".") { instruction.removeLast() }
+                instruction += ". or press " + menuItemShortcutText
+            }
         case .clickAnywhere:
             if let inputName = recordedStep.inputName, !inputName.isEmpty {
                 instruction += ". pick whichever \(inputName) you want this time"
@@ -1031,8 +1070,30 @@ final class TaskReplay {
     /// this app can't trap the replay.
     var hasRepeatedCurrentStepAfterFailedCheck = false
 
+    // Skills v2: what the guide knows about the current step.
+
+    /// How the current step's control was found ("accessibility", "learned
+    /// clue", "its words", "picture", "model"), for the run log.
+    var currentStepFoundBy: String?
+    /// When the current step was shown.
+    var currentStepStartDate = Date()
+    /// The model was asked to find the current step.
+    var askedModelOnCurrentStep = false
+    /// Text on screen when the step was shown, for "text appeared/gone"
+    /// checks. Nil until read.
+    var visibleTextLinesWhenStepStarted: [String]?
+    /// Watches for the current step's result while waiting (any route
+    /// counts). Cancelled when the step changes or the replay ends.
+    var resultWatchTask: Task<Void, Never>?
+    /// The step's menu bar menu was ringed first; the step is shown again
+    /// once that menu opens.
+    var isWaitingForMenuBarMenuToOpen = false
+    /// The app in front when the current step was shown.
+    var frontApplicationNameWhenStepStarted: String?
+
     init(savedTask: RecordedTask) {
         self.savedTask = savedTask
+        self.savedTaskWithLearnedClues = savedTask
         self.stepPlans = TaskReplayPlanner.makePlan(for: savedTask)
     }
 
@@ -1054,16 +1115,77 @@ final class TaskReplay {
     var stepNumber: Int { currentStepPlanIndex + 1 }
     var stepCount: Int { stepPlans.count }
 
+    /// The task as saved, plus clues learned while guiding (written back
+    /// to task.json so the next run finds the controls faster).
+    var savedTaskWithLearnedClues: RecordedTask
+
+    /// The recorded step whose result shows that a planned step is done:
+    /// for a drag, what happened after letting go.
+    func recordedStepThatEndsStepPlan(at stepPlanIndex: Int) -> RecordedTaskStep? {
+        guard stepPlans.indices.contains(stepPlanIndex) else { return nil }
+        let stepPlan = stepPlans[stepPlanIndex]
+        let endingStepIndex = stepPlan.dragReleaseRecordedStepIndex ?? stepPlan.recordedStepIndex
+        return savedTask.steps[endingStepIndex]
+    }
+
+    /// Skills v2 result checks of a planned step; empty for old tasks.
+    func resultChecks(ofStepPlanAt stepPlanIndex: Int) -> [SkillResultCheck] {
+        recordedStepThatEndsStepPlan(at: stepPlanIndex)?.resultChecks ?? []
+    }
+
+    var resultChecksByPlannedStep: [[SkillResultCheck]] {
+        stepPlans.indices.map { resultChecks(ofStepPlanAt: $0) }
+    }
+
+    var applicationNamesByPlannedStep: [String?] {
+        stepPlans.map { savedTask.steps[$0.recordedStepIndex].applicationName }
+    }
+
     func moveToNextStep() {
-        locateTask?.cancel()
-        locateTask = nil
-        currentStepPlanIndex += 1
+        jumpToStepPlan(at: currentStepPlanIndex + 1)
+    }
+
+    /// Goes to any step (start mid-task, "go back", "start over").
+    func jumpToStepPlan(at stepPlanIndex: Int) {
+        stopWatchingCurrentStep()
+        currentStepPlanIndex = max(0, min(stepPlanIndex, stepPlans.count))
         hasRepeatedCurrentStepAfterFailedCheck = false
+        currentStepFoundBy = nil
+        askedModelOnCurrentStep = false
+        visibleTextLinesWhenStepStarted = nil
+        isWaitingForMenuBarMenuToOpen = false
     }
 
     func cancel() {
+        stopWatchingCurrentStep()
+    }
+
+    private func stopWatchingCurrentStep() {
         locateTask?.cancel()
         locateTask = nil
+        resultWatchTask?.cancel()
+        resultWatchTask = nil
+    }
+}
+
+// MARK: - Going Back
+
+/// Words during a replay that move it: "go back", "start over".
+nonisolated enum TaskReplayNavigationCommand: Equatable, Sendable {
+    case goBackOneStep
+    case startOver
+
+    static func command(from spokenWords: String) -> TaskReplayNavigationCommand? {
+        let normalizedWords = TaskReplayRequestDetector.normalizedSentence(spokenWords)
+        let startOverPhrases = ["start over", "from the start", "from the beginning", "start again", "restart"]
+        if startOverPhrases.contains(where: { normalizedWords.contains($0) }) {
+            return .startOver
+        }
+        let goBackPhrases = ["go back", "back one", "previous step", "last step again", "step back", "undo that step"]
+        if goBackPhrases.contains(where: { normalizedWords.contains($0) }) || normalizedWords == "back" {
+            return .goBackOneStep
+        }
+        return nil
     }
 }
 
