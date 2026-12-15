@@ -371,7 +371,16 @@ final class CompanionManager: ObservableObject {
     /// The recording pill and the review card.
     let taskRecordingPanelManager = TaskRecordingPanelManager()
     /// True while Clicky is watching; the panel's row shows Stop then.
-    @Published private(set) var isRecordingTask: Bool = false
+    @Published private(set) var isRecordingTask: Bool = false {
+        didSet {
+            // A replay would talk over the recording, so the "Your tasks"
+            // card greys out Replay while Clicky watches.
+            savedTasksListPanelManager.setReplayAvailable(!isRecordingTask)
+        }
+    }
+    /// The "Your tasks" card (Show me once, part 4). See SavedTasksList.swift.
+    let savedTasksListPanelManager = SavedTasksListPanelManager()
+    private var hasWiredSavedTasksListCallbacks = false
 
     private static let playDrawingSoundsUserDefaultsKey = "playDrawingSounds"
 
@@ -2645,6 +2654,62 @@ final class CompanionManager: ObservableObject {
         }
     }
 
+    // MARK: - Your Tasks (Saved Tasks List, Show me once, PR 4)
+
+    /// From the panel's "Your tasks" row: the card listing every saved
+    /// task with Replay, Rename and Delete.
+    func showSavedTasksListFromPanel() {
+        wireSavedTasksListCallbacksIfNeeded()
+        savedTasksListPanelManager.show(isReplayAvailable: !isRecordingTask)
+    }
+
+    private func wireSavedTasksListCallbacksIfNeeded() {
+        guard !hasWiredSavedTasksListCallbacks else { return }
+        hasWiredSavedTasksListCallbacks = true
+        let panelState = savedTasksListPanelManager.panelState
+
+        panelState.onClosePressed = { [weak self] in
+            self?.savedTasksListPanelManager.hide()
+        }
+        panelState.onReplayPressed = { [weak self] savedTask in
+            self?.replaySavedTaskFromList(savedTask)
+        }
+        panelState.onTeachNewTaskPressed = { [weak self] in
+            guard let self else { return }
+            self.savedTasksListPanelManager.hide()
+            self.startRecordingTaskFromPanel()
+        }
+        panelState.onRenameSaved = { [weak self] taskIdentifier, typedTaskName in
+            guard let self else { return }
+            let renamedTask = SavedTaskLibrary.renameSavedTask(withIdentifier: taskIdentifier, to: typedTaskName)
+            if let renamedTask {
+                print("📋 Your tasks: renamed \"\(taskIdentifier)\" to \"\(renamedTask.name)\"")
+            }
+            self.savedTasksListPanelManager.reloadSavedTasks()
+        }
+        panelState.onDeleteConfirmed = { [weak self] taskIdentifier in
+            guard let self else { return }
+            // Drop the row at once; the reload below confirms it from disk.
+            self.savedTasksListPanelManager.panelState.savedTasks.removeAll { $0.id == taskIdentifier }
+            let didDeleteTask = SavedTaskLibrary.deleteSavedTask(withIdentifier: taskIdentifier)
+            print("📋 Your tasks: \(didDeleteTask ? "deleted" : "couldn't delete") \"\(taskIdentifier)\"")
+            self.savedTasksListPanelManager.reloadSavedTasks()
+        }
+    }
+
+    /// Replay from the card: the same guided replay as saying "replay
+    /// <name>". A walkthrough already running is ended first so the two
+    /// don't both watch clicks.
+    private func replaySavedTaskFromList(_ savedTask: RecordedTask) {
+        guard !isRecordingTask else { return }
+        savedTasksListPanelManager.hide()
+        if activeClickAlongWalkthrough != nil {
+            stopWalkthroughNow(reason: "the user replayed a task from Your tasks", spokenGoodbye: nil)
+        }
+        print("📋 Your tasks: replay \"\(savedTask.name)\"")
+        handleTaskReplayRequest(.replay(savedTask))
+    }
+
     // MARK: - Watch Me Do This (Task Recording)
 
     /// Push-to-talk captures the screens at key release; a transcript that
@@ -2891,6 +2956,9 @@ final class CompanionManager: ObservableObject {
         taskRecordingCleanUpTask = nil
         self.taskRecordingAwaitingReview = nil
         taskRecordingPanelManager.hidePanel()
+        if savedTasksListPanelManager.isShowing {
+            savedTasksListPanelManager.reloadSavedTasks()
+        }
         print("🎬 Task recording: saved \"\(taskName)\" with \(recordedTask.steps.count) step(s) to \(taskRecordingAwaitingReview.recorder.taskFolderURL.path)")
         speakWalkthroughLine("saved \(taskName).")
     }

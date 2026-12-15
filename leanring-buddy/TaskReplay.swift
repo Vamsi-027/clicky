@@ -30,9 +30,9 @@ nonisolated enum SavedTaskLibrary {
 
     /// Every task saved under ~/Library/Application Support/Clicky/Tasks,
     /// newest first. Folders without a task.json (a recording that was
-    /// never saved) are skipped.
-    static func loadAllSavedTasks() -> [RecordedTask] {
-        let tasksFolderURL = RecordedTaskStore.tasksFolderURL
+    /// never saved) are skipped. Renaming and deleting live in
+    /// SavedTasksList.swift.
+    static func loadAllSavedTasks(inTasksFolder tasksFolderURL: URL = RecordedTaskStore.tasksFolderURL) -> [RecordedTask] {
         guard let taskFolderURLs = try? FileManager.default.contentsOfDirectory(
             at: tasksFolderURL,
             includingPropertiesForKeys: nil,
