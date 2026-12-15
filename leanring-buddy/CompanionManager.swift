@@ -416,6 +416,11 @@ final class CompanionManager: ObservableObject {
     /// True from a typed question until the next push-to-talk press.
     private var lastQuestionWasTyped: Bool = false
 
+    /// Which page the menu bar panel shows: the chat (always what opens
+    /// when the icon is clicked) or Settings, which slides in over it.
+    /// MenuBarPanelManager puts it back to the chat when the panel closes.
+    @Published var menuBarPanelPage: MenuBarPanelPage = .chat
+
     /// The highlight drawn during the last push-to-talk, waiting for its
     /// transcript. Nil when the mouse barely moved (a normal question).
     private var pendingScreenHighlightGesture: ScreenHighlightGesture?
@@ -1935,6 +1940,7 @@ final class CompanionManager: ObservableObject {
     }
 
     func putCursorInTypedQuestionField() {
+        menuBarPanelPage = .chat
         typedQuestionFieldFocusRequestCount += 1
     }
 

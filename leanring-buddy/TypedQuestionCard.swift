@@ -23,8 +23,9 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// The chat at the top of the menu bar panel: past answers (when there are
-/// any) and the typing box.
+/// The menu bar panel's main page: past answers (or a short welcome when
+/// there are none), the typing box, and a footer with the talk shortcut,
+/// Clear and Teach a task. Settings live on their own page.
 struct PanelChatSection: View {
     @ObservedObject var chatHistoryStore: CompanionChatHistoryStore
     let isSpeakingTypedAnswers: Bool
@@ -33,14 +34,19 @@ struct PanelChatSection: View {
     let onSendPressed: (String) -> Void
     let onSpeakTypedAnswersToggled: (Bool) -> Void
     let onClearHistoryPressed: () -> Void
+    /// "Teach a task" in the footer starts (or stops) Show me once.
+    let isRecordingTask: Bool
+    let onTeachATaskPressed: () -> Void
     let onEscapePressed: () -> Void
 
     @State private var draftQuestionText: String = ""
     @FocusState private var isQuestionFieldFocused: Bool
 
     /// The history has a fixed height so the panel doesn't jump as an
-    /// answer streams in; it scrolls past that.
-    static let historyHeight: CGFloat = 230
+    /// answer streams in; it scrolls past that. The welcome uses the same
+    /// height, so the panel is the same size before and after the first
+    /// question.
+    static let historyHeight: CGFloat = 340
     private static let bottomOfHistoryIdentifier = "bottom of history"
 
     private var trimmedDraftQuestionText: String {
@@ -49,23 +55,77 @@ struct PanelChatSection: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if !chatHistoryStore.entries.isEmpty {
+            if chatHistoryStore.entries.isEmpty {
+                emptyChatWelcome
+            } else {
                 historyList
             }
             questionComposer
-            if chatHistoryStore.entries.isEmpty {
-                Text("Double tap \u{2303} control in any app to type here.")
-                    .font(.system(size: 11))
-                    .foregroundColor(ClickyPanelStyle.tertiaryText)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .padding(.top, -4)
-                    .padding(.bottom, 10)
-            }
+            chatFooter
         }
         .onChange(of: typedQuestionFieldFocusRequestCount) { _, _ in
             isQuestionFieldFocused = true
         }
+    }
+
+    // MARK: - Before the first question
+
+    /// One quiet line on what to do, under the mascot. No example chips.
+    private var emptyChatWelcome: some View {
+        VStack(spacing: 12) {
+            ClickyMascotFace(markSize: 40)
+                .accessibilityHidden(true)
+            VStack(spacing: 4) {
+                Text("Ask anything about your screen.")
+                    .font(.system(size: 13))
+                    .foregroundColor(ClickyPanelStyle.secondaryText)
+                HStack(spacing: 4) {
+                    Text("Type below, or double tap")
+                    ShortcutKeycap(keyText: "\u{2303}")
+                    Text("in any app.")
+                }
+                .font(.system(size: 12))
+                .foregroundColor(ClickyPanelStyle.tertiaryText)
+            }
+            .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: Self.historyHeight)
+    }
+
+    // MARK: - Footer
+
+    private var chatFooter: some View {
+        HStack(spacing: 4) {
+            Text("Hold")
+            ShortcutKeycap(keyText: "\u{2303}")
+            ShortcutKeycap(keyText: "\u{2325}")
+            Text("to talk")
+
+            Spacer()
+
+            if !chatHistoryStore.entries.isEmpty {
+                TypedQuestionCardTextButton(
+                    title: "Clear",
+                    helpText: "Forget past questions and answers"
+                ) {
+                    onClearHistoryPressed()
+                }
+            }
+            TypedQuestionCardTextButton(
+                title: isRecordingTask ? "Stop watching" : "Teach a task",
+                helpText: isRecordingTask
+                    ? "Stop recording and review the steps"
+                    : "Do a task once while Clicky watches (or say \u{201C}watch me\u{201D})"
+            ) {
+                onTeachATaskPressed()
+            }
+        }
+        .font(.system(size: 12))
+        .foregroundColor(ClickyPanelStyle.secondaryText)
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .padding(.bottom, 10)
     }
 
     // MARK: - History
@@ -74,15 +134,6 @@ struct PanelChatSection: View {
         ScrollViewReader { scrollViewProxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 2) {
-                        Spacer()
-                        TypedQuestionCardTextButton(
-                            title: "Clear",
-                            helpText: "Forget past questions and answers"
-                        ) {
-                            onClearHistoryPressed()
-                        }
-                    }
                     ForEach(Array(chatHistoryStore.entries.enumerated()), id: \.element.id) { entryIndex, historyEntry in
                         if isFirstEntryOfItsDay(at: entryIndex) {
                             TypedQuestionCardDayHeading(dayDate: historyEntry.askedDate)
@@ -158,7 +209,7 @@ struct PanelChatSection: View {
         }
         .padding(.horizontal, 10)
         .padding(.top, 8)
-        .padding(.bottom, 10)
+        .padding(.bottom, 8)
     }
 
     private func sendDraftQuestion() {
@@ -303,7 +354,7 @@ private struct TypedQuestionCardSpeakerButton: View {
     }
 }
 
-/// A small text button in the header ("Clear").
+/// A small text button in the chat footer ("Clear", "Teach a task").
 private struct TypedQuestionCardTextButton: View {
     let title: String
     let helpText: String

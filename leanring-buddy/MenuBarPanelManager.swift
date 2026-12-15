@@ -38,9 +38,12 @@ final class MenuBarPanelManager: NSObject {
     /// The chat history appears at the top of the panel once there is any
     /// (and goes when cleared), so the panel is refitted to its new height.
     private var chatHistoryVisibilityCancellable: AnyCancellable?
+    /// Going between the chat and Settings changes the panel's height, so
+    /// the panel is refitted to the new page.
+    private var panelPageCancellable: AnyCancellable?
 
     private let companionManager: CompanionManager
-    private let panelWidth: CGFloat = 340
+    private let panelWidth: CGFloat = ClickyPanelStyle.panelWidth
     private let panelHeight: CGFloat = 380
 
     init(companionManager: CompanionManager) {
@@ -76,6 +79,17 @@ final class MenuBarPanelManager: NSObject {
             .sink { [weak self] _ in
                 guard let self, let panel = self.panel, panel.isVisible else { return }
                 // SwiftUI lays out the new content on the next pass.
+                DispatchQueue.main.async {
+                    self.positionPanelBelowStatusItem()
+                }
+            }
+
+        panelPageCancellable = companionManager.$menuBarPanelPage
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, let panel = self.panel, panel.isVisible else { return }
                 DispatchQueue.main.async {
                     self.positionPanelBelowStatusItem()
                 }
@@ -199,6 +213,8 @@ final class MenuBarPanelManager: NSObject {
     private func hidePanel() {
         panel?.orderOut(nil)
         removeClickOutsideMonitor()
+        // Clicking the icon always opens the chat, wherever it was left.
+        companionManager.menuBarPanelPage = .chat
     }
 
     private func createPanel() {

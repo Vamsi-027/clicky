@@ -21,7 +21,7 @@ import SwiftUI
 /// and the strip of sent images with its editor. The rest of the app keeps
 /// the dark `DS` tokens.
 enum ClickyPanelStyle {
-    static let panelWidth: CGFloat = 340
+    static let panelWidth: CGFloat = 360
     static let panelCornerRadius: CGFloat = 14
     static let rowCornerRadius: CGFloat = 8
     static let rowMinimumHeight: CGFloat = 32
@@ -84,40 +84,28 @@ struct CompanionPanelView: View {
         companionManager.hasCompletedOnboarding && companionManager.allPermissionsGranted
     }
 
+    @Environment(\.accessibilityReduceMotion) private var isReduceMotionOn
+
+    private var isShowingSettings: Bool {
+        companionManager.menuBarPanelPage == .settings
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            panelHeader
-
-            panelSeparator
-
-            if isReadyToUse {
-                // Type instead of talking, with past answers, first.
-                chatSection
-
+            if !isReadyToUse {
+                // First run or a missing permission: setup comes before
+                // anything else, as before.
+                panelHeader
                 panelSeparator
-
-                answersSection
-
-                panelSeparator
-
-                privacySection
-
-                panelSeparator
-
-                generalSection
-
-                panelSeparator
-
-                tasksSection
-
-                // Show Clicky toggle — hidden for now
-                // panelSeparator
-                // showClickyCursorToggleRow
-            } else {
                 setupSection
+                actionBar
+            } else if isShowingSettings {
+                settingsPage
+                    .transition(pageTransition(comingFromTrailingEdge: true))
+            } else {
+                chatPage
+                    .transition(pageTransition(comingFromTrailingEdge: false))
             }
-
-            actionBar
         }
         .frame(width: ClickyPanelStyle.panelWidth)
         .background(panelBackground)
@@ -130,45 +118,129 @@ struct CompanionPanelView: View {
         .tint(ClickyPanelStyle.brandBlue)
     }
 
-    // MARK: - Header
+    /// Settings slide in from the right and the chat slides back from the
+    /// left, like a drill-in list. A plain fade with Reduce Motion.
+    private func pageTransition(comingFromTrailingEdge: Bool) -> AnyTransition {
+        if isReduceMotionOn {
+            return .opacity
+        }
+        return .move(edge: comingFromTrailingEdge ? .trailing : .leading)
+            .combined(with: .opacity)
+    }
 
-    private var panelHeader: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                ClickyBrandMark(voiceState: companionManager.voiceState)
+    private func showPanelPage(_ panelPage: MenuBarPanelPage) {
+        withAnimation(.easeOut(duration: 0.22)) {
+            companionManager.menuBarPanelPage = panelPage
+        }
+    }
 
-                Text("Clicky")
-                    .font(ClickyFonts.display(size: 17))
-                    .foregroundColor(ClickyPanelStyle.primaryText)
+    // MARK: - Chat page
+
+    /// What clicking the menu bar icon opens: past questions and answers,
+    /// the typing box, and a labeled Settings button in the header so
+    /// settings are never hidden behind a right-click or an icon.
+    private var chatPage: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            panelHeader
+            chatSection
+        }
+    }
+
+    // MARK: - Settings page
+
+    /// Every setting in one grouped list, most used first, Skills last,
+    /// with Feedback and Quit at the bottom. "Chat" (or Escape) goes back.
+    private var settingsPage: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            settingsHeader
+
+            answersSection
+
+            panelSeparator
+
+            privacySection
+
+            panelSeparator
+
+            generalSection
+
+            panelSeparator
+
+            tasksSection
+
+            panelSeparator
+
+            actionBar
+        }
+    }
+
+    private var settingsHeader: some View {
+        ZStack {
+            Text("Settings")
+                .font(ClickyFonts.display(size: 16))
+                .foregroundColor(ClickyPanelStyle.primaryText)
+
+            HStack(spacing: 0) {
+                PanelHeaderTextButton(
+                    title: "Chat",
+                    systemImageName: "chevron.left",
+                    helpText: "Back to the chat (Esc)"
+                ) {
+                    showPanelPage(.chat)
+                }
+                .keyboardShortcut(.cancelAction)
 
                 Spacer()
-
-                Text(statusText)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(isVoiceActive ? ClickyPanelStyle.brandBlueForText : ClickyPanelStyle.tertiaryText)
-                    .animation(.easeOut(duration: 0.15), value: statusText)
 
                 PanelIconButton(systemImageName: "xmark", helpText: "Close") {
                     NotificationCenter.default.post(name: .clickyDismissPanel, object: nil)
                 }
             }
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 14)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+    }
+
+    // MARK: - Header
+
+    /// The mascot, the name and what Clicky is doing, then (once set up) a
+    /// labeled Settings button and close.
+    private var panelHeader: some View {
+        HStack(spacing: 8) {
+            ClickyBrandMark(voiceState: companionManager.voiceState)
+
+            Text("Clicky")
+                .font(ClickyFonts.display(size: 17))
+                .foregroundColor(ClickyPanelStyle.primaryText)
+
+            Text(statusText)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(isVoiceActive ? ClickyPanelStyle.brandBlueForText : ClickyPanelStyle.tertiaryText)
+                .animation(.easeOut(duration: 0.15), value: statusText)
+
+            Spacer()
 
             if isReadyToUse {
-                HStack(spacing: 6) {
-                    Text("Hold")
-                        .font(.system(size: 12))
-                        .foregroundColor(ClickyPanelStyle.secondaryText)
-                    ShortcutKeycap(keyText: "⌃ control")
-                    ShortcutKeycap(keyText: "⌥ option")
-                    Text("to talk")
-                        .font(.system(size: 12))
-                        .foregroundColor(ClickyPanelStyle.secondaryText)
+                PanelHeaderTextButton(
+                    title: "Settings",
+                    systemImageName: "gearshape",
+                    helpText: "Answers, privacy, sounds, skills (\u{2318},)"
+                ) {
+                    showPanelPage(.settings)
                 }
+                .keyboardShortcut(",", modifiers: .command)
+            }
+
+            PanelIconButton(systemImageName: "xmark", helpText: "Close") {
+                NotificationCenter.default.post(name: .clickyDismissPanel, object: nil)
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.leading, 14)
+        .padding(.trailing, 14)
         .padding(.top, 12)
-        .padding(.bottom, 12)
+        .padding(.bottom, 8)
     }
 
     private var isVoiceActive: Bool {
@@ -514,6 +586,7 @@ struct CompanionPanelView: View {
     /// App-wide preferences and the intro replay.
     private var generalSection: some View {
         PanelSection(title: "General") {
+            speakTypedAnswersToggleRow
             drawingSoundsToggleRow
             replayIntroRow
         }
@@ -547,6 +620,14 @@ struct CompanionPanelView: View {
             },
             onClearHistoryPressed: {
                 companionManager.clearChatHistory()
+            },
+            isRecordingTask: companionManager.isRecordingTask,
+            onTeachATaskPressed: {
+                if companionManager.isRecordingTask {
+                    companionManager.stopRecordingTaskFromPanel()
+                } else {
+                    companionManager.startRecordingTaskFromPanel()
+                }
             },
             onEscapePressed: {
                 NotificationCenter.default.post(name: .clickyDismissPanel, object: nil)
@@ -583,6 +664,19 @@ struct CompanionPanelView: View {
                 NotificationCenter.default.post(name: .clickyDismissPanel, object: nil)
                 companionManager.showSavedTasksListFromPanel()
             }
+        )
+    }
+
+    /// Off by default: typed questions get quiet, text-only answers. The
+    /// speaker button in the typing box flips the same setting.
+    private var speakTypedAnswersToggleRow: some View {
+        PanelToggleRow(
+            title: "Read typed answers aloud",
+            helpText: "Also speak the answers to questions you type in the chat",
+            isOn: Binding(
+                get: { companionManager.isSpeakingTypedAnswers },
+                set: { companionManager.setSpeakingTypedAnswers($0) }
+            )
         )
     }
 
@@ -826,6 +920,51 @@ struct CompanionPanelView: View {
 }
 
 // MARK: - Panel Building Blocks
+
+/// The two pages of the menu bar panel.
+enum MenuBarPanelPage {
+    /// Past questions and answers and the typing box. Always what opens.
+    case chat
+    /// Every setting, slid in over the chat from its Settings button.
+    case settings
+}
+
+/// A small labeled button in the panel header ("Settings", "‹ Chat"):
+/// words, not a lone icon, so it is easy to find. Quiet until hovered.
+struct PanelHeaderTextButton: View {
+    let title: String
+    let systemImageName: String
+    let helpText: String
+    let action: () -> Void
+
+    @State private var isHovering: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: systemImageName)
+                    .font(.system(size: 11, weight: .medium))
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .foregroundColor(isHovering ? ClickyPanelStyle.primaryText : ClickyPanelStyle.secondaryText)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isHovering ? ClickyPanelStyle.rowPressedFill : ClickyPanelStyle.rowHoverFill)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHoveringNow in
+            isHovering = isHoveringNow
+        }
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .pointerCursor()
+        .help(helpText)
+    }
+}
 
 /// Clicky's mascot: the blue cursor triangle with two eyes, the same
 /// character as on the download site and in the menu bar. The eyes glance
