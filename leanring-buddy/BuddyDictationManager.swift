@@ -74,6 +74,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         repeating: BuddyDictationManager.recordedAudioPowerHistoryBaselineLevel,
         count: BuddyDictationManager.recordedAudioPowerHistoryLength
     )
+    @Published private(set) var transcriptionProviderDisplayName = ""
     @Published var lastErrorMessage: String?
 
     var isDictationInProgress: Bool {
@@ -110,6 +111,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     override init() {
         let transcriptionProvider = BuddyTranscriptionProviderFactory.makeDefaultProvider()
         self.transcriptionProvider = transcriptionProvider
+        self.transcriptionProviderDisplayName = transcriptionProvider.displayName
         super.init()
     }
 

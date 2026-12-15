@@ -89,6 +89,10 @@ struct CompanionPanelView: View {
                 panelSeparator
 
                 otherSettingsSection
+
+                // Show Clicky toggle — hidden for now
+                // panelSeparator
+                // showClickyCursorToggleRow
             } else {
                 setupSection
             }
@@ -520,6 +524,28 @@ struct CompanionPanelView: View {
                 set: { companionManager.setPlayingDrawingSounds($0) }
             )
         )
+    }
+
+    private var showClickyCursorToggleRow: some View {
+        PanelSection(title: nil) {
+            PanelToggleRow(
+                systemImageName: "cursorarrow",
+                title: "Show Clicky",
+                helpText: nil,
+                isOn: Binding(
+                    get: { companionManager.isClickyCursorEnabled },
+                    set: { companionManager.setClickyCursorEnabled($0) }
+                )
+            )
+        }
+    }
+
+    private var speechToTextProviderRow: some View {
+        PanelRow(systemImageName: "mic", title: "Speech to Text") {
+            Text(companionManager.buddyDictationManager.transcriptionProviderDisplayName)
+                .font(.system(size: 12))
+                .foregroundColor(ClickyPanelStyle.secondaryText)
+        }
     }
 
     // MARK: - Setup (onboarding and permissions)
