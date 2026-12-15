@@ -91,7 +91,11 @@ struct CompanionPanelView: View {
             panelSeparator
 
             if isReadyToUse {
-                // Settings from most to least used, then Skills last.
+                // Type instead of talking, with past answers, first.
+                chatSection
+
+                panelSeparator
+
                 answersSection
 
                 panelSeparator
@@ -522,6 +526,29 @@ struct CompanionPanelView: View {
             action: {
                 NotificationCenter.default.post(name: .clickyDismissPanel, object: nil)
                 companionManager.onboardingTour.replayFromStart()
+            }
+        )
+    }
+
+    // MARK: - Chat
+
+    /// Past answers and the box to type a question. See TypedQuestionCard.swift.
+    private var chatSection: some View {
+        PanelChatSection(
+            chatHistoryStore: companionManager.companionChatHistory,
+            isSpeakingTypedAnswers: companionManager.isSpeakingTypedAnswers,
+            typedQuestionFieldFocusRequestCount: companionManager.typedQuestionFieldFocusRequestCount,
+            onSendPressed: { typedQuestionText in
+                companionManager.askTypedQuestion(typedQuestionText)
+            },
+            onSpeakTypedAnswersToggled: { isEnabled in
+                companionManager.setSpeakingTypedAnswers(isEnabled)
+            },
+            onClearHistoryPressed: {
+                companionManager.clearChatHistory()
+            },
+            onEscapePressed: {
+                NotificationCenter.default.post(name: .clickyDismissPanel, object: nil)
             }
         )
     }

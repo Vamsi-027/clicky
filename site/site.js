@@ -24,9 +24,8 @@ async function pointDownloadButtonsAtLatestDmg() {
 
     const releaseMetaLine = document.querySelector('[data-release-meta]');
     if (releaseMetaLine) {
-      const dmgSizeInMegabytes = Math.max(1, Math.round(dmgAsset.size / 1_000_000));
       const versionName = (latestRelease.tag_name || '').replace(/^v/i, '');
-      releaseMetaLine.textContent = `Version ${versionName}, ${dmgSizeInMegabytes}\u00a0MB. Free and open source. macOS 14.2 or later.`;
+      releaseMetaLine.textContent = `Version ${versionName}. Free. macOS 14.2 or later.`;
     }
   } catch {
     // Offline or rate limited: the release page link stays.

@@ -12,10 +12,14 @@
 //
 
 import AppKit
+import Combine
 import SwiftUI
 
 extension Notification.Name {
     static let clickyDismissPanel = Notification.Name("clickyDismissPanel")
+    /// Open the panel with the cursor in its typing box (left Control
+    /// double tap). See TypedQuestionCard.swift.
+    static let clickyOpenPanelForTyping = Notification.Name("clickyOpenPanelForTyping")
 }
 
 /// Custom NSPanel subclass that can become the key window even with
@@ -30,6 +34,10 @@ final class MenuBarPanelManager: NSObject {
     private var panel: NSPanel?
     private var clickOutsideMonitor: Any?
     private var dismissPanelObserver: NSObjectProtocol?
+    private var openPanelForTypingObserver: NSObjectProtocol?
+    /// The chat history appears at the top of the panel once there is any
+    /// (and goes when cleared), so the panel is refitted to its new height.
+    private var chatHistoryVisibilityCancellable: AnyCancellable?
 
     private let companionManager: CompanionManager
     private let panelWidth: CGFloat = 340
@@ -47,6 +55,31 @@ final class MenuBarPanelManager: NSObject {
         ) { [weak self] _ in
             self?.hidePanel()
         }
+
+        openPanelForTypingObserver = NotificationCenter.default.addObserver(
+            forName: .clickyOpenPanelForTyping,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.showPanel()
+                self.companionManager.putCursorInTypedQuestionField()
+            }
+        }
+
+        chatHistoryVisibilityCancellable = companionManager.companionChatHistory.$entries
+            .map(\.isEmpty)
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, let panel = self.panel, panel.isVisible else { return }
+                // SwiftUI lays out the new content on the next pass.
+                DispatchQueue.main.async {
+                    self.positionPanelBelowStatusItem()
+                }
+            }
     }
 
     deinit {
@@ -54,6 +87,9 @@ final class MenuBarPanelManager: NSObject {
             NSEvent.removeMonitor(monitor)
         }
         if let observer = dismissPanelObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = openPanelForTypingObserver {
             NotificationCenter.default.removeObserver(observer)
         }
     }
