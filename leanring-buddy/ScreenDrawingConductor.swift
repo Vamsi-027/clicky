@@ -688,8 +688,10 @@ final class ScreenDrawingConductor {
             return 0.4
         case .board:
             return 0.45
-        case .node(_, let text):
+        case .node(_, let text, _, _):
             return min(1.2, 0.5 + 0.02 * Double(text.count))
+        case .group:
+            return 0.7
         case .link:
             return 0.5
         case .flowDot:
@@ -742,7 +744,7 @@ final class ScreenDrawingConductor {
             return placeMarkOnBoard(for: command, boardLayout: activeBoardLayout)
         }
         switch command {
-        case .boardNode, .boardBox, .boardLink, .boardFlow, .boardFocus, .boardTie:
+        case .boardNode, .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardTie:
             print("✏️ Screen drawing: a whiteboard line outside a board was skipped")
             return nil
         default:
@@ -872,7 +874,7 @@ final class ScreenDrawingConductor {
 
         case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
              .waitForUser, .finishWalkthrough, .board, .boardNode, .endBoard,
-             .boardBox, .boardLink, .boardFlow, .boardFocus, .boardTie:
+             .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardTie:
             return nil
         }
     }
@@ -945,6 +947,15 @@ final class ScreenDrawingConductor {
         return (matchedName, boxFrame)
     }
 
+    /// The line between two boxes: straight when nothing is in the way,
+    /// otherwise bent around the other boxes on the board.
+    private func boardLinkRoute(from fromBox: (name: String, frame: CGRect), to toBox: (name: String, frame: CGRect)) -> [CGPoint] {
+        let otherBoxFrames = boardBoxNamesInOrder
+            .filter { $0 != fromBox.name && $0 != toBox.name }
+            .compactMap { boardBoxFramesByName[$0] }
+        return ScreenDrawingBoardDiagramLayout.linkRoute(from: fromBox.frame, to: toBox.frame, avoiding: otherBoxFrames)
+    }
+
     private func hasBoardLink(between firstName: String, and secondName: String) -> Bool {
         guard let firstBox = boardBoxFrame(named: firstName), let secondBox = boardBoxFrame(named: secondName) else {
             return true
@@ -1002,7 +1013,9 @@ final class ScreenDrawingConductor {
             return boardMark(.cross(center: boardPoint(x, y)))
         case .spotlight(let x, let y, let width, let height):
             return boardMark(.spotlight(rect: boardRect(x, y, width, height)))
-        case .boardBox(let name, let text, let column, let row):
+        case .boardBox(let name, let text, let column, let row, let styleName, let iconWord):
+            let boxStyle = ScreenDrawingBoardBoxStyle.named(styleName)
+            let iconSymbolName = ScreenDrawingBoardIcons.symbolName(forIconWord: iconWord ?? boxStyle.defaultIconWord)
             let boxCell = ScreenDrawingBoardDiagramLayout.cell(
                 requestedColumn: column,
                 requestedRow: row,
@@ -1015,7 +1028,9 @@ final class ScreenDrawingConductor {
                 text: text,
                 cell: boxCell,
                 columnCount: activeBoardGrid.columnCount,
-                rowCount: activeBoardGrid.rowCount
+                rowCount: activeBoardGrid.rowCount,
+                hasIcon: iconSymbolName != nil,
+                style: boxStyle
             )
             let boxFrame = boardLayout.appKitRect(forBoardUnitRect: boxFrameInUnits)
             if boardBoxFramesByName[name] == nil {
@@ -1023,18 +1038,24 @@ final class ScreenDrawingConductor {
             }
             boardBoxFramesByName[name] = boxFrame
             boardBoxTextsByName[name] = text
-            return boardMark(.node(rect: boxFrame, text: text))
+            return boardMark(.node(rect: boxFrame, text: text, style: boxStyle, iconSymbolName: iconSymbolName))
+        case .boardGroup(let label, let memberNames):
+            let memberFrames = memberNames.compactMap { boardBoxFrame(named: $0)?.frame }
+            // AppKit's y goes up, so the group's top edge is its maxY.
+            guard let groupFrame = ScreenDrawingBoardDiagramLayout.groupFrame(aroundBoxFrames: memberFrames, isTopEdgeAtMaxY: true) else {
+                return nil
+            }
+            return boardMark(.group(rect: groupFrame, label: label))
         case .boardLink(let fromName, let toName, let label):
             guard let fromBox = boardBoxFrame(named: fromName), let toBox = boardBoxFrame(named: toName),
                   fromBox.name != toBox.name else { return nil }
             linkedBoardBoxPairs.insert("\(fromBox.name)→\(toBox.name)")
-            let linkEnds = ScreenDrawingBoardDiagramLayout.linkEndpoints(from: fromBox.frame, to: toBox.frame)
-            return boardMark(.link(from: linkEnds.start, to: linkEnds.end, label: label))
+            return boardMark(.link(points: boardLinkRoute(from: fromBox, to: toBox), label: label))
         case .boardFlow(let fromName, let toName, let label):
             guard let fromBox = boardBoxFrame(named: fromName), let toBox = boardBoxFrame(named: toName),
                   fromBox.name != toBox.name else { return nil }
-            let linkEnds = ScreenDrawingBoardDiagramLayout.linkEndpoints(from: fromBox.frame, to: toBox.frame)
-            return boardMark(.flowDot(from: linkEnds.start, to: linkEnds.end, destinationRect: toBox.frame, label: label))
+            // The same route as the link, so the dot rides along the line.
+            return boardMark(.flowDot(points: boardLinkRoute(from: fromBox, to: toBox), destinationRect: toBox.frame, label: label))
         case .boardFocus(let name):
             guard let focusedBox = boardBoxFrame(named: name) else { return nil }
             return boardMark(.boxGlow(rect: focusedBox.frame))

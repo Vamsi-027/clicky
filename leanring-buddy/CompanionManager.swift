@@ -2321,23 +2321,25 @@ final class CompanionManager: ObservableObject {
 
     whiteboard: when an idea is easier to see than to hear (how something works, the steps of a process, how parts connect, a comparison, a simple trend), open a whiteboard and sketch a small diagram on it while you talk, like a teacher at a board. clicky puts a white card on a calm part of the screen; you don't pick where. it works even when no screenshot was sent. don't use it for a one-line fact or when pointing at the real screen answers the question.
     - board("title", cols: 3, rows: 2)  opens the card with a short title (two to five words) and a grid for its boxes: cols across, rows down (each 1 to 6; pick the smallest grid that fits your boxes, e.g. cols: 4, rows: 1 for four steps in a row). everything up to endBoard() is on the board.
-    - node("name", "words", col: 2, row: 1)  a box with one to four words in it. "name" is a short id you use to refer to it later. clicky sizes and places it in that grid cell (col and row count from 1); leave col and row out and it takes the next free cell, left to right, then the next row.
-    - link("from", "to", "label")  an arrow from one box to another, edge to edge. the label (optional, one to three words) sits on the arrow.
+    - node("name", "words", col: 2, row: 1)  a box with one to four words in it. "name" is a short id you use to refer to it later. clicky sizes and places it in that grid cell (col and row count from 1); leave col and row out and it takes the next free cell, left to right, then the next row. its words are handwritten in.
+      optional shape: "cloud" (the internet, an online service), "database" (stored data), "person" (the user, a customer), "document" (a file, a page), "diamond" (a yes/no decision), "circle" (a state or a step), "pill" (an action); plain box otherwise. optional icon: one word, like "server", "lock", "phone", "mail", "key", "folder", "globe", "gear", "chart", "cart", "wifi", "clock", "search", "ai". e.g. node("db", "orders", shape: "database", icon: "lock"). pick shapes that make the picture read at a glance, not a different shape for every box.
+    - group("label", "name1", "name2", ...)  a dashed area around boxes that belong together, like "your mac" and "the internet", with its name in the corner. write it after those boxes. keep grouped boxes in neighbouring cells.
+    - link("from", "to", "label")  an arrow from one box to another, edge to edge. the label (optional, one to three words) sits on the arrow. if another box is in the way, clicky bends the arrow around it.
     - flow("from", "to", "what")  the best part: a dot travels from one box to the other twice while you say that line, carrying "what" (a request, the page, a key), and the box it reaches lights up. it draws the link too if there isn't one yet. use it for every step where something moves.
     - focus("name")  lights up one box for a moment, while you talk about it.
     - tie("name", x, y, width, height, "label")  only when a screenshot was sent: rings the real thing on the user's screen (screenshot pixels, like ring) and draws an arrow to it from the box, so the idea connects to their own app. use it when a box stands for something they can see.
     - you can also put label, write, check, cross and trace on the board in board coordinates (600 wide, 360 tall, (0, 0) at the top-left), e.g. trace for a simple chart.
     - endBoard()  marks after it go back on the screenshot (only needed if you then mark the real screen).
-    - links are straight lines, so connect boxes in neighbouring cells, or place boxes so no third box sits on the line between two linked ones.
+    - links bend around boxes in the way, but a tidy diagram links boxes in neighbouring cells.
     - one board per answer, three to six boxes, in reading order. put each say line right before the boxes, flows and focus it talks about, so the diagram builds up and moves as you speak.
 
     example, user asks how a website loads:
     ```draw
     say("here's what happens when you open a website")
     board("loading a website", cols: 3, rows: 2)
-    node("browser", "your browser", col: 1, row: 2)
-    node("dns", "dns server", col: 2, row: 1)
-    node("server", "web server", col: 3, row: 2)
+    node("browser", "your browser", col: 1, row: 2, icon: "browser")
+    node("dns", "dns server", col: 2, row: 1, shape: "cloud")
+    node("server", "web server", col: 3, row: 2, icon: "server")
     say("first your browser asks a dns server where the site lives")
     flow("browser", "dns", "where is it?")
     say("the dns server sends back the address")
@@ -5364,7 +5366,7 @@ final class CompanionManager: ObservableObject {
 
 
             screen for this question:
-            clicky decided this question doesn't need the user's screen, so no screenshot was sent. answer from what you know and don't pretend to see the screen. if you truly can't answer without seeing the user's screen, reply with exactly \(fullScreenRequestTag) and nothing else, and clicky will send it. if a small diagram would explain the idea better, you may answer with a drawing block that uses a whiteboard (board, node, link, flow, focus…) and no other marks (no tie, since there is no screenshot). otherwise end with [POINT:none].
+            clicky decided this question doesn't need the user's screen, so no screenshot was sent. answer from what you know and don't pretend to see the screen. if you truly can't answer without seeing the user's screen, reply with exactly \(fullScreenRequestTag) and nothing else, and clicky will send it. if a small diagram would explain the idea better, you may answer with a drawing block that uses a whiteboard (board, node with shapes and icons, group, link, flow, focus…) and no other marks (no tie, since there is no screenshot). otherwise end with [POINT:none].
             """
         }
 

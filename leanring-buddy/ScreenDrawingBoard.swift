@@ -176,7 +176,9 @@ nonisolated enum ScreenDrawingBoardDiagramLayout {
         text: String,
         cell: ScreenDrawingBoardGridCell,
         columnCount: Int,
-        rowCount: Int
+        rowCount: Int,
+        hasIcon: Bool = false,
+        style: ScreenDrawingBoardBoxStyle = .box
     ) -> CGRect {
         let cellWidth = ScreenDrawingBoard.widthInUnits / CGFloat(columnCount)
         let cellHeight = ScreenDrawingBoard.heightInUnits / CGFloat(rowCount)
@@ -184,13 +186,24 @@ nonisolated enum ScreenDrawingBoardDiagramLayout {
         let widestBox = max(60, cellWidth - 36)
         let tallestBox = max(36, cellHeight - 36)
 
-        let textPadding: CGFloat = 28
+        let textPadding: CGFloat = 28 + (hasIcon ? iconAllowanceInUnits : 0)
         let lettersPerLine = max(4, Int((widestBox - textPadding) / letterWidthInUnits))
         let letterCount = max(1, text.count)
         let lineCount = min(3, Int(ceil(Double(letterCount) / Double(lettersPerLine))))
         let lettersOnLongestLine = min(letterCount, lettersPerLine)
-        let boxWidth = min(widestBox, max(96, CGFloat(lettersOnLongestLine) * letterWidthInUnits + textPadding))
-        let boxHeight = min(tallestBox, max(44, CGFloat(lineCount) * lineHeightInUnits + 22))
+        var boxWidth = min(widestBox, max(96, CGFloat(lettersOnLongestLine) * letterWidthInUnits + textPadding))
+        var boxHeight = min(tallestBox, max(44, CGFloat(lineCount) * lineHeightInUnits + 22))
+        // Pointed and round shapes lose their corners, so their words need
+        // a bigger outline (kept inside the cell).
+        let growth: (width: CGFloat, height: CGFloat)
+        switch style {
+        case .diamond: growth = (1.4, 1.7)
+        case .circle, .cloud: growth = (1.15, 1.35)
+        case .database: growth = (1, 1.3)
+        case .box, .pill, .document, .person: growth = (1, 1)
+        }
+        boxWidth = min(max(boxWidth, cellWidth - 16), boxWidth * growth.width)
+        boxHeight = min(max(boxHeight, cellHeight - 16), boxHeight * growth.height)
 
         let cellCenter = CGPoint(
             x: (CGFloat(cell.column) - 0.5) * cellWidth,
@@ -250,6 +263,233 @@ nonisolated enum ScreenDrawingBoardDiagramLayout {
         return namesInOrder.first { boxName in
             textsByName[boxName].map { simplified($0) == simplifiedRequestedName } ?? false
         }
+    }
+}
+
+// MARK: - Box Shapes, Icons, Groups And Routes
+
+/// What a box on the board looks like. The model names it with
+/// `shape: "database"`; anything unknown is a plain box.
+nonisolated enum ScreenDrawingBoardBoxStyle: String, Equatable, Sendable, CaseIterable {
+    case box
+    case pill
+    case circle
+    case diamond
+    case cloud
+    case database
+    case document
+    case person
+
+    static func named(_ styleName: String?) -> ScreenDrawingBoardBoxStyle {
+        guard let styleName else { return .box }
+        let simplifiedStyleName = styleName.lowercased().filter { $0.isLetter }
+        if let exactStyle = ScreenDrawingBoardBoxStyle(rawValue: simplifiedStyleName) {
+            return exactStyle
+        }
+        switch simplifiedStyleName {
+        case "rounded", "capsule", "step", "action": return .pill
+        case "oval", "ellipse", "dot", "node": return .circle
+        case "decision", "choice", "question", "rhombus": return .diamond
+        case "internet", "web", "online", "network": return .cloud
+        case "db", "storage", "store", "table", "data", "cylinder": return .database
+        case "doc", "file", "page", "paper", "note": return .document
+        case "user", "you", "human", "people", "actor": return .person
+        default: return .box
+        }
+    }
+
+    /// The icon a style brings by itself when the model gives none.
+    var defaultIconWord: String? {
+        switch self {
+        case .person: return "person"
+        default: return nil
+        }
+    }
+}
+
+/// Small icons inside boxes: plain words the model may use, mapped to SF
+/// Symbols that ship with macOS.
+nonisolated enum ScreenDrawingBoardIcons {
+    static let symbolNamesByWord: [String: String] = [
+        "person": "person.fill", "user": "person.fill", "you": "person.fill",
+        "people": "person.2.fill", "team": "person.2.fill",
+        "server": "server.rack", "computer": "desktopcomputer", "mac": "desktopcomputer",
+        "laptop": "laptopcomputer", "phone": "iphone", "mobile": "iphone", "app": "app.fill",
+        "browser": "safari", "web": "globe", "globe": "globe", "internet": "globe",
+        "cloud": "cloud.fill", "database": "cylinder.split.1x2", "db": "cylinder.split.1x2", "storage": "externaldrive.fill",
+        "file": "doc.fill", "doc": "doc.fill", "document": "doc.fill", "folder": "folder.fill",
+        "lock": "lock.fill", "secure": "lock.fill", "key": "key.fill", "password": "key.fill", "shield": "checkmark.shield.fill",
+        "mail": "envelope.fill", "email": "envelope.fill", "message": "bubble.left.fill", "chat": "bubble.left.fill",
+        "settings": "gearshape.fill", "gear": "gearshape.fill", "code": "chevron.left.forwardslash.chevron.right",
+        "cart": "cart.fill", "shop": "cart.fill", "money": "dollarsign.circle.fill", "payment": "creditcard.fill", "card": "creditcard.fill",
+        "wifi": "wifi", "router": "wifi.router.fill", "network": "network", "signal": "antenna.radiowaves.left.and.right",
+        "clock": "clock.fill", "time": "clock.fill", "calendar": "calendar",
+        "bolt": "bolt.fill", "fast": "bolt.fill", "power": "bolt.fill", "battery": "battery.100",
+        "chart": "chart.bar.fill", "graph": "chart.line.uptrend.xyaxis", "search": "magnifyingglass",
+        "image": "photo.fill", "photo": "photo.fill", "video": "play.rectangle.fill", "music": "music.note",
+        "brain": "brain.head.profile", "ai": "sparkles", "idea": "lightbulb.fill", "book": "book.fill",
+        "home": "house.fill", "house": "house.fill", "location": "mappin.and.ellipse", "map": "map.fill",
+        "check": "checkmark.circle.fill", "warning": "exclamationmark.triangle.fill", "error": "xmark.octagon.fill",
+        "download": "arrow.down.circle.fill", "upload": "arrow.up.circle.fill", "sync": "arrow.triangle.2.circlepath",
+        "printer": "printer.fill", "camera": "camera.fill", "mic": "mic.fill", "speaker": "speaker.wave.2.fill",
+    ]
+
+    /// The SF Symbol for an icon word, or the word itself when it already
+    /// looks like a symbol name ("tray.full"). Nil for nothing usable.
+    static func symbolName(forIconWord iconWord: String?) -> String? {
+        guard let iconWord else { return nil }
+        let trimmedIconWord = iconWord.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmedIconWord.isEmpty else { return nil }
+        if let mappedSymbolName = symbolNamesByWord[trimmedIconWord] {
+            return mappedSymbolName
+        }
+        if trimmedIconWord.contains(".") && !trimmedIconWord.contains(" ") {
+            return trimmedIconWord
+        }
+        // "the server" or "servers" still find "server".
+        let iconWords = trimmedIconWord.split(separator: " ").map(String.init)
+        for word in iconWords.reversed() {
+            if let mappedSymbolName = symbolNamesByWord[word] ?? symbolNamesByWord[String(word.dropLast())] {
+                return mappedSymbolName
+            }
+        }
+        return nil
+    }
+}
+
+nonisolated extension ScreenDrawingBoardDiagramLayout {
+
+    /// Room an icon takes beside a box's words, in board units.
+    static let iconAllowanceInUnits: CGFloat = 26
+
+    /// A group drawn around boxes ("your Mac", "the internet"): their
+    /// frames together with room around them and for the group's name
+    /// above them. `isTopEdgeAtMaxY` is true in AppKit coordinates
+    /// (y up), where the name's room goes at maxY.
+    static func groupFrame(aroundBoxFrames boxFrames: [CGRect], isTopEdgeAtMaxY: Bool) -> CGRect? {
+        guard let firstBoxFrame = boxFrames.first else { return nil }
+        let unionOfBoxes = boxFrames.dropFirst().reduce(firstBoxFrame) { $0.union($1) }
+        let paddedFrame = unionOfBoxes.insetBy(dx: -14, dy: -14)
+        let roomForName: CGFloat = 20
+        if isTopEdgeAtMaxY {
+            return CGRect(x: paddedFrame.minX, y: paddedFrame.minY, width: paddedFrame.width, height: paddedFrame.height + roomForName)
+        }
+        return CGRect(x: paddedFrame.minX, y: paddedFrame.minY - roomForName, width: paddedFrame.width, height: paddedFrame.height + roomForName)
+    }
+
+    /// True when the segment passes through `rect` (sampled finely enough
+    /// for boxes tens of points across).
+    static func segment(from startPoint: CGPoint, to endPoint: CGPoint, crosses rect: CGRect) -> Bool {
+        let sampleCount = 60
+        for sampleIndex in 0...sampleCount {
+            let fraction = CGFloat(sampleIndex) / CGFloat(sampleCount)
+            let samplePoint = CGPoint(
+                x: startPoint.x + (endPoint.x - startPoint.x) * fraction,
+                y: startPoint.y + (endPoint.y - startPoint.y) * fraction
+            )
+            if rect.contains(samplePoint) {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func route(_ routePoints: [CGPoint], crossesAny rects: [CGRect]) -> Bool {
+        guard routePoints.count >= 2 else { return false }
+        for pointIndex in 0..<(routePoints.count - 1) {
+            for rect in rects where segment(from: routePoints[pointIndex], to: routePoints[pointIndex + 1], crosses: rect) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// The line a link follows from box to box: straight when nothing is
+    /// in the way, else one bend (across then down, or down then across),
+    /// else around the other boxes on whichever side is clear. Works in
+    /// any coordinates whose axes are horizontal and vertical.
+    static func linkRoute(
+        from fromRect: CGRect,
+        to toRect: CGRect,
+        avoiding otherBoxFrames: [CGRect],
+        gap: CGFloat = linkGapInPoints
+    ) -> [CGPoint] {
+        // The two linked boxes, shrunk a hair so a line starting on their
+        // edge doesn't count as crossing them.
+        let obstacleFrames = otherBoxFrames.map { $0.insetBy(dx: -4, dy: -4) }
+            + [fromRect.insetBy(dx: 1, dy: 1), toRect.insetBy(dx: 1, dy: 1)]
+
+        let straightEnds = linkEndpoints(from: fromRect, to: toRect, gap: gap)
+        let straightRoute = [straightEnds.start, straightEnds.end]
+        if !route(straightRoute, crossesAny: otherBoxFrames.map { $0.insetBy(dx: -4, dy: -4) }) {
+            return straightRoute
+        }
+
+        let goesRight = toRect.midX >= fromRect.midX
+        let goesUp = toRect.midY >= fromRect.midY
+        // Across first: leave from the side, bend above or below the target.
+        let acrossThenDown = [
+            CGPoint(x: goesRight ? fromRect.maxX + gap : fromRect.minX - gap, y: fromRect.midY),
+            CGPoint(x: toRect.midX, y: fromRect.midY),
+            CGPoint(x: toRect.midX, y: goesUp ? toRect.minY - gap : toRect.maxY + gap),
+        ]
+        // Down first: leave from the top or bottom, come in from the side.
+        let downThenAcross = [
+            CGPoint(x: fromRect.midX, y: goesUp ? fromRect.maxY + gap : fromRect.minY - gap),
+            CGPoint(x: fromRect.midX, y: toRect.midY),
+            CGPoint(x: goesRight ? toRect.minX - gap : toRect.maxX + gap, y: toRect.midY),
+        ]
+        for candidateRoute in [acrossThenDown, downThenAcross] where !route(candidateRoute, crossesAny: obstacleFrames) {
+            return candidateRoute
+        }
+
+        // Around: out of the top (or bottom) of both boxes, along a lane
+        // clear of every box in between.
+        let everyBox = otherBoxFrames + [fromRect, toRect]
+        let highestTop = everyBox.map(\.maxY).max() ?? fromRect.maxY
+        let lowestBottom = everyBox.map(\.minY).min() ?? fromRect.minY
+        let laneAbove = [
+            CGPoint(x: fromRect.midX, y: fromRect.maxY + gap),
+            CGPoint(x: fromRect.midX, y: highestTop + 16),
+            CGPoint(x: toRect.midX, y: highestTop + 16),
+            CGPoint(x: toRect.midX, y: toRect.maxY + gap),
+        ]
+        let laneBelow = [
+            CGPoint(x: fromRect.midX, y: fromRect.minY - gap),
+            CGPoint(x: fromRect.midX, y: lowestBottom - 16),
+            CGPoint(x: toRect.midX, y: lowestBottom - 16),
+            CGPoint(x: toRect.midX, y: toRect.minY - gap),
+        ]
+        for candidateRoute in [laneAbove, laneBelow] where !route(candidateRoute, crossesAny: obstacleFrames) {
+            return candidateRoute
+        }
+        return straightRoute
+    }
+
+    /// The point `fraction` (0 to 1) of the way along a route, by length.
+    static func point(atFraction fraction: CGFloat, along routePoints: [CGPoint]) -> CGPoint {
+        guard let firstPoint = routePoints.first else { return .zero }
+        guard routePoints.count >= 2 else { return firstPoint }
+        var segmentLengths: [CGFloat] = []
+        for pointIndex in 0..<(routePoints.count - 1) {
+            segmentLengths.append(hypot(routePoints[pointIndex + 1].x - routePoints[pointIndex].x, routePoints[pointIndex + 1].y - routePoints[pointIndex].y))
+        }
+        let totalLength = segmentLengths.reduce(0, +)
+        guard totalLength > 0 else { return firstPoint }
+        var remainingLength = min(1, max(0, fraction)) * totalLength
+        for (segmentIndex, segmentLength) in segmentLengths.enumerated() {
+            if remainingLength <= segmentLength || segmentIndex == segmentLengths.count - 1 {
+                let segmentFraction = segmentLength > 0 ? min(1, remainingLength / segmentLength) : 0
+                let segmentStart = routePoints[segmentIndex]
+                let segmentEnd = routePoints[segmentIndex + 1]
+                return CGPoint(
+                    x: segmentStart.x + (segmentEnd.x - segmentStart.x) * segmentFraction,
+                    y: segmentStart.y + (segmentEnd.y - segmentStart.y) * segmentFraction
+                )
+            }
+            remainingLength -= segmentLength
+        }
+        return routePoints[routePoints.count - 1]
     }
 }
 

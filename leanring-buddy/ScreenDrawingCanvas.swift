@@ -44,14 +44,17 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
     /// (`rect` is the whole card).
     case board(rect: CGRect, title: String?)
     /// Whiteboard: a rounded box with words in it, drawn on a board.
-    case node(rect: CGRect, text: String)
-    /// Whiteboard: a straight arrow between two boxes (`from`/`to` are on
-    /// their edges), with an optional name at its middle.
-    case link(from: CGPoint, to: CGPoint, label: String?)
+    case node(rect: CGRect, text: String, style: ScreenDrawingBoardBoxStyle = .box, iconSymbolName: String? = nil)
+    /// Whiteboard: an arrow between two boxes along `points` (straight, or
+    /// bent around other boxes), with an optional name at its middle.
+    case link(points: [CGPoint], label: String?)
     /// Whiteboard: a dot that travels `from` → `to` twice while its line is
     /// spoken (a request going to a server), with its label riding along;
     /// `destinationRect`, the box it reaches, lights up as it arrives.
-    case flowDot(from: CGPoint, to: CGPoint, destinationRect: CGRect?, label: String?)
+    case flowDot(points: [CGPoint], destinationRect: CGRect?, label: String?)
+    /// Whiteboard: a dashed outline around some boxes with its name at the
+    /// top-left ("your Mac", "the internet").
+    case group(rect: CGRect, label: String?)
     /// Whiteboard: a box lights up for a moment (`rect` is the box).
     case boxGlow(rect: CGRect)
     /// Whiteboard to screen: an arrow from a box on the board to a real
@@ -103,12 +106,14 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return .spotlight(rect: viewRect(rect))
         case .board(let rect, let title):
             return .board(rect: viewRect(rect), title: title)
-        case .node(let rect, let text):
-            return .node(rect: viewRect(rect), text: text)
-        case .link(let from, let to, let label):
-            return .link(from: viewPoint(from), to: viewPoint(to), label: label)
-        case .flowDot(let from, let to, let destinationRect, let label):
-            return .flowDot(from: viewPoint(from), to: viewPoint(to), destinationRect: destinationRect.map(viewRect), label: label)
+        case .node(let rect, let text, let style, let iconSymbolName):
+            return .node(rect: viewRect(rect), text: text, style: style, iconSymbolName: iconSymbolName)
+        case .link(let points, let label):
+            return .link(points: points.map(viewPoint), label: label)
+        case .flowDot(let points, let destinationRect, let label):
+            return .flowDot(points: points.map(viewPoint), destinationRect: destinationRect.map(viewRect), label: label)
+        case .group(let rect, let label):
+            return .group(rect: viewRect(rect), label: label)
         case .boxGlow(let rect):
             return .boxGlow(rect: viewRect(rect))
         case .tie(let from, let to, let ringRect, let label):
@@ -157,12 +162,14 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return .spotlight(rect: movedRect(rect))
         case .board(let rect, let title):
             return .board(rect: movedRect(rect), title: title)
-        case .node(let rect, let text):
-            return .node(rect: movedRect(rect), text: text)
-        case .link(let from, let to, let label):
-            return .link(from: movedPoint(from), to: movedPoint(to), label: label)
-        case .flowDot(let from, let to, let destinationRect, let label):
-            return .flowDot(from: movedPoint(from), to: movedPoint(to), destinationRect: destinationRect.map(movedRect), label: label)
+        case .node(let rect, let text, let style, let iconSymbolName):
+            return .node(rect: movedRect(rect), text: text, style: style, iconSymbolName: iconSymbolName)
+        case .link(let points, let label):
+            return .link(points: points.map(movedPoint), label: label)
+        case .flowDot(let points, let destinationRect, let label):
+            return .flowDot(points: points.map(movedPoint), destinationRect: destinationRect.map(movedRect), label: label)
+        case .group(let rect, let label):
+            return .group(rect: movedRect(rect), label: label)
         case .boxGlow(let rect):
             return .boxGlow(rect: movedRect(rect))
         case .tie(let from, let to, let ringRect, let label):
@@ -204,11 +211,13 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return "spotlighted an area"
         case .board(_, let title):
             return title.map { "drew a whiteboard \"\($0)\"" } ?? "drew a whiteboard"
-        case .node(_, let text):
+        case .node(_, let text, _, _):
             return "box \"\(text.prefix(40))\""
-        case .link(_, _, let label):
+        case .group(_, let label):
+            return label.map { "grouped boxes as \"\($0)\"" } ?? "grouped some boxes"
+        case .link(_, let label):
             return label.map { "linked boxes \"\($0)\"" } ?? "linked two boxes"
-        case .flowDot(_, _, _, let label):
+        case .flowDot(_, _, let label):
             return label.map { "showed \"\($0)\" flowing between boxes" } ?? "showed something flowing between boxes"
         case .boxGlow:
             return "lit up a box"
@@ -259,22 +268,29 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return CGRect(x: -1_000_000, y: -1_000_000, width: 2_000_000, height: 2_000_000)
         case .board(let rect, _):
             return rect.insetBy(dx: -24, dy: -24)
-        case .node(let rect, _), .boxGlow(let rect):
+        case .node(let rect, _, _, _), .boxGlow(let rect):
             return rect.insetBy(dx: -8, dy: -8)
-        case .link(let from, let to, _):
-            return CGRect(
-                x: min(from.x, to.x), y: min(from.y, to.y),
-                width: abs(to.x - from.x), height: abs(to.y - from.y)
-            ).insetBy(dx: -60, dy: -24)
-        case .flowDot(let from, let to, let destinationRect, _):
-            let travelBounds = CGRect(
-                x: min(from.x, to.x), y: min(from.y, to.y),
-                width: abs(to.x - from.x), height: abs(to.y - from.y)
-            ).insetBy(dx: -80, dy: -40)
+        case .group(let rect, _):
+            return rect.insetBy(dx: -8, dy: -8)
+        case .link(let points, _):
+            return Self.boundsOfPoints(points).insetBy(dx: -60, dy: -24)
+        case .flowDot(let points, let destinationRect, _):
+            let travelBounds = Self.boundsOfPoints(points).insetBy(dx: -80, dy: -40)
             return destinationRect.map { travelBounds.union($0.insetBy(dx: -8, dy: -8)) } ?? travelBounds
         case .tie(let from, _, let ringRect, _):
             return CGRect(origin: from, size: .zero).union(ringRect).insetBy(dx: -24, dy: -24)
         }
+    }
+
+    static func boundsOfPoints(_ points: [CGPoint]) -> CGRect {
+        let xValues = points.map(\.x)
+        let yValues = points.map(\.y)
+        let minimumX = xValues.min() ?? 0
+        let minimumY = yValues.min() ?? 0
+        return CGRect(
+            x: minimumX, y: minimumY,
+            width: (xValues.max() ?? 0) - minimumX, height: (yValues.max() ?? 0) - minimumY
+        )
     }
 }
 
@@ -606,12 +622,14 @@ nonisolated enum ScreenDrawingMarkPathBuilder {
             path.move(to: CGPoint(x: center.x + 10, y: center.y - 10))
             path.addLine(to: CGPoint(x: center.x - 10, y: center.y + 10 + randomNumbers.nextCGFloat(in: -1.5...1.5)))
             return path
-        case .node(let rect, _):
+        case .node(let rect, _, let style, _):
             // Drawn as one pen stroke around the box, so it reveals like
             // the other marks.
-            return Path(roundedRect: rect, cornerRadius: min(12, rect.height / 2), style: .continuous)
-        case .link(let from, let to, _):
-            return straightArrowPath(from: from, to: to)
+            return boardBoxOutlinePath(for: rect, style: style)
+        case .group(let rect, _):
+            return Path(roundedRect: rect, cornerRadius: 16, style: .continuous)
+        case .link(let points, _):
+            return polylineArrowPath(through: points)
         case .tie(let from, let to, let ringRect, _):
             // The arrow first, then the loop around the real thing.
             var path = straightArrowPath(from: from, to: to)
@@ -821,6 +839,116 @@ nonisolated enum ScreenDrawingMarkPathBuilder {
         return path
     }
 
+    /// A link's line through its route points (bends included), with the
+    /// head on the last piece.
+    static func polylineArrowPath(through routePoints: [CGPoint]) -> Path {
+        guard routePoints.count >= 2, let lastPoint = routePoints.last else { return Path() }
+        let secondToLastPoint = routePoints[routePoints.count - 2]
+        var path = Path()
+        path.move(to: routePoints[0])
+        for routePoint in routePoints.dropFirst() {
+            path.addLine(to: routePoint)
+        }
+        // The head's two strokes, pointing along the last piece.
+        let lastPieceLength = max(1, hypot(lastPoint.x - secondToLastPoint.x, lastPoint.y - secondToLastPoint.y))
+        let arrivalAngle = atan2(lastPoint.y - secondToLastPoint.y, lastPoint.x - secondToLastPoint.x)
+        let headLength = min(13, lastPieceLength * 0.35)
+        let headSpreadAngle: CGFloat = 0.5
+        var headOnlyPath = Path()
+        headOnlyPath.move(to: CGPoint(
+            x: lastPoint.x - headLength * cos(arrivalAngle - headSpreadAngle),
+            y: lastPoint.y - headLength * sin(arrivalAngle - headSpreadAngle)
+        ))
+        headOnlyPath.addLine(to: lastPoint)
+        headOnlyPath.addLine(to: CGPoint(
+            x: lastPoint.x - headLength * cos(arrivalAngle + headSpreadAngle),
+            y: lastPoint.y - headLength * sin(arrivalAngle + headSpreadAngle)
+        ))
+        path.addPath(headOnlyPath)
+        return path
+    }
+
+    /// The outline of a whiteboard box in its style, in view coordinates
+    /// (y down), drawn as one stroke.
+    static func boardBoxOutlinePath(for rect: CGRect, style: ScreenDrawingBoardBoxStyle) -> Path {
+        switch style {
+        case .box, .person:
+            return Path(roundedRect: rect, cornerRadius: min(12, rect.height / 2), style: .continuous)
+        case .pill:
+            return Path(roundedRect: rect, cornerRadius: rect.height / 2, style: .continuous)
+        case .circle:
+            return Path(ellipseIn: rect)
+        case .diamond:
+            var path = Path()
+            path.move(to: CGPoint(x: rect.midX, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+            path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.midY))
+            path.closeSubpath()
+            return path
+        case .document:
+            let foldSize = min(16, rect.width / 4, rect.height / 3)
+            var path = Path()
+            path.move(to: CGPoint(x: rect.minX + 6, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX - foldSize, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + foldSize))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - 6))
+            path.addQuadCurve(to: CGPoint(x: rect.maxX - 6, y: rect.maxY), control: CGPoint(x: rect.maxX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX + 6, y: rect.maxY))
+            path.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - 6), control: CGPoint(x: rect.minX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + 6))
+            path.addQuadCurve(to: CGPoint(x: rect.minX + 6, y: rect.minY), control: CGPoint(x: rect.minX, y: rect.minY))
+            path.closeSubpath()
+            // The folded corner.
+            path.move(to: CGPoint(x: rect.maxX - foldSize, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX - foldSize, y: rect.minY + foldSize))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + foldSize))
+            return path
+        case .database:
+            // A cylinder: sides and the rounded bottom, then the top's oval.
+            let ovalHeight = min(18, rect.height * 0.28)
+            let radiusX = rect.width / 2
+            let radiusY = ovalHeight / 2
+            let bezierHandle: CGFloat = 0.5523
+            let topCenterY = rect.minY + radiusY
+            let bottomCenterY = rect.maxY - radiusY
+            var path = Path()
+            path.move(to: CGPoint(x: rect.minX, y: topCenterY))
+            path.addLine(to: CGPoint(x: rect.minX, y: bottomCenterY))
+            path.addCurve(
+                to: CGPoint(x: rect.midX, y: rect.maxY),
+                control1: CGPoint(x: rect.minX, y: bottomCenterY + bezierHandle * radiusY),
+                control2: CGPoint(x: rect.midX - bezierHandle * radiusX, y: rect.maxY)
+            )
+            path.addCurve(
+                to: CGPoint(x: rect.maxX, y: bottomCenterY),
+                control1: CGPoint(x: rect.midX + bezierHandle * radiusX, y: rect.maxY),
+                control2: CGPoint(x: rect.maxX, y: bottomCenterY + bezierHandle * radiusY)
+            )
+            path.addLine(to: CGPoint(x: rect.maxX, y: topCenterY))
+            path.addEllipse(in: CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: ovalHeight))
+            return path
+        case .cloud:
+            // Bumps around an oval: each piece of the oval bulges outward.
+            let bumpCount = max(7, Int((rect.width + rect.height) / 34))
+            let center = CGPoint(x: rect.midX, y: rect.midY)
+            let radiusX = rect.width / 2 * 0.86
+            let radiusY = rect.height / 2 * 0.80
+            func ovalPoint(_ angle: CGFloat, scale: CGFloat) -> CGPoint {
+                CGPoint(x: center.x + cos(angle) * radiusX * scale, y: center.y + sin(angle) * radiusY * scale)
+            }
+            var path = Path()
+            path.move(to: ovalPoint(-CGFloat.pi / 2, scale: 1))
+            for bumpIndex in 0..<bumpCount {
+                let startAngle = -CGFloat.pi / 2 + CGFloat(bumpIndex) / CGFloat(bumpCount) * 2 * CGFloat.pi
+                let endAngle = -CGFloat.pi / 2 + CGFloat(bumpIndex + 1) / CGFloat(bumpCount) * 2 * CGFloat.pi
+                path.addQuadCurve(to: ovalPoint(endAngle, scale: 1), control: ovalPoint((startAngle + endAngle) / 2, scale: 1.32))
+            }
+            path.closeSubpath()
+            return path
+        }
+    }
+
     /// A straight shaft and its head, for whiteboard links: a dot can then
     /// travel exactly along it.
     static func straightArrowPath(from startPoint: CGPoint, to endPoint: CGPoint) -> Path {
@@ -975,10 +1103,12 @@ struct ScreenDrawingMarksView: View {
                 let visibleArea = CGRect(origin: .zero, size: canvasSize).insetBy(dx: -40, dy: -40)
 
                 // Spotlights first, so the dimming sits under every other
-                // mark, then whiteboard cards, so their marks sit on them.
+                // mark, then whiteboard cards, so their marks sit on them,
+                // then groups, so their boxes sit inside them.
                 let marksInDrawingOrder = screenDrawingCanvas.marks.filter { Self.isSpotlight($0.shape) }
                     + screenDrawingCanvas.marks.filter { Self.isBoard($0.shape) }
-                    + screenDrawingCanvas.marks.filter { !Self.isSpotlight($0.shape) && !Self.isBoard($0.shape) }
+                    + screenDrawingCanvas.marks.filter { Self.isGroup($0.shape) }
+                    + screenDrawingCanvas.marks.filter { !Self.isSpotlight($0.shape) && !Self.isBoard($0.shape) && !Self.isGroup($0.shape) }
 
                 for mark in marksInDrawingOrder {
                     let revealProgress = mark.revealProgress(at: drawingDate)
@@ -1006,6 +1136,13 @@ struct ScreenDrawingMarksView: View {
 
     private static func isBoard(_ markShape: ScreenDrawingMarkShape) -> Bool {
         if case .board = markShape {
+            return true
+        }
+        return false
+    }
+
+    private static func isGroup(_ markShape: ScreenDrawingMarkShape) -> Bool {
+        if case .group = markShape {
             return true
         }
         return false
@@ -1042,6 +1179,15 @@ struct ScreenDrawingMarksView: View {
                     revealedPath,
                     with: .color(penColor.opacity(0.28)),
                     style: StrokeStyle(lineWidth: max(8, rect.height + 4), lineCap: .butt, lineJoin: .round)
+                )
+            case .group:
+                // A soft dashed outline around boxes that belong together
+                // ("your Mac", "the internet"): lighter than the boxes, so
+                // it reads as an area, not another box.
+                graphicsContext.stroke(
+                    revealedPath,
+                    with: .color(penColor.opacity(0.55)),
+                    style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round, dash: [8, 6])
                 )
             case .frame:
                 // Dashed, a little thinner than the pen, so it reads as "this
@@ -1170,22 +1316,37 @@ struct ScreenDrawingMarksView: View {
         case .board(let rect, let title):
             drawBoardCard(rect: rect, title: title, revealProgress: revealProgress, in: graphicsContext)
 
-        case .node(let rect, let text):
-            // A pale wash of the ink inside the box, then the words.
+        case .node(let rect, let text, let style, let iconSymbolName):
+            // A pale wash of the ink inside the box's shape, then a small
+            // icon, then the words written in from left to right.
             var washContext = graphicsContext
             washContext.opacity *= revealProgress
             washContext.fill(
-                Path(roundedRect: rect, cornerRadius: min(12, rect.height / 2), style: .continuous),
+                ScreenDrawingMarkPathBuilder.boardBoxOutlinePath(for: rect, style: style),
                 with: .color(penColor.opacity(0.1))
             )
             guard textOpacity > 0 else { return }
+            let textArea = Self.boardBoxTextArea(in: rect, style: style)
             let textPadding: CGFloat = 8
+            var iconWidthWithGap: CGFloat = 0
+            var resolvedIconImage: GraphicsContext.ResolvedImage?
+            if let iconSymbolName, NSImage(systemSymbolName: iconSymbolName, accessibilityDescription: nil) != nil {
+                var iconImage = graphicsContext.resolve(
+                    Image(systemName: iconSymbolName)
+                )
+                iconImage.shading = .color(penColor)
+                resolvedIconImage = iconImage
+                iconWidthWithGap = Self.boardNodeIconSize + 6
+            }
             let resolvedNodeText = graphicsContext.resolve(
                 Text(text)
                     .font(ClickyFonts.spoken(size: Self.boardNodeFontSize))
                     .foregroundColor(Self.boardInkColor)
             )
-            let availableTextSize = CGSize(width: max(10, rect.width - textPadding * 2), height: max(10, rect.height - textPadding * 2))
+            let availableTextSize = CGSize(
+                width: max(10, textArea.width - textPadding * 2 - iconWidthWithGap),
+                height: max(10, textArea.height - textPadding * 2)
+            )
             var resolvedNodeTextThatFits = resolvedNodeText
             var measuredTextSize = resolvedNodeText.measure(in: CGSize(width: availableTextSize.width, height: 1_000))
             if measuredTextSize.height > availableTextSize.height {
@@ -1199,21 +1360,45 @@ struct ScreenDrawingMarksView: View {
             } else {
                 measuredTextSize = resolvedNodeText.measure(in: availableTextSize)
             }
+            // The icon and the words are centered together in the box.
+            let contentWidth = iconWidthWithGap + measuredTextSize.width
+            let contentLeft = textArea.midX - contentWidth / 2
             let centeredTextRect = CGRect(
-                x: rect.midX - measuredTextSize.width / 2,
-                y: rect.midY - measuredTextSize.height / 2,
+                x: contentLeft + iconWidthWithGap,
+                y: textArea.midY - measuredTextSize.height / 2,
                 width: measuredTextSize.width,
                 height: measuredTextSize.height
             )
+            if let resolvedIconImage {
+                var iconContext = graphicsContext
+                iconContext.opacity *= textOpacity
+                iconContext.draw(
+                    resolvedIconImage,
+                    in: CGRect(
+                        x: contentLeft,
+                        y: textArea.midY - Self.boardNodeIconSize / 2,
+                        width: Self.boardNodeIconSize,
+                        height: Self.boardNodeIconSize
+                    )
+                )
+            }
+            // Written in: the words show from left to right as if the pen
+            // moved across them, instead of fading in all at once.
             var textContext = graphicsContext
-            textContext.opacity *= textOpacity
+            textContext.clip(to: Path(CGRect(
+                x: centeredTextRect.minX - 2,
+                y: centeredTextRect.minY - 4,
+                width: (centeredTextRect.width + 4) * CGFloat(textOpacity),
+                height: centeredTextRect.height + 8
+            )))
             textContext.draw(resolvedNodeTextThatFits, in: centeredTextRect)
 
-        case .link(let from, let to, let label):
+        case .link(let points, let label):
             guard let label, textOpacity > 0 else { return }
+            let labelPoint = ScreenDrawingBoardDiagramLayout.point(atFraction: 0.5, along: points)
             drawLabelPill(
                 label,
-                at: CGPoint(x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 - 6),
+                at: CGPoint(x: labelPoint.x, y: labelPoint.y - 6),
                 anchor: .bottom,
                 color: penColor,
                 opacity: textOpacity,
@@ -1221,7 +1406,21 @@ struct ScreenDrawingMarksView: View {
                 in: graphicsContext
             )
 
-        case .flowDot(let from, let to, let destinationRect, let label):
+        case .group(let rect, let label):
+            guard let label, textOpacity > 0 else { return }
+            // The group's name sits inside its top-left corner, small and
+            // in the group's ink, so it labels the area without a pill.
+            var groupLabelContext = graphicsContext
+            groupLabelContext.opacity *= textOpacity
+            groupLabelContext.draw(
+                Text(label)
+                    .font(ClickyFonts.spoken(size: Self.boardGroupLabelFontSize))
+                    .foregroundColor(Self.boardInkColor.opacity(0.75)),
+                at: CGPoint(x: rect.minX + 14, y: rect.minY + 5),
+                anchor: .topLeading
+            )
+
+        case .flowDot(let points, let destinationRect, let label):
             if let destinationRect {
                 drawBoxGlow(
                     around: destinationRect,
@@ -1231,8 +1430,9 @@ struct ScreenDrawingMarksView: View {
                 )
             }
             guard let travelFraction = ScreenDrawingFlowTiming.dotTravelFraction(atRevealProgress: revealProgress) else { return }
+            // The dot follows the same route as the link, bends included.
             func pointAlongLink(_ fraction: CGFloat) -> CGPoint {
-                CGPoint(x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction)
+                ScreenDrawingBoardDiagramLayout.point(atFraction: fraction, along: points)
             }
             // A short fading tail behind the dot shows which way it goes.
             for tailStep in 1...4 {
@@ -1309,6 +1509,28 @@ struct ScreenDrawingMarksView: View {
 
     private static let boardNodeFontSize: CGFloat = 16
     private static let boardNodeSmallFontSize: CGFloat = 13
+    private static let boardNodeIconSize: CGFloat = 18
+    private static let boardGroupLabelFontSize: CGFloat = 13
+
+    /// Where a box's icon and words go: the whole box for most shapes,
+    /// the part below the lid for a database, the middle of a diamond or
+    /// circle (whose corners are outside the shape).
+    static func boardBoxTextArea(in rect: CGRect, style: ScreenDrawingBoardBoxStyle) -> CGRect {
+        switch style {
+        case .database:
+            // Same lid height as `boardBoxOutlinePath`'s top oval.
+            let lidHeight = min(18, rect.height * 0.28)
+            return CGRect(x: rect.minX, y: rect.minY + lidHeight, width: rect.width, height: rect.height - lidHeight)
+        case .diamond:
+            return rect.insetBy(dx: rect.width * 0.15, dy: rect.height * 0.15)
+        case .circle, .cloud:
+            return rect.insetBy(dx: rect.width * 0.1, dy: rect.height * 0.1)
+        case .document:
+            return CGRect(x: rect.minX, y: rect.minY, width: rect.width - 6, height: rect.height)
+        case .box, .pill, .person:
+            return rect
+        }
+    }
     private static let boardTitleFontSize: CGFloat = 20
     /// Clicky's navy ink, for words on the white board (16:1 on white).
     private static let boardInkColor = Color(hex: "#0E1C36")

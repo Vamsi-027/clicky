@@ -96,7 +96,13 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
     /// Whiteboard: a named box Clicky lays out itself, in the board's grid
     /// cell (`column`, `row`, from 1) or the next free cell. Links, flows
     /// and focus refer to it by `name`.
-    case boardBox(name: String, text: String, column: Int?, row: Int?)
+    /// `style` is the box's shape word (cloud, database, person…, see
+    /// `ScreenDrawingBoardBoxStyle.named`) and `iconWord` a small icon
+    /// drawn beside the words (see `ScreenDrawingBoardIcons`).
+    case boardBox(name: String, text: String, column: Int?, row: Int?, style: String? = nil, iconWord: String? = nil)
+    /// Whiteboard: a dashed area around named boxes that belong together
+    /// ("your Mac", "the internet"), with its name in the corner.
+    case boardGroup(label: String?, memberNames: [String])
     /// Whiteboard: an arrow from one named box to another.
     case boardLink(fromName: String, toName: String, label: String?)
     /// Whiteboard: a dot travels along the link between two named boxes
@@ -120,7 +126,7 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
             return false
         case .point, .ring, .highlight, .underline, .arrow, .label, .stepNumber,
              .frame, .trace, .write, .sticky, .check, .cross, .spotlight, .clickTarget,
-             .board, .boardNode, .boardBox, .boardLink, .boardFlow, .boardFocus, .boardTie:
+             .board, .boardNode, .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardTie:
             return true
         }
     }
@@ -175,6 +181,9 @@ nonisolated struct ScreenDrawingMarkOptions: Equatable, Sendable {
     /// Whiteboard grid arguments (`board("…", cols: 3, rows: 2)`,
     /// `node("dns", "DNS", col: 2, row: 1)`), read by name.
     static let boardGridArgumentNames: Set<String> = ["cols", "columns", "rows", "col", "column", "row"]
+    /// Whiteboard box words read by name (`node("db", "Orders", shape:
+    /// "database", icon: "lock")`).
+    static let boardTextArgumentNames: Set<String> = ["shape", "kind", "style", "icon"]
 }
 
 /// One argument of a call line: a number, or text (quoted or a bare word).
@@ -250,7 +259,17 @@ nonisolated enum ScreenDrawingLineParser {
         var markOptions = ScreenDrawingMarkOptions()
         var positionalArguments: [ScreenDrawingArgument] = []
         var boardGridNumbers: [String: Int] = [:]
+        var boardTextOptions: [String: String] = [:]
         for namedArgument in namedArguments {
+            if let argumentName = namedArgument.name?.lowercased(),
+               ScreenDrawingMarkOptions.boardTextArgumentNames.contains(argumentName) {
+                let optionText = namedArgument.argument.textValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !optionText.isEmpty {
+                    // "shape", "kind" and "style" all mean the box's shape.
+                    boardTextOptions[argumentName == "icon" ? "icon" : "shape"] = optionText
+                }
+                continue
+            }
             if let argumentName = namedArgument.name?.lowercased(),
                ScreenDrawingMarkOptions.boardGridArgumentNames.contains(argumentName) {
                 if let gridNumber = namedArgument.argument.numberValue, gridNumber >= 1, gridNumber < 100 {
@@ -288,7 +307,8 @@ nonisolated enum ScreenDrawingLineParser {
             functionName: callParts.functionName,
             arguments: positionalArguments,
             markOptions: markOptions,
-            boardGridNumbers: boardGridNumbers
+            boardGridNumbers: boardGridNumbers,
+            boardTextOptions: boardTextOptions
         ) else {
             return .ignored(reason: "unsupported or malformed call: \(line.prefix(40))")
         }
@@ -409,7 +429,8 @@ nonisolated enum ScreenDrawingLineParser {
         functionName: String,
         arguments: [ScreenDrawingArgument],
         markOptions: ScreenDrawingMarkOptions,
-        boardGridNumbers: [String: Int] = [:]
+        boardGridNumbers: [String: Int] = [:],
+        boardTextOptions: [String: String] = [:]
     ) -> ScreenDrawingCommand? {
         let numbers = arguments.map(\.numberValue)
 
@@ -464,7 +485,14 @@ nonisolated enum ScreenDrawingLineParser {
                 boxName = firstText
                 boxText = textArguments.count >= 2 ? textArguments[1] : firstText
             }
-            return .boardBox(name: boxName, text: boxText, column: boardGridNumbers["column"], row: boardGridNumbers["row"])
+            return .boardBox(
+                name: boxName,
+                text: boxText,
+                column: boardGridNumbers["column"],
+                row: boardGridNumbers["row"],
+                style: boardTextOptions["shape"],
+                iconWord: boardTextOptions["icon"]
+            )
         }
 
         switch functionName.lowercased() {
@@ -508,6 +536,15 @@ nonisolated enum ScreenDrawingLineParser {
             guard let x = number(at: 0), let y = number(at: 1),
                   let width = number(at: 2), width > 0 else { return nil }
             return .underline(x: x, y: y, width: width)
+
+        case "group", "cluster", "area":
+            // group("your Mac", "browser", "dns"): the area's name, then
+            // the boxes in it.
+            let groupWords = arguments
+                .map { $0.textValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            guard groupWords.count >= 2 else { return nil }
+            return .boardGroup(label: groupWords[0], memberNames: Array(groupWords.dropFirst()))
 
         case "link", "join", "edge":
             guard let boxNames = names(count: 2) else { return nil }
