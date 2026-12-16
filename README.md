@@ -18,7 +18,7 @@ Hold **Control + Option** and ask a question. Clicky takes a screenshot, asks th
 ## What makes this version different
 
 - **Your voice stays on your Mac.** Speech-to-text uses Apple's on-device speech engines (SpeechAnalyzer on macOS 26+).
-- **Free, natural voice built in.** Replies are spoken by [Phonon 31M](https://huggingface.co/gradium/phonon-31m-en), an open voice model by Gradium that runs on your Mac and starts talking almost at once, with [Paradee 8M](https://huggingface.co/sahilmahendrakar/Paradee-8M-v1.3) as a small backup voice (and the voice on macOS 14), through [FluidAudio](https://github.com/FluidInference/FluidAudio). No ElevenLabs or other paid voice service.
+- **Free, natural voice built in.** Replies are spoken by [Phonon 31M](https://huggingface.co/gradium/phonon-31m-en), an open voice model by Gradium that runs on your Mac and starts talking almost at once, with [Paradee 8M](https://huggingface.co/sahilmahendrakar/Paradee-8M-v1.3) as a small backup voice (and the voice on macOS 14), through [FluidAudio](https://github.com/FluidInference/FluidAudio). Pick the voice (American or British) in Settings. No ElevenLabs or other paid voice service.
 - **Use the AI plan you already have.** Sign in with your ChatGPT Plus or Pro plan, no API key needed. Or paste your own OpenAI, Claude or Gemini API key (Gemini has a free tier). Keys stay in your Mac's Keychain.
 
 ## Choose where answers come from

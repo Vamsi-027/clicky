@@ -72,6 +72,46 @@ protocol BuddySpeechSynthesisProvider: AnyObject {
     /// Stops any in-progress reply immediately: playback, queued sentences
     /// and sentences still being synthesized.
     func stopPlayback()
+
+    // MARK: Choosing the voice (settings panel's Voice section)
+
+    /// True where there are two voices to pick: the reply voice (Phonon,
+    /// macOS 15+) and the backup voice (Paradee). On macOS 14 Paradee is
+    /// the reply voice and there is no separate backup to pick.
+    var hasSeparateBackupVoice: Bool { get }
+
+    /// The chosen voice's identifier, e.g. "en_us_Zoey" or "af_heart".
+    func selectedVoiceIdentifier(for spokenVoiceRole: SpokenVoiceRole) -> String
+
+    /// Uses this voice from the next sentence on and remembers it.
+    func setSelectedVoiceIdentifier(_ voiceIdentifier: String, for spokenVoiceRole: SpokenVoiceRole)
+
+    /// The English voices to pick from. Phonon's full list is only known once
+    /// its model has loaded; until then a few well-known voices are listed.
+    func availableVoiceOptions(for spokenVoiceRole: SpokenVoiceRole) async -> [SpokenVoiceOption]
+
+    /// Stops whatever is playing and says a short line in that voice.
+    func playVoiceSample(for spokenVoiceRole: SpokenVoiceRole)
+}
+
+/// Which of the two voices a setting is about.
+enum SpokenVoiceRole {
+    /// The voice replies are spoken in: Phonon on macOS 15+, else Paradee.
+    case replyVoice
+    /// Paradee, used while Phonon downloads or if it fails (macOS 15+ only).
+    case backupVoice
+}
+
+/// One voice in the settings menu.
+struct SpokenVoiceOption: Identifiable, Hashable {
+    /// What the voice engine is given, e.g. "en_us_Zoey" or "bf_isabella".
+    let voiceIdentifier: String
+    /// The name shown in the menu, e.g. "Zoey".
+    let displayName: String
+    /// "American" or "British", used to group the menu.
+    let accentName: String
+
+    var id: String { voiceIdentifier }
 }
 
 /// How far along getting the voice ready is. On first launch the voice

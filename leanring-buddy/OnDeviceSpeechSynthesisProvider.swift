@@ -158,9 +158,18 @@ final class OnDeviceSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
     }
 
     func openSpeechStream(onFirstAudioStarted: @escaping () -> Void) -> any BuddySpeechStream {
+        openSpeechStream(
+            replyVoiceChoice: ReplyVoiceChoice(voiceEngineSlot: voiceEngineSlotForNewReply()),
+            onFirstAudioStarted: onFirstAudioStarted
+        )
+    }
+
+    private func openSpeechStream(
+        replyVoiceChoice: ReplyVoiceChoice,
+        onFirstAudioStarted: @escaping () -> Void
+    ) -> SentenceBySentenceSpeechStream {
         stopPlayback()
 
-        let replyVoiceChoice = ReplyVoiceChoice(voiceEngineSlot: voiceEngineSlotForNewReply())
         let newSpeechStream = SentenceBySentenceSpeechStream(
             synthesizeSamplesForTextChunk: { [weak self] textChunk in
                 guard let self else { throw CancellationError() }
@@ -191,6 +200,61 @@ final class OnDeviceSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
         case .downloading, .settingUp:
             return backupVoiceEngineSlot
         }
+    }
+
+    // MARK: - Choosing the Voice
+
+    /// Phonon on macOS 15+, else Paradee.
+    private var replyVoiceEngineSlot: OnDeviceVoiceEngineSlot {
+        mainVoiceEngineSlot ?? backupVoiceEngineSlot
+    }
+
+    private func voiceEngineSlot(for spokenVoiceRole: SpokenVoiceRole) -> OnDeviceVoiceEngineSlot {
+        switch spokenVoiceRole {
+        case .replyVoice:
+            return replyVoiceEngineSlot
+        case .backupVoice:
+            return backupVoiceEngineSlot
+        }
+    }
+
+    var hasSeparateBackupVoice: Bool {
+        mainVoiceEngineSlot != nil
+    }
+
+    func selectedVoiceIdentifier(for spokenVoiceRole: SpokenVoiceRole) -> String {
+        voiceEngineSlot(for: spokenVoiceRole).voiceEngine.selectedVoiceIdentifier
+    }
+
+    func setSelectedVoiceIdentifier(_ voiceIdentifier: String, for spokenVoiceRole: SpokenVoiceRole) {
+        let voiceEngine = voiceEngineSlot(for: spokenVoiceRole).voiceEngine
+        voiceEngine.selectedVoiceIdentifier = voiceIdentifier
+        print("🔊 TTS: \(voiceEngine.displayName) voice set to \(voiceIdentifier)")
+    }
+
+    func availableVoiceOptions(for spokenVoiceRole: SpokenVoiceRole) async -> [SpokenVoiceOption] {
+        await voiceEngineSlot(for: spokenVoiceRole).voiceEngine.availableVoiceOptions()
+    }
+
+    /// Short enough to hear the voice without sitting through a speech.
+    private static let voiceSampleLine = "Hi, I'm Clicky. This is how I'll sound when I answer you."
+
+    /// Speaks the sample in exactly that voice: no per-reply choice, so the
+    /// backup voice can be heard even while Phonon is ready. Skipped while
+    /// that voice is still downloading or loading, so a sample never plays
+    /// minutes after the click; the new choice is still used once it loads.
+    func playVoiceSample(for spokenVoiceRole: SpokenVoiceRole) {
+        let sampleVoiceEngineSlot = voiceEngineSlot(for: spokenVoiceRole)
+        guard sampleVoiceEngineSlot.loadState == .ready else {
+            print("🔊 TTS: no sample, \(sampleVoiceEngineSlot.voiceEngine.displayName) isn't loaded yet")
+            return
+        }
+        let sampleSpeechStream = openSpeechStream(
+            replyVoiceChoice: ReplyVoiceChoice(voiceEngineSlot: sampleVoiceEngineSlot),
+            onFirstAudioStarted: {}
+        )
+        sampleSpeechStream.pushText(Self.voiceSampleLine)
+        sampleSpeechStream.finishInput()
     }
 
     func stopPlayback() {

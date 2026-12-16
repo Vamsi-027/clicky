@@ -158,6 +158,10 @@ struct CompanionPanelView: View {
 
             panelSeparator
 
+            voiceSection
+
+            panelSeparator
+
             privacySection
 
             panelSeparator
@@ -226,7 +230,7 @@ struct CompanionPanelView: View {
                 PanelHeaderTextButton(
                     title: "Settings",
                     systemImageName: "gearshape",
-                    helpText: "Answers, privacy, sounds, skills (\u{2318},)"
+                    helpText: "Answers, voice, privacy, skills (\u{2318},)"
                 ) {
                     showPanelPage(.settings)
                 }
@@ -427,6 +431,92 @@ struct CompanionPanelView: View {
             .fixedSize()
             .pointerCursor()
         }
+    }
+
+    // MARK: - Voice
+
+    /// Which voice Clicky speaks in, made on this Mac. Phonon's English
+    /// voices on macOS 15+ with Paradee as the backup; Paradee's voices on
+    /// macOS 14. Picking a voice (even the one already checked) says a
+    /// short line in it, so there is no separate sample button.
+    private var voiceSection: some View {
+        PanelSection(title: "Voice") {
+            voicePickerRow(
+                title: "Voice",
+                spokenVoiceRole: .replyVoice,
+                voiceOptions: companionManager.replyVoiceOptions,
+                selectedVoiceIdentifier: companionManager.selectedReplyVoiceIdentifier,
+                // Picking still works then; it's used once the voice has loaded.
+                subtitle: companionManager.isVoiceReadyToSpeak ? nil : "Still downloading",
+                helpText: "The voice Clicky answers in. Made on your Mac, nothing is sent anywhere. Pick one to hear it."
+            )
+
+            if companionManager.hasSeparateBackupVoice {
+                voicePickerRow(
+                    title: "Backup voice",
+                    spokenVoiceRole: .backupVoice,
+                    voiceOptions: companionManager.backupVoiceOptions,
+                    selectedVoiceIdentifier: companionManager.selectedBackupVoiceIdentifier,
+                    subtitle: nil,
+                    helpText: "A smaller voice Clicky uses while the main voice downloads, or if it ever fails. Pick one to hear it."
+                )
+            }
+
+            speakTypedAnswersToggleRow
+        }
+        .onAppear {
+            companionManager.refreshVoiceSettings()
+        }
+    }
+
+    /// A pop-up menu of voices grouped by accent (American, then British),
+    /// with a check next to the one in use.
+    private func voicePickerRow(
+        title: String,
+        spokenVoiceRole: SpokenVoiceRole,
+        voiceOptions: [SpokenVoiceOption],
+        selectedVoiceIdentifier: String,
+        subtitle: String?,
+        helpText: String
+    ) -> some View {
+        let accentNamesInMenuOrder = voiceOptions.reduce(into: [String]()) { accentNames, voiceOption in
+            if !accentNames.contains(voiceOption.accentName) {
+                accentNames.append(voiceOption.accentName)
+            }
+        }
+        let selectedVoiceDisplayName = voiceOptions
+            .first(where: { $0.voiceIdentifier == selectedVoiceIdentifier })?
+            .displayName
+            ?? PhononVoiceCatalog.englishVoiceOption(forVoiceIdentifier: selectedVoiceIdentifier)?.displayName
+            ?? ParadeeVoiceEngine.englishVoiceOptions.first(where: { $0.voiceIdentifier == selectedVoiceIdentifier })?.displayName
+            ?? ""
+
+        return PanelRow(title: title, subtitle: subtitle) {
+            Menu {
+                ForEach(accentNamesInMenuOrder, id: \.self) { accentName in
+                    Section(accentName) {
+                        ForEach(voiceOptions.filter { $0.accentName == accentName }) { voiceOption in
+                            Button(action: {
+                                companionManager.chooseVoice(voiceOption, for: spokenVoiceRole)
+                            }) {
+                                if voiceOption.voiceIdentifier == selectedVoiceIdentifier {
+                                    Label(voiceOption.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(voiceOption.displayName)
+                                }
+                            }
+                        }
+                    }
+                }
+            } label: {
+                PanelMenuLabel(text: selectedVoiceDisplayName)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .pointerCursor()
+        }
+        .help(helpText)
     }
 
     // MARK: - Privacy
@@ -635,7 +725,6 @@ struct CompanionPanelView: View {
     /// App-wide preferences and the intro replay.
     private var generalSection: some View {
         PanelSection(title: "General") {
-            speakTypedAnswersToggleRow
             drawingSoundsToggleRow
             replayIntroRow
         }

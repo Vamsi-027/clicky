@@ -9,11 +9,12 @@
 //    Neural Engine. Gradium's English normalizer reads numbers, prices,
 //    emails and URLs properly.
 //  - ParadeeVoiceEngine: Paradee 8M (Apache 2.0), Kokoro-82M distilled to
-//    8M parameters with Kokoro's af_heart voice. About 15 MB, runs on the
+//    8M parameters, Kokoro's af_heart voice by default. About 15 MB, runs on the
 //    CPU on macOS 14+ at over 100x real time. The backup voice.
 //
 //  Each engine takes one sentence and returns its audio as 24 kHz mono
-//  Float32 samples. `OnDeviceVoiceEngineSlot` loads an engine once and tracks
+//  Float32 samples. Each remembers its chosen voice (settings panel, Voice
+//  section) in UserDefaults. `OnDeviceVoiceEngineSlot` loads an engine once and tracks
 //  how far its download has got, for the onboarding tour's download bar.
 //
 
@@ -37,6 +38,13 @@ protocol OnDeviceVoiceEngine: AnyObject {
 
     /// Synthesizes one sentence into 24 kHz mono Float32 samples.
     func synthesizeSamples(forText text: String) async throws -> [Float]
+
+    /// The voice the next sentence is spoken in, e.g. "en_us_Zoey". Saved
+    /// in UserDefaults when changed.
+    var selectedVoiceIdentifier: String { get set }
+
+    /// The English voices this engine can speak in, for the settings menu.
+    func availableVoiceOptions() async -> [SpokenVoiceOption]
 }
 
 // MARK: - Phonon (main voice)
@@ -46,24 +54,98 @@ protocol OnDeviceVoiceEngine: AnyObject {
 final class PhononVoiceEngine: OnDeviceVoiceEngine {
     let displayName = "Phonon"
 
-    /// One of Phonon's 25 English catalog voices (American, female), the
-    /// closest to the af_heart voice Clicky used before. Others to try:
-    /// "en_us_Easton" (American, male) and "en_gb_Maeve" (British, female).
-    /// These three ship as ready-made voice snapshots, so the first reply
-    /// doesn't have to prepare the voice first.
-    static let phononVoiceName = "en_us_Zoey"
+    private static let selectedVoiceUserDefaultsKey = "phononVoiceIdentifier"
+
+    /// Chosen in settings; Zoey (PhononVoiceCatalog.defaultVoiceIdentifier)
+    /// until then.
+    var selectedVoiceIdentifier: String =
+        UserDefaults.standard.string(forKey: PhononVoiceEngine.selectedVoiceUserDefaultsKey)
+        ?? PhononVoiceCatalog.defaultVoiceIdentifier {
+        didSet {
+            UserDefaults.standard.set(selectedVoiceIdentifier, forKey: Self.selectedVoiceUserDefaultsKey)
+        }
+    }
 
     private let phononManager = PocketTtsSmallManager(
         model: .phonon31m,
-        defaultVoice: PhononVoiceEngine.phononVoiceName
+        defaultVoice: PhononVoiceCatalog.defaultVoiceIdentifier
     )
+
+    /// Every voice in the loaded model pack (English, characters and other
+    /// languages). Empty until the model has loaded.
+    private var voiceIdentifiersInLoadedModel: [String] = []
 
     func loadModel(downloadProgressHandler: @escaping ProgressHandler) async throws {
         try await phononManager.initialize(progressHandler: downloadProgressHandler)
+        voiceIdentifiersInLoadedModel = (try? await phononManager.availableVoices()) ?? []
+
+        // A saved voice a newer model no longer has would fail every
+        // sentence and switch Phonon off, so go back to the default.
+        if !voiceIdentifiersInLoadedModel.isEmpty,
+           !voiceIdentifiersInLoadedModel.contains(selectedVoiceIdentifier) {
+            print("⚠️ TTS: Phonon has no voice \(selectedVoiceIdentifier); using \(PhononVoiceCatalog.defaultVoiceIdentifier)")
+            selectedVoiceIdentifier = PhononVoiceCatalog.defaultVoiceIdentifier
+        }
     }
 
     func synthesizeSamples(forText text: String) async throws -> [Float] {
-        try await phononManager.synthesizeSamples(text: text, voice: Self.phononVoiceName)
+        try await phononManager.synthesizeSamples(text: text, voice: selectedVoiceIdentifier)
+    }
+
+    func availableVoiceOptions() async -> [SpokenVoiceOption] {
+        let voiceIdentifiersToList = voiceIdentifiersInLoadedModel.isEmpty
+            ? PhononVoiceCatalog.voiceIdentifiersListedBeforeTheModelLoads
+            : voiceIdentifiersInLoadedModel
+        return PhononVoiceCatalog.englishVoiceOptions(fromVoiceIdentifiers: voiceIdentifiersToList + [selectedVoiceIdentifier])
+    }
+}
+
+/// Phonon's English voices are named "en_us_<Name>" (American) and
+/// "en_gb_<Name>" (British). Its pack also has character voices and French,
+/// German, Spanish and Portuguese voices, which aren't offered: the model
+/// only speaks English, and character voices don't suit a tutor.
+enum PhononVoiceCatalog {
+    /// American, female, the closest to the af_heart voice Clicky had before.
+    /// Ships as a ready-made voice snapshot, so the first reply doesn't have
+    /// to prepare the voice.
+    static let defaultVoiceIdentifier = "en_us_Zoey"
+
+    /// Listed while Phonon is still downloading, before its own list can be
+    /// read. All are in FluidAudio's Phonon demo, so they exist.
+    static let voiceIdentifiersListedBeforeTheModelLoads = [
+        "en_us_Zoey", "en_us_Easton", "en_us_Juniper", "en_us_Miles", "en_gb_Maeve", "en_gb_Hugh",
+    ]
+
+    private static let accentNameForVoiceIdentifierPrefix: [(voiceIdentifierPrefix: String, accentName: String)] = [
+        ("en_us_", "American"),
+        ("en_gb_", "British"),
+    ]
+
+    /// nil for anything that isn't an English catalog voice.
+    static func englishVoiceOption(forVoiceIdentifier voiceIdentifier: String) -> SpokenVoiceOption? {
+        for (voiceIdentifierPrefix, accentName) in accentNameForVoiceIdentifierPrefix
+        where voiceIdentifier.hasPrefix(voiceIdentifierPrefix) {
+            let voiceName = voiceIdentifier
+                .dropFirst(voiceIdentifierPrefix.count)
+                .replacingOccurrences(of: "_", with: " ")
+            guard !voiceName.isEmpty else { return nil }
+            return SpokenVoiceOption(voiceIdentifier: voiceIdentifier, displayName: voiceName, accentName: accentName)
+        }
+        return nil
+    }
+
+    /// English voices only, without duplicates, American first, then by name.
+    static func englishVoiceOptions(fromVoiceIdentifiers voiceIdentifiers: [String]) -> [SpokenVoiceOption] {
+        let englishVoiceOptions = Set(voiceIdentifiers).compactMap { englishVoiceOption(forVoiceIdentifier: $0) }
+        let accentNamesInMenuOrder = accentNameForVoiceIdentifierPrefix.map(\.accentName)
+        return englishVoiceOptions.sorted { firstVoiceOption, secondVoiceOption in
+            let firstAccentPosition = accentNamesInMenuOrder.firstIndex(of: firstVoiceOption.accentName) ?? 0
+            let secondAccentPosition = accentNamesInMenuOrder.firstIndex(of: secondVoiceOption.accentName) ?? 0
+            if firstAccentPosition != secondAccentPosition {
+                return firstAccentPosition < secondAccentPosition
+            }
+            return firstVoiceOption.displayName < secondVoiceOption.displayName
+        }
     }
 }
 
@@ -73,9 +155,42 @@ final class PhononVoiceEngine: OnDeviceVoiceEngine {
 final class ParadeeVoiceEngine: OnDeviceVoiceEngine {
     let displayName = "Paradee"
 
-    /// Kokoro's warm American English female voice, the voice Clicky had
-    /// before Phonon.
-    private static let paradeeVoice: ParadeeVoice = .afHeart
+    private static let selectedVoiceUserDefaultsKey = "paradeeVoiceIdentifier"
+
+    /// Paradee's four English voices. Heart, Kokoro's warm American female
+    /// voice, is the one Clicky had before Phonon. The British voices fetch
+    /// a small British word list the first time they speak.
+    static let englishVoiceOptions: [SpokenVoiceOption] = [
+        SpokenVoiceOption(voiceIdentifier: ParadeeVoice.afHeart.rawValue, displayName: "Heart", accentName: "American"),
+        SpokenVoiceOption(voiceIdentifier: ParadeeVoice.amPuck.rawValue, displayName: "Puck", accentName: "American"),
+        SpokenVoiceOption(voiceIdentifier: ParadeeVoice.bfIsabella.rawValue, displayName: "Isabella", accentName: "British"),
+        SpokenVoiceOption(voiceIdentifier: ParadeeVoice.bmFable.rawValue, displayName: "Fable", accentName: "British"),
+    ]
+
+    private static let defaultVoice: ParadeeVoice = .afHeart
+
+    /// Chosen in settings; Heart until then. Anything that isn't one of the
+    /// English voices above (Paradee also has Hindi, French and Spanish
+    /// voices, which would read English wrongly) falls back to Heart.
+    var selectedVoiceIdentifier: String = ParadeeVoiceEngine.savedEnglishVoice().rawValue {
+        didSet {
+            UserDefaults.standard.set(selectedVoiceIdentifier, forKey: Self.selectedVoiceUserDefaultsKey)
+        }
+    }
+
+    private var selectedVoice: ParadeeVoice {
+        Self.englishVoice(forVoiceIdentifier: selectedVoiceIdentifier) ?? Self.defaultVoice
+    }
+
+    private static func savedEnglishVoice() -> ParadeeVoice {
+        let savedVoiceIdentifier = UserDefaults.standard.string(forKey: selectedVoiceUserDefaultsKey) ?? ""
+        return englishVoice(forVoiceIdentifier: savedVoiceIdentifier) ?? defaultVoice
+    }
+
+    private static func englishVoice(forVoiceIdentifier voiceIdentifier: String) -> ParadeeVoice? {
+        guard englishVoiceOptions.contains(where: { $0.voiceIdentifier == voiceIdentifier }) else { return nil }
+        return ParadeeVoice(rawValue: voiceIdentifier)
+    }
 
     /// Paradee 1.3 in int8 on the CPU (FluidAudio's defaults; its LSTMs
     /// don't run on the GPU).
@@ -83,12 +198,18 @@ final class ParadeeVoiceEngine: OnDeviceVoiceEngine {
 
     func loadModel(downloadProgressHandler: @escaping ProgressHandler) async throws {
         // ParadeeManager.initialize takes no progress callback. The download
-        // is small, so the tour shows "Setting it up" instead of a bar.
-        try await paradeeManager.initialize(voices: [Self.paradeeVoice])
+        // is small, so the tour shows "Setting it up" instead of a bar. Every
+        // English voice shares the same model, so switching voices later
+        // needs no new load.
+        try await paradeeManager.initialize(voices: [selectedVoice])
     }
 
     func synthesizeSamples(forText text: String) async throws -> [Float] {
-        try await paradeeManager.synthesize(text: text, voice: Self.paradeeVoice)
+        try await paradeeManager.synthesize(text: text, voice: selectedVoice)
+    }
+
+    func availableVoiceOptions() async -> [SpokenVoiceOption] {
+        Self.englishVoiceOptions
     }
 }
 
