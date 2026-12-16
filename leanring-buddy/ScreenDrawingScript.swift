@@ -118,7 +118,9 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
     /// `style` is the box's shape word (cloud, database, person…, see
     /// `ScreenDrawingBoardBoxStyle.named`) and `iconWord` a small icon
     /// drawn beside the words (see `ScreenDrawingBoardIcons`).
-    case boardBox(name: String, text: String, column: Int?, row: Int?, style: String? = nil, iconWord: String? = nil)
+    /// `look` "dim" draws its picture faded (a dark photo, a closed lens)
+    /// until a change(...) brightens it.
+    case boardBox(name: String, text: String, column: Int?, row: Int?, style: String? = nil, iconWord: String? = nil, look: String? = nil)
     /// Whiteboard: a dashed area around named boxes that belong together
     /// ("your Mac", "the internet"), with its name in the corner.
     case boardGroup(label: String?, memberNames: [String])
@@ -131,6 +133,10 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
     /// Whiteboard: a named box lights up for a moment (what is being
     /// talked about now).
     case boardFocus(name: String)
+    /// Whiteboard: a named box changes in place while Clicky talks (the
+    /// lens goes from "f/11" to "f/2", the photo brightens): new words, a
+    /// new picture, or a new look; what is left out stays.
+    case boardChange(name: String, text: String?, iconWord: String?, look: String?)
     /// Whiteboard: an arrow from a named box to the real thing on screen
     /// (screenshot pixels, like ring), which is ringed. Ties the idea to
     /// the user's own app.
@@ -154,7 +160,7 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
             return false
         case .point, .ring, .highlight, .underline, .arrow, .label, .stepNumber,
              .frame, .trace, .write, .sticky, .check, .cross, .spotlight, .zoom, .callout, .clickTarget,
-             .board, .boardNode, .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardTie,
+             .board, .boardNode, .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardChange, .boardTie,
              .boardChart, .boardTable, .boardFormula, .boardPage, .boardSteps, .boardTick, .boardRecap:
             return true
         }
@@ -212,7 +218,7 @@ nonisolated struct ScreenDrawingMarkOptions: Equatable, Sendable {
     static let boardGridArgumentNames: Set<String> = ["cols", "columns", "rows", "col", "column", "row", "pages"]
     /// Whiteboard box words read by name (`node("db", "Orders", shape:
     /// "database", icon: "lock")`).
-    static let boardTextArgumentNames: Set<String> = ["shape", "kind", "style", "icon", "unit", "units"]
+    static let boardTextArgumentNames: Set<String> = ["shape", "kind", "style", "icon", "unit", "units", "look", "tone"]
 }
 
 /// One argument of a call line: a number, or text (quoted or a bare word).
@@ -299,6 +305,7 @@ nonisolated enum ScreenDrawingLineParser {
                     switch argumentName {
                     case "icon": boardTextOptions["icon"] = optionText
                     case "unit", "units": boardTextOptions["unit"] = optionText
+                    case "look", "tone": boardTextOptions["look"] = optionText
                     default: boardTextOptions["shape"] = optionText
                     }
                 }
@@ -526,7 +533,8 @@ nonisolated enum ScreenDrawingLineParser {
                 column: boardGridNumbers["column"],
                 row: boardGridNumbers["row"],
                 style: boardTextOptions["shape"],
-                iconWord: boardTextOptions["icon"]
+                iconWord: boardTextOptions["icon"],
+                look: boardTextOptions["look"]
             )
         }
 
@@ -647,6 +655,16 @@ nonisolated enum ScreenDrawingLineParser {
         case "light", "glow", "active", "lightup":
             guard let boxNames = names(count: 1) else { return nil }
             return .boardFocus(name: boxNames[0])
+
+        case "change", "become", "morph", "turninto", "swap":
+            // change("lens", "f/2"), change("photo", look: "bright"),
+            // change("lens", icon: "sun"): at least one thing must change.
+            guard let boxNames = names(count: 1) else { return nil }
+            let newText = label(from: 1)
+            let newIconWord = boardTextOptions["icon"]
+            let newLook = boardTextOptions["look"]
+            guard newText != nil || newIconWord != nil || newLook != nil else { return nil }
+            return .boardChange(name: boxNames[0], text: newText, iconWord: newIconWord, look: newLook)
 
         case "tie", "pointout", "showonscreen", "tieto":
             guard let boxNames = names(count: 1),

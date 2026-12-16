@@ -136,6 +136,10 @@ struct BlueCursorView: View {
 
     /// Speech bubble text shown when pointing at a detected element.
     @State private var navigationBubbleText: String = ""
+    /// Counts flights to a target. A whiteboard explanation sends the
+    /// cursor from thing to thing a second or two apart, so the "fly back
+    /// to the mouse" timer of an earlier stop must not cut the next one short.
+    @State private var pointingFlightNumber = 0
     @State private var navigationBubbleOpacity: Double = 0.0
     @State private var navigationBubbleSize: CGSize = .zero
 
@@ -434,6 +438,7 @@ struct BlueCursorView: View {
         // Enter navigation mode — stop cursor following
         buddyNavigationMode = .navigatingToTarget
         isReturningToCursor = false
+        pointingFlightNumber += 1
 
         animateBezierFlightArc(to: clampedTarget) {
             guard self.buddyNavigationMode == .navigatingToTarget else { return }
@@ -540,13 +545,16 @@ struct BlueCursorView: View {
             ?? navigationPointerPhrases.randomElement()
             ?? "right here"
 
+        let flightNumberOfThisStop = pointingFlightNumber
         streamNavigationBubbleCharacter(phrase: pointerPhrase, characterIndex: 0) {
             // All characters streamed — hold for 3 seconds, then fly back
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
-                guard self.buddyNavigationMode == .pointingAtTarget else { return }
+                guard self.buddyNavigationMode == .pointingAtTarget,
+                      self.pointingFlightNumber == flightNumberOfThisStop else { return }
                 self.navigationBubbleOpacity = 0.0
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                    guard self.buddyNavigationMode == .pointingAtTarget else { return }
+                    guard self.buddyNavigationMode == .pointingAtTarget,
+                          self.pointingFlightNumber == flightNumberOfThisStop else { return }
                     self.startFlyingBackToCursor()
                 }
             }

@@ -136,6 +136,10 @@ final class ScreenDrawingConductor {
         /// A walkthrough target(...): the drawing stays up until the user
         /// clicks (or the walkthrough ends) instead of fading after 3 s.
         var isWalkthroughClickTarget = false
+        /// On a whiteboard: the cursor flies beside the thing Clicky is
+        /// talking about (no bubble) while it is drawn, like in the launch
+        /// video, instead of the pen waiting for a point(...) flight.
+        var cursorRidesAlong = false
     }
 
     private let speechStream: any BuddySpeechStream
@@ -185,6 +189,9 @@ final class ScreenDrawingConductor {
     private var activeBoardGrid = ScreenDrawingBoardDiagramLayout.gridSize(columnCount: nil, rowCount: nil)
     private var boardBoxFramesByName: [String: CGRect] = [:]
     private var boardBoxTextsByName: [String: String] = [:]
+    /// What each named box looks like now, so change(...) knows what it
+    /// changes from (and keeps what it leaves out).
+    private var boardBoxShapesByName: [String: ScreenDrawingMarkShape] = [:]
     private var boardBoxNamesInOrder: [String] = []
     private var usedBoardGridCells: Set<ScreenDrawingBoardGridCell> = []
     /// Longer lessons: which page of the board this is, and how many the
@@ -425,6 +432,8 @@ final class ScreenDrawingConductor {
             await placeAndAddMark(for: command, markOptions: markOptions)
         case .boardPage(let title, let columnCount, let rowCount):
             await openNextBoardPage(title: title, columnCount: columnCount, rowCount: rowCount)
+        case .boardChange(let name, let newText, let newIconWord, let newLookWord):
+            changeBoardBox(named: name, newText: newText, newIconWord: newIconWord, newLookWord: newLookWord)
         case .boardRecap:
             await openNextBoardPage(title: "recap", columnCount: nil, rowCount: nil)
             await placeAndAddMark(for: command, markOptions: markOptions)
@@ -581,12 +590,15 @@ final class ScreenDrawingConductor {
 
             var penStartDate = markStartDate
             if let cursorTarget = placedMark.cursorTarget {
-                // The cursor flies first; its ring is drawn as it lands.
+                // The cursor flies first; its ring is drawn as it lands. On
+                // a board it just rides along while the picture appears.
                 let pointCursor = self.pointCursor
                 runStep(at: markStartDate) {
                     pointCursor(cursorTarget, placedMark.displayFrame, placedMark.cursorLabel)
                 }
-                penStartDate = markStartDate.addingTimeInterval(0.6)
+                if !placedMark.cursorRidesAlong {
+                    penStartDate = markStartDate.addingTimeInterval(0.6)
+                }
             }
 
             screenDrawingCanvas.addMark(
@@ -721,7 +733,7 @@ final class ScreenDrawingConductor {
         case .board(_, let title, _):
             // The card appears at once; the title is written letter by letter.
             return min(2.2, max(0.45, 0.3 + 0.045 * Double(title?.count ?? 0)))
-        case .node(_, let text, _, _):
+        case .node(_, let text, _, _, _):
             return min(1.2, 0.5 + 0.02 * Double(text.count))
         case .group:
             return 0.7
@@ -800,7 +812,7 @@ final class ScreenDrawingConductor {
             return placeMarkOnBoard(for: command, boardLayout: activeBoardLayout)
         }
         switch command {
-        case .boardNode, .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardTie,
+        case .boardNode, .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardChange, .boardTie,
              .boardChart, .boardTable, .boardFormula, .boardPage, .boardSteps, .boardTick, .boardRecap:
             print("✏️ Screen drawing: a whiteboard line outside a board was skipped")
             return nil
@@ -947,7 +959,7 @@ final class ScreenDrawingConductor {
 
         case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
              .waitForUser, .finishWalkthrough, .board, .boardNode, .endBoard,
-             .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardTie,
+             .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardChange, .boardTie,
              .boardChart, .boardTable, .boardFormula, .boardPage, .boardSteps, .boardTick, .boardRecap:
             return nil
         }
@@ -1099,6 +1111,7 @@ final class ScreenDrawingConductor {
         activeBoardLayout = nil
         boardBoxFramesByName.removeAll()
         boardBoxTextsByName.removeAll()
+        boardBoxShapesByName.removeAll()
         boardBoxNamesInOrder.removeAll()
         usedBoardGridCells.removeAll()
         linkedBoardBoxPairs.removeAll()
@@ -1170,6 +1183,50 @@ final class ScreenDrawingConductor {
     /// The old page fades (0.45 s) before the new card comes in.
     private static let boardPageTurnPauseInSeconds: TimeInterval = 0.5
 
+    /// change("lens", "f/2"): the named box changes in place when its turn
+    /// in the voice comes (old look fades, new one pops in), with the
+    /// cursor beside it. Its frame stays, so links and focus still fit.
+    private func changeBoardBox(named requestedName: String, newText: String?, newIconWord: String?, newLookWord: String?) {
+        guard let activeBoardLayout else {
+            print("✏️ Screen drawing: change(...) outside a board was skipped")
+            return
+        }
+        guard let changedBox = boardBoxFrame(named: requestedName),
+              case .node(let boxFrame, let oldText, let boxStyle, let oldIconSymbolName, let oldLook)? = boardBoxShapesByName[changedBox.name] else {
+            return
+        }
+        // Only a symbol this Mac has; otherwise the old picture stays.
+        let newIconSymbolName = newIconWord
+            .flatMap { ScreenDrawingBoardIcons.symbolName(forIconWord: $0) }
+            .flatMap { symbolName in NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) == nil ? nil : symbolName }
+        let changedShape = ScreenDrawingMarkShape.node(
+            rect: boxFrame,
+            text: newText ?? oldText,
+            style: boxStyle,
+            iconSymbolName: newIconSymbolName ?? oldIconSymbolName,
+            look: ScreenDrawingBoardPictureLook.named(newLookWord) ?? oldLook
+        )
+        boardBoxShapesByName[changedBox.name] = changedShape
+        if let newText {
+            boardBoxTextsByName[changedBox.name] = newText
+        }
+        markDescriptionsForModel.append("changed \"\(oldText.prefix(40))\"" + (newText.map { " to \"\($0.prefix(40))\"" } ?? ""))
+
+        let pointCursor = self.pointCursor
+        let cursorSpot = ScreenDrawingBoardPictureNode.cursorSpot(besideBoxFrame: boxFrame)
+        let displayFrame = activeBoardLayout.displayFrame
+        addPlacedMark(PlacedMark(
+            shape: nil, displayFrame: .zero, cursorTarget: nil, cursorLabel: nil,
+            canvasActionAtStart: { screenDrawingCanvas in
+                pointCursor(cursorSpot, displayFrame, "")
+                if !screenDrawingCanvas.changeBoardBoxMark(at: boxFrame, to: changedShape) {
+                    print("✏️ Screen drawing: change(\"\(requestedName)\") found the box gone, skipped")
+                }
+            }
+        ))
+        print("✏️ Screen drawing: change \"\(changedBox.name)\"")
+    }
+
     /// The frame of the box the model named, matched loosely (case, spaces,
     /// or the box's own words). Logs and returns nil when there's none.
     private func boardBoxFrame(named requestedName: String) -> (name: String, frame: CGRect)? {
@@ -1215,6 +1272,18 @@ final class ScreenDrawingConductor {
         func boardMark(_ shape: ScreenDrawingMarkShape) -> PlacedMark {
             PlacedMark(shape: shape, displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
         }
+        /// A mark about one box: Clicky's cursor flies beside the box (no
+        /// bubble) as it is drawn.
+        func boardMarkWithCursorBeside(_ shape: ScreenDrawingMarkShape, boxFrame: CGRect) -> PlacedMark {
+            var placedMark = PlacedMark(
+                shape: shape,
+                displayFrame: displayFrame,
+                cursorTarget: ScreenDrawingBoardPictureNode.cursorSpot(besideBoxFrame: boxFrame),
+                cursorLabel: ""
+            )
+            placedMark.cursorRidesAlong = true
+            return placedMark
+        }
 
         switch command {
         case .boardNode(let x, let y, let width, let height, let text):
@@ -1250,7 +1319,7 @@ final class ScreenDrawingConductor {
             return boardMark(.cross(center: boardPoint(x, y)))
         case .spotlight(let x, let y, let width, let height):
             return boardMark(.spotlight(rect: boardRect(x, y, width, height)))
-        case .boardBox(let name, let text, let column, let row, let styleName, let iconWord):
+        case .boardBox(let name, let text, let column, let row, let styleName, let iconWord, let lookWord):
             let boxStyle = ScreenDrawingBoardBoxStyle.named(styleName)
             // Only symbols this Mac has: a box with a missing icon stays a
             // box instead of an empty picture.
@@ -1280,7 +1349,15 @@ final class ScreenDrawingConductor {
             }
             boardBoxFramesByName[name] = boxFrame
             boardBoxTextsByName[name] = text
-            return boardMark(.node(rect: boxFrame, text: text, style: boxStyle, iconSymbolName: iconSymbolName))
+            let boxShape = ScreenDrawingMarkShape.node(
+                rect: boxFrame,
+                text: text,
+                style: boxStyle,
+                iconSymbolName: iconSymbolName,
+                look: ScreenDrawingBoardPictureLook.named(lookWord) ?? .normal
+            )
+            boardBoxShapesByName[name] = boxShape
+            return boardMarkWithCursorBeside(boxShape, boxFrame: boxFrame)
         case .boardGroup(let label, let memberNames):
             let memberFrames = memberNames.compactMap { boardBoxFrame(named: $0)?.frame }
             // AppKit's y goes up, so the group's top edge is its maxY.
@@ -1296,11 +1373,15 @@ final class ScreenDrawingConductor {
         case .boardFlow(let fromName, let toName, let label):
             guard let fromBox = boardBoxFrame(named: fromName), let toBox = boardBoxFrame(named: toName),
                   fromBox.name != toBox.name else { return nil }
-            // The same route as the link, so the dot rides along the line.
-            return boardMark(.flowDot(points: boardLinkRoute(from: fromBox, to: toBox), destinationRect: toBox.frame, label: label))
+            // The same route as the link, so the dot rides along the line,
+            // and the cursor goes ahead to where it arrives.
+            return boardMarkWithCursorBeside(
+                .flowDot(points: boardLinkRoute(from: fromBox, to: toBox), destinationRect: toBox.frame, label: label),
+                boxFrame: toBox.frame
+            )
         case .boardFocus(let name):
             guard let focusedBox = boardBoxFrame(named: name) else { return nil }
-            return boardMark(.boxGlow(rect: focusedBox.frame))
+            return boardMarkWithCursorBeside(.boxGlow(rect: focusedBox.frame), boxFrame: focusedBox.frame)
         case .boardChart(let kind, _, let items, let unit, let column, let row):
             let chartArea = ScreenDrawingChartLayout.areaInBoardUnits(
                 column: column, row: row,
@@ -1335,7 +1416,7 @@ final class ScreenDrawingConductor {
             print("✏️ Screen drawing: zoom or callout on a board was skipped (use endBoard() first)")
             return nil
         case .board, .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
-             .waitForUser, .finishWalkthrough, .endBoard, .boardTie, .boardPage:
+             .waitForUser, .finishWalkthrough, .endBoard, .boardTie, .boardPage, .boardChange:
             return nil
         case .boardSteps(let items, let column, let row):
             let stepListArea = ScreenDrawingChartLayout.areaInBoardUnits(

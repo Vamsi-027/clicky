@@ -458,6 +458,67 @@ nonisolated enum ScreenDrawingBoardPictureNode {
         if symbolName.hasPrefix("heart") || symbolName.hasPrefix("ladybug") { return "#E5484D" }
         return nil
     }
+
+    /// Where Clicky's cursor flies while it talks about a box on the board:
+    /// just inside its right edge, a little above the middle (AppKit
+    /// coordinates, y up). The overlay sets the cursor 8 pt right and 12 pt
+    /// below its target, so it lands by the picture's lower right, like in
+    /// the launch video, without covering the picture or its name.
+    static func cursorSpot(besideBoxFrame boxFrame: CGRect) -> CGPoint {
+        CGPoint(x: boxFrame.maxX - 4, y: boxFrame.midY + boxFrame.height * 0.1)
+    }
+}
+
+/// How a picture on the board looks: as drawn, or faded (a dark photo, a
+/// closed lens), so a change(...) can brighten it while Clicky explains.
+nonisolated enum ScreenDrawingBoardPictureLook: String, Equatable, Sendable {
+    case normal
+    case dim
+
+    /// The words models use for each look; nil for anything else.
+    static func named(_ lookWord: String?) -> ScreenDrawingBoardPictureLook? {
+        guard let lookWord = lookWord?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !lookWord.isEmpty else {
+            return nil
+        }
+        let dimWords: Set<String> = ["dim", "dark", "darker", "faded", "fade", "off", "closed", "low", "gray", "grey", "shadow", "dull"]
+        let normalWords: Set<String> = ["normal", "bright", "brighter", "lit", "on", "open", "full", "light", "clear", "sunny", "vivid"]
+        if dimWords.contains(lookWord) { return .dim }
+        if normalWords.contains(lookWord) { return .normal }
+        return nil
+    }
+
+    /// How strongly the picture is drawn.
+    var pictureOpacity: Double {
+        switch self {
+        case .normal: return 1
+        case .dim: return 0.3
+        }
+    }
+}
+
+/// A box changing in place (change("lens", "f/2")): the old look fades out
+/// over the first part while the new one pops in and its name is written
+/// in again, so the change reads as one movement, without a bounce.
+nonisolated enum ScreenDrawingBoardChangeTiming {
+    static let durationInSeconds: TimeInterval = 0.9
+    /// The old look is gone by this fraction of the change.
+    static let oldShapeFadeFraction: Double = 0.4
+    /// The new look starts here, overlapping the fade a little.
+    static let newShapeStartFraction: Double = 0.25
+
+    /// 0 when the change starts, 1 when it is done.
+    static func progress(secondsSinceChange: TimeInterval) -> Double {
+        min(1, max(0, secondsSinceChange / durationInSeconds))
+    }
+
+    static func oldShapeOpacity(changeProgress: Double) -> Double {
+        max(0, 1 - changeProgress / oldShapeFadeFraction)
+    }
+
+    /// The new look's reveal (picture pop, then its name written in).
+    static func newShapeRevealProgress(changeProgress: Double) -> Double {
+        min(1, max(0, (changeProgress - newShapeStartFraction) / (1 - newShapeStartFraction)))
+    }
 }
 
 nonisolated extension ScreenDrawingBoardDiagramLayout {

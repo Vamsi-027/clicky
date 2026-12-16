@@ -44,7 +44,8 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
     /// (`rect` is the whole card).
     case board(rect: CGRect, title: String?, pageLabel: String? = nil)
     /// Whiteboard: a rounded box with words in it, drawn on a board.
-    case node(rect: CGRect, text: String, style: ScreenDrawingBoardBoxStyle = .box, iconSymbolName: String? = nil)
+    /// `look` .dim fades its picture (until a change(...) brightens it).
+    case node(rect: CGRect, text: String, style: ScreenDrawingBoardBoxStyle = .box, iconSymbolName: String? = nil, look: ScreenDrawingBoardPictureLook = .normal)
     /// Whiteboard: an arrow between two boxes along `points` (straight, or
     /// bent around other boxes), with an optional name at its middle.
     case link(points: [CGPoint], label: String?)
@@ -124,8 +125,8 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return .spotlight(rect: viewRect(rect))
         case .board(let rect, let title, let pageLabel):
             return .board(rect: viewRect(rect), title: title, pageLabel: pageLabel)
-        case .node(let rect, let text, let style, let iconSymbolName):
-            return .node(rect: viewRect(rect), text: text, style: style, iconSymbolName: iconSymbolName)
+        case .node(let rect, let text, let style, let iconSymbolName, let look):
+            return .node(rect: viewRect(rect), text: text, style: style, iconSymbolName: iconSymbolName, look: look)
         case .link(let points, let label):
             return .link(points: points.map(viewPoint), label: label)
         case .flowDot(let points, let destinationRect, let label):
@@ -192,8 +193,8 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return .spotlight(rect: movedRect(rect))
         case .board(let rect, let title, let pageLabel):
             return .board(rect: movedRect(rect), title: title, pageLabel: pageLabel)
-        case .node(let rect, let text, let style, let iconSymbolName):
-            return .node(rect: movedRect(rect), text: text, style: style, iconSymbolName: iconSymbolName)
+        case .node(let rect, let text, let style, let iconSymbolName, let look):
+            return .node(rect: movedRect(rect), text: text, style: style, iconSymbolName: iconSymbolName, look: look)
         case .link(let points, let label):
             return .link(points: points.map(movedPoint), label: label)
         case .flowDot(let points, let destinationRect, let label):
@@ -255,7 +256,7 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return "spotlighted an area"
         case .board(_, let title, _):
             return title.map { "drew a whiteboard \"\($0)\"" } ?? "drew a whiteboard"
-        case .node(_, let text, _, _):
+        case .node(_, let text, _, _, _):
             return "box \"\(text.prefix(40))\""
         case .group(_, let label):
             return label.map { "grouped boxes as \"\($0)\"" } ?? "grouped some boxes"
@@ -328,7 +329,7 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
         case .stepList(let rowFrames, _, _, _):
             guard let firstRowFrame = rowFrames.first else { return .zero }
             return rowFrames.dropFirst().reduce(firstRowFrame) { $0.union($1) }.insetBy(dx: -8, dy: -8)
-        case .node(let rect, _, _, _), .boxGlow(let rect), .chart(_, let rect, _, _), .table(let rect, _):
+        case .node(let rect, _, _, _, _), .boxGlow(let rect), .chart(_, let rect, _, _), .table(let rect, _):
             return rect.insetBy(dx: -8, dy: -8)
         case .formula(let center, let text, let fontSize):
             let roughWidth = CGFloat(text.count) * fontSize * 0.6 + 40
@@ -379,6 +380,10 @@ nonisolated struct ScreenDrawingMark: Identifiable, Sendable {
     var markIdentifier: String? = nil
     /// Set while this one mark fades away (erase("id")).
     var individualErasingStartDate: Date? = nil
+    /// A whiteboard box changed in place (change("lens", "f/2")): what it
+    /// looked like before, faded out while the new one comes in.
+    var shapeBeforeChange: ScreenDrawingMarkShape? = nil
+    var changeStartDate: Date? = nil
 
     var revealEndDate: Date {
         drawStartDate.addingTimeInterval(revealDurationInSeconds)
@@ -425,6 +430,9 @@ final class ScreenDrawingCanvas: ObservableObject {
     }
 
     private var nextMarkIdentifier = 0
+    /// While a link is up its dashes flow, so the overlay keeps redrawing
+    /// until this date (set when a link is added, cleared with the marks).
+    private var flowingLinksAnimationEndDate: Date?
     private var stopAnimatingTask: Task<Void, Never>?
     private var automaticEraseTask: Task<Void, Never>?
     private var finishErasingTask: Task<Void, Never>?
@@ -467,7 +475,10 @@ final class ScreenDrawingCanvas: ObservableObject {
             return false
         }
         let lastRevealEndDate = marks.map(\.revealEndDate).max() ?? Date()
-        animateUntil(hasFlowingLinks ? max(lastRevealEndDate, Date().addingTimeInterval(60)) : lastRevealEndDate)
+        if hasFlowingLinks {
+            flowingLinksAnimationEndDate = Date().addingTimeInterval(60)
+        }
+        animateUntil(lastRevealEndDate)
         scheduleAutomaticErase()
         startWatchingForScreenChangesIfNeeded()
     }
@@ -550,6 +561,39 @@ final class ScreenDrawingCanvas: ObservableObject {
         return didFindMark
     }
 
+    /// Changes a whiteboard box in place: the box drawn at `boxRect` (AppKit
+    /// coordinates) becomes `newShape`, its old look fading out while the
+    /// new one pops in (`ScreenDrawingBoardChangeTiming`). Returns false
+    /// when no box is drawn there.
+    @discardableResult
+    func changeBoardBoxMark(at boxRect: CGRect, to newShape: ScreenDrawingMarkShape) -> Bool {
+        guard let markIndex = marks.lastIndex(where: { mark in
+            guard mark.individualErasingStartDate == nil, case .node(let markRect, _, _, _, _) = mark.shape else { return false }
+            return markRect == boxRect
+        }) else { return false }
+        let changeStartDate = Date()
+        let oldMark = marks[markIndex]
+        // A change before the box finished drawing just starts from it.
+        marks[markIndex] = ScreenDrawingMark(
+            id: oldMark.id,
+            shape: newShape,
+            drawStartDate: min(oldMark.drawStartDate, changeStartDate),
+            revealDurationInSeconds: oldMark.revealDurationInSeconds,
+            wobbleSeed: oldMark.wobbleSeed,
+            inkColor: oldMark.inkColor,
+            markIdentifier: oldMark.markIdentifier,
+            individualErasingStartDate: nil,
+            shapeBeforeChange: oldMark.shape,
+            changeStartDate: changeStartDate
+        )
+        animateUntil(max(
+            changeStartDate.addingTimeInterval(ScreenDrawingBoardChangeTiming.durationInSeconds),
+            marks.map(\.revealEndDate).max() ?? changeStartDate
+        ))
+        scheduleAutomaticErase()
+        return true
+    }
+
     func removeAllMarksNow() {
         automaticEraseTask?.cancel()
         finishErasingTask?.cancel()
@@ -557,13 +601,20 @@ final class ScreenDrawingCanvas: ObservableObject {
         screenChangeWatchTask = nil
         marks.removeAll()
         erasingStartDate = nil
+        flowingLinksAnimationEndDate = nil
         keepsMarksUntilErased = false
         // Nothing left to redraw (flowing links may have asked for more).
         stopAnimatingTask?.cancel()
         isAnimating = false
     }
 
-    private func animateUntil(_ animationEndDate: Date) {
+    private func animateUntil(_ requestedAnimationEndDate: Date) {
+        // Flowing links keep the redraw going even when a shorter change
+        // (an erase, a box changing) asks for an end.
+        var animationEndDate = requestedAnimationEndDate
+        if erasingStartDate == nil, let flowingLinksAnimationEndDate {
+            animationEndDate = max(animationEndDate, flowingLinksAnimationEndDate)
+        }
         isAnimating = true
         stopAnimatingTask?.cancel()
         // A little past the end, so the last frame drawn is the finished one.
@@ -701,7 +752,7 @@ nonisolated enum ScreenDrawingMarkPathBuilder {
             path.move(to: CGPoint(x: center.x + 10, y: center.y - 10))
             path.addLine(to: CGPoint(x: center.x - 10, y: center.y + 10 + randomNumbers.nextCGFloat(in: -1.5...1.5)))
             return path
-        case .node(let rect, _, let style, let iconSymbolName):
+        case .node(let rect, _, let style, let iconSymbolName, _):
             // A picture box has no outline (see `drawPictureNode`).
             if ScreenDrawingBoardPictureNode.isPicture(style: style, hasIcon: iconSymbolName != nil) {
                 return nil
@@ -1237,12 +1288,40 @@ struct ScreenDrawingMarksView: View {
 
                     var markContext = graphicsContext
                     markContext.opacity *= markOpacity
+
+                    // A box changing in place: the old one fades out while
+                    // the new one pops in and is written in again.
+                    var revealProgressForShape = revealProgress
+                    if let changeStartDate = mark.changeStartDate, let shapeBeforeChange = mark.shapeBeforeChange {
+                        let changeProgress = ScreenDrawingBoardChangeTiming.progress(
+                            secondsSinceChange: drawingDate.timeIntervalSince(changeStartDate)
+                        )
+                        if changeProgress < 1 {
+                            let oldShapeOpacity = ScreenDrawingBoardChangeTiming.oldShapeOpacity(changeProgress: changeProgress)
+                            if oldShapeOpacity > 0 {
+                                var oldShapeContext = markContext
+                                oldShapeContext.opacity *= oldShapeOpacity
+                                draw(
+                                    shapeBeforeChange.convertedToView(ofScreenFrame: screenFrame),
+                                    drawingDate: drawingDate,
+                                    wobbleSeed: mark.wobbleSeed,
+                                    inkColor: Self.swiftUIColor(for: mark.inkColor),
+                                    revealProgress: 1,
+                                    canvasSize: canvasSize,
+                                    in: oldShapeContext
+                                )
+                            }
+                            revealProgressForShape = min(revealProgress, ScreenDrawingBoardChangeTiming.newShapeRevealProgress(changeProgress: changeProgress))
+                            guard revealProgressForShape > 0 else { continue }
+                        }
+                    }
+
                     draw(
                         viewShape,
                         drawingDate: drawingDate,
                         wobbleSeed: mark.wobbleSeed,
                         inkColor: Self.swiftUIColor(for: mark.inkColor),
-                        revealProgress: revealProgress,
+                        revealProgress: revealProgressForShape,
                         canvasSize: canvasSize,
                         in: markContext
                     )
@@ -1445,9 +1524,9 @@ struct ScreenDrawingMarksView: View {
         case .board(let rect, let title, let pageLabel):
             drawBoardCard(rect: rect, title: title, pageLabel: pageLabel, revealProgress: revealProgress, in: graphicsContext)
 
-        case .node(let rect, let text, let style, let iconSymbolName):
+        case .node(let rect, let text, let style, let iconSymbolName, let look):
             if let iconSymbolName, ScreenDrawingBoardPictureNode.isPicture(style: style, hasIcon: true) {
-                drawPictureNode(rect: rect, text: text, symbolName: iconSymbolName, revealProgress: revealProgress, in: graphicsContext)
+                drawPictureNode(rect: rect, text: text, symbolName: iconSymbolName, look: look, revealProgress: revealProgress, in: graphicsContext)
                 return
             }
             // A pale wash of the ink inside the box's shape, then a small
@@ -1840,7 +1919,7 @@ struct ScreenDrawingMarksView: View {
     /// The explainer look for a box with an icon: a big picture (a yellow
     /// sun, a navy lens) that pops in, and its name written in under it
     /// from left to right. No outline.
-    private func drawPictureNode(rect: CGRect, text: String, symbolName: String, revealProgress: Double, in graphicsContext: GraphicsContext) {
+    private func drawPictureNode(rect: CGRect, text: String, symbolName: String, look: ScreenDrawingBoardPictureLook, revealProgress: Double, in graphicsContext: GraphicsContext) {
         let nameFontSize = rect.height < 70 ? Self.boardNodeSmallFontSize : Self.boardNodeFontSize
         let resolvedName = graphicsContext.resolve(
             Text(text)
@@ -1869,7 +1948,7 @@ struct ScreenDrawingMarksView: View {
             let popScale = CGFloat(0.7 + 0.3 * easedPictureProgress)
             let fittedSize = CGSize(width: symbolSize.width * fitScale * popScale, height: symbolSize.height * fitScale * popScale)
             var pictureContext = graphicsContext
-            pictureContext.opacity *= min(1, pictureProgress * 1.6)
+            pictureContext.opacity *= min(1, pictureProgress * 1.6) * look.pictureOpacity
             pictureContext.draw(
                 resolvedPicture,
                 in: CGRect(

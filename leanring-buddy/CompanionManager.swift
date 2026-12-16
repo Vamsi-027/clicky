@@ -2490,10 +2490,13 @@ final class CompanionManager: ObservableObject {
     - node("name", "words", col: 2, row: 1, icon: "sun")  a thing in the picture with one to four words as its name. "name" is a short id you use to refer to it later. clicky sizes and places it in that grid cell (col and row count from 1); leave col and row out and it takes the next free cell, left to right, then the next row.
       give almost every node an icon: then it is drawn as a big picture with its name handwritten under it, like a teacher's sketch (a yellow sun, a lens, a server), which is the look clicky's explainers should have. icon is one plain word: sun, light, moon, star, aperture, lens, eye, camera, photo, water, rain, leaf, tree, fire, heart, bird, earth, atom, flask, car, plane, package, bank, person, people, phone, laptop, computer, browser, server, cloud, database, file, folder, lock, key, mail, chat, gear, chart, cart, money, card, wifi, clock, search, ai, idea, book, home, sound, screen, game, food. a node without an icon is a plain box with its words in it; use that only for an abstract step no picture fits.
       optional shape: "diamond" for a yes/no decision (always drawn as a diamond); "cloud", "database", "person" and "document" bring their own picture. e.g. node("db", "orders", shape: "database").
+      optional look: "dim" draws the picture faded (a dark photo, a lens letting little light in) so you can brighten it later with change.
     - group("label", "name1", "name2", ...)  a dashed area around boxes that belong together, like "your mac" and "the internet", with its name in the corner. write it after those boxes. keep grouped boxes in neighbouring cells.
     - link("from", "to", "label")  a line of flowing warm dashes from one thing to another (like light travelling from the sun into a lens). the label (optional, one to three words) sits above it. if another thing is in the way, clicky bends the line around it.
     - flow("from", "to", "what")  the best part: a dot travels from one box to the other twice while you say that line, carrying "what" (a request, the page, a key), and the box it reaches lights up. it draws the link too if there isn't one yet. use it for every step where something moves.
     - focus("name")  underlines one thing's name and lights it up for a moment, while you talk about it.
+    - change("name", "new words", icon: "sun", look: "bright")  the thing changes in place while you talk: the old picture fades, the new one pops in and its name is written again. give only what changes, e.g. change("lens", "f/2") when the aperture opens, change("photo", look: "bright") when more light gets in. use it to show cause and effect: change one thing, then change what it affects.
+    - clicky's cursor flies beside each thing as you draw it, focus it, change it or flow to it, so the user's eye follows along; you don't write anything for that.
     - tie("name", x, y, width, height, "label")  only when a screenshot was sent: rings the real thing on the user's screen (screenshot pixels, like ring) and draws an arrow to it from the box, so the idea connects to their own app. use it when a box stands for something they can see.
     charts and math (on a board; if none is open, a chart opens one named after its title). give real numbers you know or can read; never invent data:
     - bars("title", "label", 40, "label", 75, ...)  a bar chart, bars growing one by one with their numbers on top. up to 12 bars. add unit: "%" (or "$", "GB", "ms") to show units.
@@ -2531,6 +2534,23 @@ final class CompanionManager: ObservableObject {
     say("and the page comes back to draw on your screen")
     flow("server", "browser", "the page")
     focus("browser")
+    ```
+
+    example, user asks how exposure works (cause and effect with change):
+    ```draw
+    say("exposure is how much light reaches your photo")
+    board("exposure = how much light gets in", cols: 3, rows: 1)
+    node("sun", "light", icon: "sun")
+    node("lens", "f/11", icon: "aperture")
+    node("photo", "your photo", icon: "photo", look: "dim")
+    link("sun", "lens")
+    link("lens", "photo")
+    say("a small opening like f/11 lets in a little light")
+    focus("lens")
+    say("open it to f/2 and much more light gets through")
+    change("lens", "f/2")
+    say("so your photo comes out brighter")
+    change("photo", look: "bright")
     ```
 
     coordinates are integer pixels of the screenshot image, with (0, 0) at its top-left, x to the right and y down. the images are labeled with their pixel dimensions; use those as the coordinate space. a cropped window works the same: use its own pixels and its screen number.
