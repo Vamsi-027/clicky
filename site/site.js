@@ -2,7 +2,7 @@
 // folder as it is. Everything here is an extra: with scripting off the page
 // reads in full and the download buttons still go to the latest GitHub release.
 // It runs the download links, the mascot's eyes, its little show on the desk,
-// the replay steps, the hold keys, the nav and the
+// the tricks stage, the hold keys, the nav and the
 // page-wide Clicky that shows off on each section as it scrolls in.
 // ── Download buttons: point straight at the newest DMG ──────────────────────
 // The buttons start on github.com/…/releases/latest. If GitHub's API answers,
@@ -142,29 +142,289 @@ if (desk && !prefersReducedMotion) {
   desk.addEventListener('pointerleave', () => { desk.dataset.played = 'yes'; });
 }
 
-// ── Replay steps tick along ──
-const replaySteps = [...document.querySelectorAll('[data-replay] [data-step]')];
-// The last list item is Clicky's note, not a step.
-let replayStepNow = 0;
-// Ticks through the steps once when seen, then rests on "your turn". Hover plays it again.
-let replayIsPlaying = false;
-async function playReplayOnce() {
-  if (replayIsPlaying) return;
-  replayIsPlaying = true;
-  for (replayStepNow = 0; replayStepNow <= replaySteps.length; replayStepNow += 1) {
-    replaySteps.forEach((step, stepIndex) => {
-      step.dataset.state = stepIndex < replayStepNow ? 'done' : stepIndex === replayStepNow ? 'now' : '';
-    });
-    await wait(1100);
+// ── Tricks stage: pick a trick and Clicky plays it on a pretend screen ──
+// Each scene is a short script of the same moves the app makes: fly the
+// cursor, say a line, ring, underline, check, type. When the section is first
+// seen it plays every trick once, in order, then stops. Picking a trick stops
+// that and plays just the one picked. Nothing loops.
+const trickPicker = document.querySelector('[data-picker]');
+const trickStage = document.querySelector('[data-stage]');
+if (trickPicker && trickStage) {
+  const trickButtons = [...trickPicker.querySelectorAll('[data-trick]')];
+  const stageScenesArea = trickStage.querySelector('.stage__scenes');
+  const stageInk = trickStage.querySelector('[data-stage-ink]');
+  const stageCursor = trickStage.querySelector('[data-stage-cursor]');
+  const stageLine = trickStage.querySelector('[data-stage-line]');
+  const stageAppName = trickStage.querySelector('[data-stage-app]');
+  const stageTitle = trickStage.querySelector('[data-stage-title]');
+  const stageText = trickStage.querySelector('[data-stage-text]');
+  const trickDescriptions = {
+    circle: 'Hold ⌃ ⌥ and loop anything on screen with the mouse. Clicky reads what you circled, searches the web, and explains it.',
+    news: 'News, scores, prices, weather. When a question needs fresh facts, it searches the web before it answers.',
+    type: 'In a meeting? Tap Control twice and type your question. Answers stay quiet, and your chats stay in a history.',
+    point: 'Not a guess near the button. The cursor snaps onto the real control, on any screen.',
+    draw: 'Rings, arrows, notes, close-ups and checks, drawn in step with each sentence it says.',
+    board: 'Ask how something works and it opens a whiteboard: a living diagram with dots that travel the arrows. Charts, tables and math too, page by page.',
+    tour: 'It reads the whole page top to bottom, then scrolls back to each part as it explains.',
+    teach: 'Do a task in any app while Clicky watches. Next time, say “replay send invoice” and it walks you through, one click at a time. It never clicks for you.',
+    doit: 'Say “play the Dune trailer” or “reply to this email” and it works your apps like a person would. It asks first before sending, buying or deleting.',
+    dictate: 'Hold right Option and talk, and your words land in whatever box you’re in. Or say “write a reply to this” and it writes it.',
+  };
+  let stageRunNumber = 0;
+  class StageInterrupted extends Error {}
+
+  const bit = (sceneElement, name) => sceneElement.querySelector(`[data-s="${name}"]`);
+  function stageBox(element) {
+    const areaRectangle = stageScenesArea.getBoundingClientRect();
+    const elementRectangle = element.getBoundingClientRect();
+    return { left: elementRectangle.left - areaRectangle.left, top: elementRectangle.top - areaRectangle.top, width: elementRectangle.width, height: elementRectangle.height };
   }
-  replayIsPlaying = false;
-}
-const replayList = document.querySelector('[data-replay]');
-if (replayList && !prefersReducedMotion) {
-  playOnceWhenSeen(replayList, playReplayOnce);
-  replayList.closest('.tile')?.addEventListener('pointerenter', playReplayOnce);
-} else {
-  replaySteps.forEach((step) => { step.dataset.state = 'done'; });
+  async function stagePause(runNumber, milliseconds) {
+    await wait(milliseconds);
+    if (runNumber !== stageRunNumber) throw new StageInterrupted();
+  }
+  let cursorLeft = 24, cursorTop = 300;
+  async function stageFly(runNumber, element, line = '') {
+    const box = stageBox(element);
+    cursorLeft = box.left + Math.min(box.width * 0.6, box.width - 6);
+    cursorTop = box.top + box.height - 10;
+    stageCursor.style.translate = `${cursorLeft}px ${cursorTop}px`;
+    stageLine.textContent = line;
+    await stagePause(runNumber, 750);
+  }
+  async function stageSay(runNumber, line, milliseconds = 1500) {
+    stageLine.textContent = line;
+    await stagePause(runNumber, milliseconds);
+  }
+  function stagePen(box, viewBox, pathData, extraClass = '') {
+    const holder = document.createElement('div');
+    holder.className = extraClass;
+    Object.assign(holder.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` });
+    const penSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    penSvg.setAttribute('viewBox', viewBox);
+    penSvg.setAttribute('preserveAspectRatio', 'none');
+    penSvg.style.width = '100%'; penSvg.style.height = '100%';
+    const penPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    penPath.setAttribute('d', pathData);
+    penSvg.appendChild(penPath);
+    holder.appendChild(penSvg);
+    stageInk.appendChild(holder);
+    const penLength = penPath.getTotalLength();
+    penPath.style.strokeDasharray = String(penLength);
+    penPath.style.strokeDashoffset = String(penLength);
+    penPath.getBoundingClientRect();
+    penPath.style.transition = 'stroke-dashoffset 700ms cubic-bezier(0.65, 0, 0.35, 1)';
+    penPath.style.strokeDashoffset = '0';
+  }
+  function stageRing(element) {
+    const box = stageBox(element);
+    stagePen({ left: box.left - 14, top: box.top - 10, width: box.width + 28, height: box.height + 20 }, '0 0 200 60',
+      'M16 36 C 8 16, 70 4, 122 6 C 172 8, 197 22, 190 39 C 183 55, 118 58, 68 55 C 28 52, 4 43, 12 28 C 18 18, 44 10, 70 9');
+  }
+  function stageUnderline(element) {
+    const box = stageBox(element);
+    stagePen({ left: box.left - 4, top: box.top + box.height - 2, width: box.width + 8, height: 14 }, '0 0 200 20', 'M4 13 C 40 4, 72 18, 106 10 S 168 5, 196 12');
+  }
+  function stageCheck(element) {
+    const box = stageBox(element);
+    stagePen({ left: box.left + box.width + 8, top: box.top + box.height / 2 - 13, width: 30, height: 26 }, '0 0 30 26', 'M3 14 L 11 22 L 27 3', 'ink-check');
+  }
+  function stageSticky(element, text) {
+    const box = stageBox(element);
+    const note = document.createElement('span');
+    note.className = 'ink-sticky';
+    note.textContent = text;
+    const noteLeft = Math.min(box.left + box.width * 0.3, stageScenesArea.clientWidth - 150);
+    Object.assign(note.style, { left: `${Math.max(8, noteLeft)}px`, top: `${box.top + box.height + 14}px` });
+    stageInk.appendChild(note);
+  }
+  async function stageType(runNumber, fieldElement, text) {
+    fieldElement.textContent = '';
+    for (const letter of text) { fieldElement.textContent += letter; await stagePause(runNumber, 38); }
+  }
+  const show = (element) => element.removeAttribute('data-hidden');
+
+  const trickScripts = {
+    async circle(runNumber, scene) {
+      const word = bit(scene, 'temper');
+      await stageFly(runNumber, word, 'Let me just…');
+      stageRing(word);
+      await stagePause(runNumber, 900);
+      show(bit(scene, 'answer'));
+      await stageSay(runNumber, 'Temper means: melt it slowly.', 2200);
+    },
+    async news(runNumber, scene) {
+      await stageFly(runNumber, bit(scene, 'ask'), 'Fresh facts? I’ll look it up.');
+      show(bit(scene, 'search'));
+      await stagePause(runNumber, 1200);
+      bit(scene, 'search').setAttribute('data-hidden', '');
+      show(bit(scene, 'result'));
+      await stageFly(runNumber, bit(scene, 'result'), 'Bulls won. Close one, too.');
+      stageCheck(bit(scene, 'result').querySelector('strong'));
+      await stagePause(runNumber, 1600);
+    },
+    async type(runNumber, scene) {
+      const keyOne = bit(scene, 'k1'), keyTwo = bit(scene, 'k2');
+      await stageFly(runNumber, keyTwo, 'Quiet mode.');
+      for (const key of [keyOne, keyTwo]) { key.setAttribute('data-pressed', ''); await stagePause(runNumber, 220); key.removeAttribute('data-pressed'); await stagePause(runNumber, 120); }
+      await stageType(runNumber, bit(scene, 'field'), 'what does ROI mean?');
+      await stagePause(runNumber, 400);
+      show(bit(scene, 'answer'));
+      await stageSay(runNumber, 'Answered without a peep.', 1800);
+    },
+    async point(runNumber, scene) {
+      const shareButton = bit(scene, 'share');
+      await stageFly(runNumber, shareButton, 'Right there. Not near it. On it.');
+      stageRing(shareButton);
+      await stagePause(runNumber, 1800);
+    },
+    async draw(runNumber, scene) {
+      const previewsRow = bit(scene, 'previews');
+      await stageFly(runNumber, previewsRow, 'This one’s your culprit.');
+      stageRing(previewsRow.querySelector('dd'));
+      await stagePause(runNumber, 700);
+      stageSticky(previewsRow.parentElement, 'turn this off');
+      await stagePause(runNumber, 600);
+      stageCheck(previewsRow.querySelector('dt'));
+      await stageSay(runNumber, 'Circle, note, check. In time with my voice.', 2000);
+    },
+    async board(runNumber, scene) {
+      for (const name of ['b1', 'b2', 'b3']) { show(bit(scene, name)); await stagePause(runNumber, 300); }
+      await stageFly(runNumber, bit(scene, 'b2'), 'Here’s how I work.');
+      scene.setAttribute('data-playing', '');
+      await stageSay(runNumber, 'Dots show what goes where.', 1800);
+      show(bit(scene, 'math'));
+      await stageFly(runNumber, bit(scene, 'math'), 'Math too.');
+      await stagePause(runNumber, 1400);
+      scene.removeAttribute('data-playing');
+    },
+    async tour(runNumber, scene) {
+      const page = bit(scene, 'page');
+      const scroller = page.firstElementChild;
+      await stageFly(runNumber, page, 'Reading the whole page first.');
+      scroller.style.translate = `0 ${-(scroller.scrollHeight - page.clientHeight + 16)}px`;
+      await stagePause(runNumber, 1700);
+      const contact = bit(scene, 'contact');
+      await stageFly(runNumber, contact, 'Your contact is hiding down here.');
+      stageRing(contact);
+      await stageSay(runNumber, 'Move it up where people see it.', 1800);
+    },
+    async teach(runNumber, scene) {
+      const steps = [...bit(scene, 'steps').children];
+      for (let stepNow = 0; stepNow < steps.length; stepNow += 1) {
+        steps.forEach((step, stepIndex) => { step.dataset.state = stepIndex < stepNow ? 'done' : stepIndex === stepNow ? 'now' : ''; });
+        await stageFly(runNumber, steps[stepNow], stepNow === steps.length - 1 ? 'Your turn. I’ll wait.' : `Step ${stepNow + 1}. Click here.`);
+        await stagePause(runNumber, 500);
+      }
+      stageRing(steps[steps.length - 1]);
+      await stagePause(runNumber, 1400);
+    },
+    async doit(runNumber, scene) {
+      const field = bit(scene, 'field');
+      await stageFly(runNumber, field, 'On it.');
+      await stageType(runNumber, field, 'Dune trailer');
+      const video = bit(scene, 'video');
+      await stageFly(runNumber, video, 'Playing the first one.');
+      video.setAttribute('data-playing', '');
+      stageRing(video.querySelector('b'));
+      await stageSay(runNumber, 'Sending or buying? I ask you first.', 2000);
+    },
+    async dictate(runNumber, scene) {
+      const key = bit(scene, 'key');
+      await stageFly(runNumber, key, 'Talk, I’ll type.');
+      key.setAttribute('data-pressed', '');
+      await stageType(runNumber, bit(scene, 'field'), 'Sounds good, see you at 1!');
+      key.removeAttribute('data-pressed');
+      await stageSay(runNumber, 'Your words, in the box.', 1600);
+    },
+  };
+
+  function resetScene(scene) {
+    scene.querySelectorAll('[data-s="answer"], [data-s="search"], [data-s="result"], [data-s="b1"], [data-s="b2"], [data-s="b3"], [data-s="math"]').forEach((element) => element.setAttribute('data-hidden', ''));
+    scene.querySelectorAll('[data-state]').forEach((element) => { element.dataset.state = ''; });
+    scene.querySelectorAll('[data-playing], [data-pressed]').forEach((element) => element.removeAttribute(element.hasAttribute('data-playing') ? 'data-playing' : 'data-pressed'));
+    scene.removeAttribute('data-playing');
+    scene.querySelectorAll('.scene__field').forEach((field) => { field.textContent = ''; });
+    const scroller = scene.querySelector('.scene__pagescroll');
+    if (scroller) scroller.style.translate = '0 0';
+  }
+  function finishScene(scene) {
+    // Reduced motion: show where each trick ends up, with no movement.
+    scene.querySelectorAll('[data-hidden]').forEach(show);
+    scene.querySelectorAll('[data-s="search"]').forEach((element) => element.setAttribute('data-hidden', ''));
+    scene.querySelectorAll('.replay li').forEach((step) => { step.dataset.state = 'done'; });
+    const fieldTexts = { type: 'what does ROI mean?', doit: 'Dune trailer', dictate: 'Sounds good, see you at 1!' };
+    scene.querySelectorAll('.scene__field').forEach((field) => { field.textContent = fieldTexts[scene.dataset.scene] || ''; });
+  }
+
+  function selectTrick(trickName) {
+    trickButtons.forEach((button) => {
+      const isPicked = button.dataset.trick === trickName;
+      button.setAttribute('aria-selected', String(isPicked));
+      button.tabIndex = isPicked ? 0 : -1;
+    });
+    const scene = trickStage.querySelector(`[data-scene="${trickName}"]`);
+    trickStage.querySelectorAll('[data-scene]').forEach((otherScene) => otherScene.toggleAttribute('data-on', otherScene === scene));
+    stageAppName.textContent = scene.dataset.app;
+    stageTitle.textContent = trickButtons.find((button) => button.dataset.trick === trickName).textContent.trim();
+    stageText.textContent = trickDescriptions[trickName];
+    stageInk.replaceChildren();
+    stageLine.textContent = '';
+    return scene;
+  }
+  async function playTrick(trickName) {
+    stageRunNumber += 1;
+    const runNumber = stageRunNumber;
+    const scene = selectTrick(trickName);
+    resetScene(scene);
+    if (prefersReducedMotion) { finishScene(scene); return; }
+    // A newer pick throws StageInterrupted out of here; callers drop it.
+    await stagePause(runNumber, 350);
+    await trickScripts[trickName](runNumber, scene);
+  }
+  let tourOfAllTricksIsRunning = false;
+  let visitorHasPickedATrick = false;
+  async function playEveryTrickOnce() {
+    if (visitorHasPickedATrick) return;
+    tourOfAllTricksIsRunning = true;
+    for (const button of trickButtons) {
+      if (!tourOfAllTricksIsRunning) return;
+      try { await playTrick(button.dataset.trick); await wait(700); } catch { return; }
+    }
+    tourOfAllTricksIsRunning = false;
+  }
+  function pickTrick(button) {
+    visitorHasPickedATrick = true;
+    tourOfAllTricksIsRunning = false;
+    playTrick(button.dataset.trick).catch(() => {});
+  }
+  trickButtons.forEach((button, buttonIndex) => {
+    button.setAttribute('aria-controls', 'trick-stage');
+    button.addEventListener('click', () => pickTrick(button));
+    button.addEventListener('keydown', (keyEvent) => {
+      const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[keyEvent.key];
+      if (!step) return;
+      keyEvent.preventDefault();
+      const nextButton = trickButtons[(buttonIndex + step + trickButtons.length) % trickButtons.length];
+      nextButton.focus();
+      pickTrick(nextButton);
+    });
+  });
+  trickStage.id = 'trick-stage';
+  // The page-wide Clicky steps aside while the visitor is on the stage, so only one cursor is on it.
+  trickStage.addEventListener('pointerenter', () => document.querySelector('[data-buddy]')?.style.setProperty('visibility', 'hidden'));
+  trickStage.addEventListener('pointerleave', () => document.querySelector('[data-buddy]')?.style.removeProperty('visibility'));
+  trickStage.querySelectorAll('[data-scene]').forEach(resetScene);
+  selectTrick(trickButtons[0].dataset.trick);
+  if (prefersReducedMotion) finishScene(trickStage.querySelector('[data-scene][data-on]'));
+  else playOnceWhenSeen(trickStage, playEveryTrickOnce);
+  // A link to #teach or #doit (the nav) picks that trick.
+  function pickTrickFromAddress() {
+    const linkedButton = trickButtons.find((button) => `#${button.id}` === window.location.hash);
+    if (linkedButton) pickTrick(linkedButton);
+  }
+  window.addEventListener('hashchange', pickTrickFromAddress);
+  pickTrickFromAddress();
 }
 
 // ── Hold keys: a pretend push-to-talk ──
@@ -365,67 +625,6 @@ const pageShows = [
     await flyTo(runNumber, zero, 'No manual. I promise.');
     underline(zero);
     await pause(runNumber, 1400);
-  } },
-  { part: byId('.tile--teach'), async show(runNumber) {
-    const sendStep = byId('[data-show="send"]');
-    await flyTo(runNumber, sendStep, 'Watch me remember stuff.');
-    ring(sendStep);
-    await pause(runNumber, 800);
-    const box = pageBox(byId('.tile--teach'));
-    sticky(box.left + box.width - 120, box.top - 22, 'record it once');
-    await say(runNumber, 'You do it once. I guide you every time after.', 2000);
-  } },
-  { part: byId('.tile--point'), async show(runNumber) {
-    const shareButton = byId('.mini__hit');
-    await flyTo(runNumber, shareButton, 'Right there. Not near it. On it.');
-    await pause(runNumber, 1600);
-  } },
-  { part: byId('.tile--draw'), async show(runNumber) {
-    const tile = byId('.tile--draw');
-    const tileBox = pageBox(tile);
-    await flyTo(runNumber, byId('.tile--draw h3'), 'Arrows? Got those.');
-    const stickyBox = pageBox(byId('.mini__sticky'));
-    arrow({ x: tileBox.left + tileBox.width - 40, y: tileBox.top + 40 }, { x: stickyBox.left + stickyBox.width / 2, y: stickyBox.top - 6 });
-    await pause(runNumber, 900);
-    check(stickyBox.left + stickyBox.width + 6, stickyBox.top - 4);
-    await say(runNumber, 'And checks. I’m very proud of my checks.', 1800);
-  } },
-  { part: byId('.tile--circle'), async show(runNumber) {
-    const tile = byId('.tile--circle');
-    await flyTo(runNumber, byId('.mini__looped'), 'Let me just…');
-    spotlight(tile);
-    await say(runNumber, 'Temper means: melt it slowly.', 2200);
-  } },
-  { part: byId('.tile--tour'), async show(runNumber) {
-    const miniPage = byId('.mini--page');
-    await flyTo(runNumber, miniPage, 'Your contact is hiding down here.');
-    const box = pageBox(miniPage);
-    ring(miniPage);
-    await pause(runNumber, 700);
-    await writeNote(runNumber, box.left + box.width - 150, box.top - 30, 'move it up');
-    await pause(runNumber, 1200);
-  } },
-  { part: byId('.tile--board'), async show(runNumber) {
-    const boardTile = byId('.tile--board');
-    const clickyBox = byId('[data-show="board"]');
-    await flyTo(runNumber, clickyBox, 'Here’s how I work, on a whiteboard.');
-    ring(clickyBox);
-    boardTile.setAttribute('data-playing', '');
-    await say(runNumber, 'The dots show what goes where.', 2400);
-    boardTile.removeAttribute('data-playing');
-  } },
-  { part: byId('.tile--doit'), async show(runNumber) {
-    const playStep = byId('[data-show="play"]');
-    await flyTo(runNumber, playStep, 'Clicking play for you.');
-    const box = pageBox(playStep);
-    check(box.left + box.width - 44, box.top + 4);
-    await say(runNumber, 'Sending or buying? I ask you first.', 2000);
-  } },
-  { part: byId('.tile--dictate'), async show(runNumber) {
-    const typedText = byId('[data-show="typed"]');
-    await flyTo(runNumber, typedText, 'You talked. I typed.');
-    underline(typedText);
-    await pause(runNumber, 1600);
   } },
   { part: byId('.privacy'), async show(runNumber) {
     await flyTo(runNumber, byId('.sent__cover'), 'Your password? I didn’t see a thing.');

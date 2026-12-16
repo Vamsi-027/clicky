@@ -35,7 +35,6 @@
       <ul class="bar__links" data-nav-links>
         <li><a href="#what">Tricks</a></li>
         <li><a href="#teach">Teach it</a></li>
-        <li><a href="#doit">Does it</a></li>
         <li><a href="#privacy">Privacy</a></li>
         <li><a href="https://github.com/Vamsi-027/clicky">GitHub</a></li>
       </ul>
@@ -126,111 +125,121 @@
         <h2 id="tricks-title">Ten tricks, <span data-show="zero">zero tutorials</span></h2>
         <p class="lead">It looks at your screen when it needs to, then answers with a voice and a pen.</p>
       </div>
-      <div class="bento">
+      <div class="tricks__play">
+        <div class="picker" role="tablist" aria-label="Pick a trick" aria-orientation="vertical" data-picker>
+          <p class="picker__verb">Ask it</p>
+          <button class="picker__trick" type="button" role="tab" data-trick="circle"><span>Circle it, ask about it</span></button>
+          <button class="picker__trick" type="button" role="tab" data-trick="news"><span>Knows what’s new</span></button>
+          <button class="picker__trick" type="button" role="tab" data-trick="type"><span>Or just type it</span></button>
+          <p class="picker__verb">Watch it</p>
+          <button class="picker__trick" type="button" role="tab" data-trick="point"><span>Points at the real button</span></button>
+          <button class="picker__trick" type="button" role="tab" data-trick="draw"><span>Draws while it talks</span></button>
+          <button class="picker__trick" type="button" role="tab" data-trick="board"><span>Grabs a whiteboard</span></button>
+          <button class="picker__trick" type="button" role="tab" data-trick="tour"><span>Tours a whole page</span></button>
+          <p class="picker__verb">Teach it</p>
+          <button class="picker__trick" type="button" role="tab" data-trick="teach" id="teach"><span>Show it once, it remembers</span></button>
+          <p class="picker__verb">Let it</p>
+          <button class="picker__trick" type="button" role="tab" data-trick="doit" id="doit"><span>Does it for you, if you ask</span></button>
+          <button class="picker__trick" type="button" role="tab" data-trick="dictate"><span>Types what you say</span></button>
+        </div>
 
-        <article class="tile tile--teach" id="teach" aria-labelledby="t-teach">
-          <span class="tile__new" aria-hidden="true">new trick</span>
-          <div class="tile__text">
-            <h3 id="t-teach">Show it once, it remembers</h3>
-            <p>Do a task in any app while Clicky watches. Next time, say “replay send invoice” and it walks you there, one click at a time. It never clicks for you.</p>
-            <p>Everything you teach it waits in Your tasks.</p>
-          </div>
-          <ol class="replay" data-replay>
-            <li data-step><span class="replay__n">1</span>Open Invoices</li>
-            <li data-step><span class="replay__n">2</span>Click New invoice</li>
-            <li data-step><span class="replay__n">3</span>Pick the client</li>
-            <li data-step data-show="send"><span class="replay__n">4</span>Press Send</li>
-            <li class="replay__wait" aria-hidden="true">your turn, I’ll wait</li>
-          </ol>
-        </article>
+        <div class="stage" role="tabpanel" aria-live="polite" data-stage>
+          <div class="stage__screen">
+            <p class="stage__app" data-stage-app>Mail</p>
+            <div class="stage__scenes">
 
-        <article class="tile tile--point" aria-labelledby="t-point">
-          <h3 id="t-point">Points at the real button</h3>
-          <p>Not a guess. It snaps onto the actual control.</p>
-          <p class="mini__ask">“Where do I share this?”</p>
-          <div class="mini mini--toolbar">
-            <span class="desk__tool">Undo</span>
-            <span class="desk__tool mini__hit">Share</span>
-            <span class="desk__tool">Help</span>
-            <svg class="mini__cursor" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5 18 16.5H2Z"/></svg>
-          </div>
-        </article>
+              <div class="scene" data-scene="circle" data-app="Recipes">
+                <p class="scene__recipe">Melt the butter. Now <span data-s="temper">temper</span> the chocolate, then fold in the flour. Easy, right?</p>
+                <p class="scene__answer" data-s="answer">Temper means melting it slowly so it sets shiny, not dull.</p>
+              </div>
 
-        <article class="tile tile--draw" aria-labelledby="t-draw">
-          <h3 id="t-draw">Draws while it talks</h3>
-          <p>Rings, arrows, notes, close-ups and checks, in step with each sentence.</p>
-          <div class="mini mini--draw">
-            <span class="mini__setting">Show previews <b>Always</b><svg class="mini__ring" viewBox="0 0 200 60" preserveAspectRatio="none" aria-hidden="true"><path d="M16 36 C 8 16, 70 4, 122 6 C 172 8, 197 22, 190 39 C 183 55, 118 58, 68 55 C 28 52, 4 43, 12 28 C 18 18, 44 10, 70 9"/></svg></span>
-            <span class="mini__sticky">turn this off</span>
-          </div>
-        </article>
+              <div class="scene" data-scene="news" data-app="Clicky">
+                <p class="scene__ask" data-s="ask">“Who won the game last night?”</p>
+                <p class="scene__status" data-s="search">Searching the web…</p>
+                <div class="scene__result" data-s="result"><strong>Bulls 112, Knicks 104</strong><span>Final, last night. From nba.com</span></div>
+              </div>
 
-        <article class="tile tile--circle" aria-labelledby="t-circle">
-          <h3 id="t-circle">Circle it, ask about it</h3>
-          <p>Loop anything on screen. It reads it, searches the web, and explains.</p>
-          <p class="mini mini--text">Now <span class="mini__looped">temper<svg viewBox="0 0 200 60" preserveAspectRatio="none" aria-hidden="true"><path d="M16 36 C 8 16, 70 4, 122 6 C 172 8, 197 22, 190 39 C 183 55, 118 58, 68 55 C 28 52, 4 43, 12 28"/></svg></span> the chocolate. Easy, right?</p>
-        </article>
+              <div class="scene" data-scene="type" data-app="Zoom meeting">
+                <div class="scene__keys"><kbd class="mini__cap" data-s="k1">⌃</kbd><kbd class="mini__cap" data-s="k2">⌃</kbd><span>tap twice</span></div>
+                <p class="scene__field" data-s="field"></p>
+                <p class="scene__answer" data-s="answer">ROI is return on investment: what you got back for what you put in.</p>
+              </div>
 
-        <article class="tile tile--tour" aria-labelledby="t-tour">
-          <h3 id="t-tour">Tours a whole page</h3>
-          <p>It reads top to bottom, then scrolls back to each bit as it explains.</p>
-          <div class="mini mini--page" aria-hidden="true">
-            <div class="mini__scroll">
-              <span class="mini__line mini__line--head"></span><span class="mini__line"></span><span class="mini__line mini__line--short"></span>
-              <span class="mini__line mini__line--head"></span><span class="mini__line"></span><span class="mini__line"></span>
-              <span class="mini__contact">Get in touch</span>
+              <div class="scene" data-scene="point" data-app="Keynote">
+                <p class="scene__ask">“Where do I share this?”</p>
+                <div class="scene__toolbar"><span class="desk__tool">Undo</span><span class="desk__tool">Format</span><span class="desk__tool" data-s="share">Share</span><span class="desk__tool">Help</span></div>
+              </div>
+
+              <div class="scene" data-scene="draw" data-app="Settings">
+                <dl class="scene__settings">
+                  <div><dt>Dark mode</dt><dd>Auto</dd></div>
+                  <div data-s="previews"><dt>Show previews</dt><dd>Always</dd></div>
+                  <div><dt>Sounds</dt><dd>On</dd></div>
+                </dl>
+              </div>
+
+              <div class="scene" data-scene="board" data-app="Whiteboard">
+                <div class="scene__board">
+                  <p class="scene__boardtitle">how Clicky answers</p>
+                  <div class="scene__flow">
+                    <span class="board__box" data-s="b1">You ask</span>
+                    <span class="board__wire"><span class="board__dot"></span></span>
+                    <span class="board__box board__box--main" data-s="b2">Clicky</span>
+                    <span class="board__wire"><span class="board__dot"></span></span>
+                    <span class="board__box" data-s="b3">Your AI</span>
+                  </div>
+                  <p class="board__math" data-s="math">a² + b² = c²</p>
+                </div>
+              </div>
+
+              <div class="scene" data-scene="tour" data-app="maya.design">
+                <div class="scene__page" data-s="page">
+                  <div class="scene__pagescroll">
+                    <span class="mini__line mini__line--head"></span><span class="mini__line"></span><span class="mini__line mini__line--short"></span>
+                    <span class="mini__line mini__line--head"></span><span class="mini__line"></span><span class="mini__line"></span><span class="mini__line mini__line--short"></span>
+                    <span class="mini__line mini__line--head"></span><span class="mini__line"></span>
+                    <span class="mini__contact" data-s="contact">Get in touch</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="scene" data-scene="teach" data-app="Invoices">
+                <ol class="replay" data-s="steps">
+                  <li><span class="replay__n">1</span>Open Invoices</li>
+                  <li><span class="replay__n">2</span>Click New invoice</li>
+                  <li><span class="replay__n">3</span>Pick the client</li>
+                  <li data-s="send"><span class="replay__n">4</span>Press Send</li>
+                </ol>
+                <p class="scene__aside">Saved to Your tasks</p>
+              </div>
+
+              <div class="scene" data-scene="doit" data-app="YouTube">
+                <p class="scene__field" data-s="field"></p>
+                <div class="scene__results">
+                  <span class="scene__video" data-s="video"><b></b>Dune: Part Three, official trailer</span>
+                  <span class="scene__video"><b></b>Dune trailer reaction</span>
+                </div>
+              </div>
+
+              <div class="scene" data-scene="dictate" data-app="Mail">
+                <p class="scene__mail"><strong>Sam</strong> Lunch tomorrow at 1?</p>
+                <div class="scene__keys"><kbd class="mini__cap" data-s="key">right ⌥</kbd><span>hold and talk</span></div>
+                <p class="scene__field" data-s="field"></p>
+              </div>
+
+              <div class="stage__ink" data-stage-ink aria-hidden="true"></div>
+              <svg class="stage__cursor" data-stage-cursor viewBox="0 0 120 120" aria-hidden="true">
+                <path class="mascot__body" d="M60 14 104 96H16Z"/>
+                <g class="mascot__eyes"><circle cx="48" cy="70" r="11"/><circle cx="72" cy="70" r="11"/><circle class="mascot__pupil" cx="48" cy="72" r="5"/><circle class="mascot__pupil" cx="72" cy="72" r="5"/></g>
+              </svg>
+              <p class="stage__line" data-stage-line></p>
             </div>
           </div>
-        </article>
-
-        <article class="tile tile--board" aria-labelledby="t-board">
-          <h3 id="t-board">Grabs a whiteboard</h3>
-          <p>Ask how something works and it draws a living diagram, with dots that travel along the arrows. Charts, tables and math too, page by page.</p>
-          <div class="mini mini--board" aria-hidden="true">
-            <span class="board__box">You ask</span>
-            <span class="board__wire"><span class="board__dot"></span></span>
-            <span class="board__box board__box--main" data-show="board">Clicky</span>
-            <span class="board__wire"><span class="board__dot"></span></span>
-            <span class="board__box">Your AI</span>
-            <span class="board__math">a² + b² = c²</span>
+          <div class="stage__caption">
+            <h3 data-stage-title>Circle it, ask about it</h3>
+            <p data-stage-text></p>
           </div>
-        </article>
-
-        <article class="tile tile--doit" id="doit" aria-labelledby="t-doit">
-          <h3 id="t-doit">Does it for you, if you ask</h3>
-          <p class="mini__ask">“Play the Dune trailer on YouTube.”</p>
-          <ol class="doit">
-            <li data-state="done">Open YouTube</li>
-            <li data-state="done">Search “Dune trailer”</li>
-            <li data-state="now" data-show="play">Play the first result</li>
-          </ol>
-          <p class="doit__note">Asks first before sending, buying or deleting. Say “stop” anytime.</p>
-        </article>
-
-        <article class="tile tile--dictate" aria-labelledby="t-dictate">
-          <h3 id="t-dictate">Types what you say</h3>
-          <p>Hold right Option and talk. Your words land in whatever box you’re in. Or say “write a reply to this”.</p>
-          <div class="mini mini--field" aria-hidden="true">
-            <kbd class="mini__cap">right ⌥</kbd>
-            <span class="mini__input" data-show="typed">sounds good, see you at 3!</span>
-          </div>
-        </article>
-
-        <article class="tile tile--type" aria-labelledby="t-type">
-          <h3 id="t-type">Or just type it</h3>
-          <p>In a meeting? Tap Control twice and type. Answers stay quiet, and your chats stay in a history.</p>
-          <div class="mini mini--field" aria-hidden="true">
-            <kbd class="mini__cap">⌃</kbd><kbd class="mini__cap">⌃</kbd>
-            <span class="mini__input mini__input--ask">what does ROI mean?</span>
-          </div>
-        </article>
-
-        <article class="tile tile--news" aria-labelledby="t-news">
-          <h3 id="t-news">Knows what’s new</h3>
-          <p>News, scores, prices, weather. When it needs fresh facts, it searches the web first.</p>
-          <p class="mini__ask">“Who won the game last night?”</p>
-        </article>
-
+        </div>
       </div>
       <ul class="quick">
         <li><strong>Talks before it’s done thinking</strong><span>The first sentence starts while the rest is still coming.</span></li>
