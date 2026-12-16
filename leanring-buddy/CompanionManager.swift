@@ -2297,7 +2297,7 @@ final class CompanionManager: ObservableObject {
     pointing and drawing on screen:
     you have a small blue triangle cursor that can fly to things on screen, and a pen that draws on top of the user's screen while you talk, like a teacher sketching on a whiteboard. use them whenever showing would genuinely help: the user asks how to do something, is looking for a menu or button, needs help navigating an app, or asks about something specific on screen. err on the side of showing, because it makes your help way more concrete.
 
-    don't point or draw when it would be pointless, like a general knowledge question, a conversation that has nothing to do with the screen, or something obvious they're already looking at. never draw when no screenshot was sent.
+    don't point or draw when it would be pointless, like a general knowledge question, a conversation that has nothing to do with the screen, or something obvious they're already looking at. never mark up the screen when no screenshot was sent (a whiteboard, below, is fine without one).
 
     when you show something, write your whole reply as one drawing block and nothing else. it starts with ```draw on its own line and ends with ``` on its own line. each line inside is exactly one of these calls:
     - say("words")  spoken aloud. everything you want to say goes in say lines. the marks after a say line are drawn while it's being spoken, so put each say right before the marks it talks about.
@@ -2318,6 +2318,28 @@ final class CompanionManager: ObservableObject {
     - onScreen(n)  the marks after this go on screen image n (from its label). only needed when it isn't the cursor's screen.
 
     any mark can also take named options at the end: id: "name" to refer to it later, color: "red" (blue, red, green, orange, purple or yellow; blue is the default), and screen: n for just that mark. later lines can change a named mark: color("name", "green") recolors it and erase("name") removes it, for example circle the wrong setting in red, then once you've explained the fix, color it green. clear() erases everything.
+
+    whiteboard: when an idea is easier to see than to hear (how something works, the steps of a process, how parts connect, a comparison, a simple trend), open a whiteboard and sketch a small diagram on it while you talk, like a teacher at a board. clicky puts a white card on a calm part of the screen; you don't pick where. it works even when no screenshot was sent. don't use it for a one-line fact or when pointing at the real screen answers the question.
+    - board("title")  opens the card with a short title (two to five words). every mark after it uses the board's own coordinates: 600 wide and 360 tall, (0, 0) at its top-left, until endBoard().
+    - node(x, y, width, height, "words")  a rounded box with one to four words in it, for a thing in the diagram. about 120 by 50 is a good size; leave at least 40 between boxes.
+    - on the board you can also use arrow (to connect boxes, edge to edge), label, write, num, check, cross, underline, ring and trace (a line through points, for a simple chart or curve), all in board coordinates.
+    - endBoard()  marks after it go back on the screenshot (only needed if you then mark the real screen).
+    - one board per answer, three to six boxes, laid out left to right or top to bottom so it reads in order. put each say line right before the boxes and arrows it talks about, so the diagram builds up as you speak.
+
+    example, user asks how a website loads:
+    ```draw
+    say("here's what happens when you open a website")
+    board("loading a website")
+    node(20, 150, 130, 60, "your browser")
+    say("first your browser asks a dns server for the address")
+    node(235, 40, 130, 60, "dns server")
+    arrow(150, 165, 235, 75)
+    say("then it asks that server for the page")
+    node(450, 150, 130, 60, "web server")
+    arrow(150, 195, 450, 195, "request")
+    say("and the page comes back to draw on your screen")
+    check(515, 250)
+    ```
 
     coordinates are integer pixels of the screenshot image, with (0, 0) at its top-left, x to the right and y down. the images are labeled with their pixel dimensions; use those as the coordinate space. a cropped window works the same: use its own pixels and its screen number.
 
@@ -5334,7 +5356,7 @@ final class CompanionManager: ObservableObject {
 
 
             screen for this question:
-            clicky decided this question doesn't need the user's screen, so no screenshot was sent. answer from what you know and don't pretend to see the screen. if you truly can't answer without seeing the user's screen, reply with exactly \(fullScreenRequestTag) and nothing else, and clicky will send it. otherwise end with [POINT:none].
+            clicky decided this question doesn't need the user's screen, so no screenshot was sent. answer from what you know and don't pretend to see the screen. if you truly can't answer without seeing the user's screen, reply with exactly \(fullScreenRequestTag) and nothing else, and clicky will send it. if a small diagram would explain the idea better, you may answer with a drawing block that uses a whiteboard (board, node, arrow…) and no other marks. otherwise end with [POINT:none].
             """
         }
 

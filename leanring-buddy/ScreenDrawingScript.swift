@@ -82,14 +82,26 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
     case waitForUser(hint: String?)
     /// Walkthrough: the task is finished. The words, if any, are spoken.
     case finishWalkthrough(spokenText: String?)
+    /// Whiteboard: opens a white card on calm space (Clicky picks where),
+    /// with an optional title. Marks after it use the board's own
+    /// coordinates (`ScreenDrawingBoard.widthInUnits` x `heightInUnits`,
+    /// top-left origin) until endBoard(), onScreen(n) or scrollTo(n). Works
+    /// without a screenshot, for explaining an idea.
+    case board(title: String?)
+    /// Whiteboard: a rounded box with words in it, like a node in a
+    /// diagram (x, y = its top-left corner, in board units).
+    case boardNode(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat, text: String)
+    /// Whiteboard: marks after this go back on the screenshot.
+    case endBoard
 
     var isMark: Bool {
         switch self {
         case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
-             .waitForUser, .finishWalkthrough:
+             .waitForUser, .finishWalkthrough, .endBoard:
             return false
         case .point, .ring, .highlight, .underline, .arrow, .label, .stepNumber,
-             .frame, .trace, .write, .sticky, .check, .cross, .spotlight, .clickTarget:
+             .frame, .trace, .write, .sticky, .check, .cross, .spotlight, .clickTarget,
+             .board, .boardNode:
             return true
         }
     }
@@ -515,6 +527,19 @@ nonisolated enum ScreenDrawingLineParser {
 
         case "done", "finish", "finished", "complete", "enddone":
             return .finishWalkthrough(spokenText: label(from: 0))
+
+        case "board", "whiteboard", "paper", "diagram":
+            return .board(title: label(from: 0))
+
+        case "node", "bubble":
+            guard let x = number(at: 0), let y = number(at: 1),
+                  let width = number(at: 2), let height = number(at: 3),
+                  width > 0, height > 0,
+                  let nodeText = label(from: 4) else { return nil }
+            return .boardNode(x: x, y: y, width: width, height: height, text: nodeText)
+
+        case "endboard", "closeboard", "endpaper", "enddiagram":
+            return .endBoard
 
         default:
             return nil

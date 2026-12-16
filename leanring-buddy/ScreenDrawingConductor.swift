@@ -176,6 +176,10 @@ final class ScreenDrawingConductor {
     /// What this reply has marked so far (AppKit global), so notes placed
     /// later go beside those things instead of over them.
     private var occupiedMarkFrames: [CGRect] = []
+    /// The whiteboard card open right now: marks after board(...) are
+    /// placed in its units until endBoard(), onScreen(n), scrollTo(n) or
+    /// clear().
+    private var activeBoardLayout: ScreenDrawingBoardLayout?
 
     /// Walkthrough: the control this reply's target(...) rings, which the
     /// user is asked to click next. The last target in a reply wins.
@@ -335,9 +339,13 @@ final class ScreenDrawingConductor {
             startSpokenLine(spokenText)
         case .onScreen(let screenNumber):
             selectedScreenNumber = screenNumber
+            activeBoardLayout = nil
+        case .endBoard:
+            activeBoardLayout = nil
         case .scrollToPageScreen(let screenNumber):
             // The marks after it are drawn on that screenshot either way.
             selectedScreenNumber = screenNumber
+            activeBoardLayout = nil
             // The earlier part's marks fade, so they no longer take space.
             occupiedMarkFrames.removeAll()
             guard scrollPageToPosition != nil,
@@ -360,6 +368,7 @@ final class ScreenDrawingConductor {
         case .clearDrawing:
             screenDrawingCanvas.eraseAllMarks()
             occupiedMarkFrames.removeAll()
+            activeBoardLayout = nil
         case .waitForUser(let hint):
             hasWalkthroughManualStep = true
             walkthroughManualStepHint = hint
@@ -389,7 +398,8 @@ final class ScreenDrawingConductor {
         default:
             guard var placedMark = await placeMark(for: command, screenNumberForThisMark: markOptions.screenNumber) else { return }
             guard !Task.isCancelled, let placedShape = placedMark.shape else { return }
-            placedMark.isOnPageTourScreen = ScreenshotCoordinateMapper.screenCapture(
+            let isWhiteboardMark = activeBoardLayout != nil
+            placedMark.isOnPageTourScreen = !isWhiteboardMark && ScreenshotCoordinateMapper.screenCapture(
                 forScreenNumber: markOptions.screenNumber ?? selectedScreenNumber,
                 among: screenCaptures
             )?.pageTourScrollPosition != nil
@@ -656,6 +666,10 @@ final class ScreenDrawingConductor {
             return 0.4
         case .spotlight:
             return 0.4
+        case .board:
+            return 0.45
+        case .node(_, let text):
+            return min(1.2, 0.5 + 0.02 * Double(text.count))
         }
     }
 
@@ -665,6 +679,34 @@ final class ScreenDrawingConductor {
     /// pointing and rings to the real control. Nil when there is no
     /// screenshot to map from (the model drew without seeing the screen).
     private func placeMark(for command: ScreenDrawingCommand, screenNumberForThisMark: Int?) async -> PlacedMark? {
+        // A whiteboard needs no screenshot: it goes on calm space, or the
+        // middle of the display under the mouse.
+        if case .board(let title) = command {
+            let screenCaptureForBoard = ScreenshotCoordinateMapper.screenCapture(
+                forScreenNumber: screenNumberForThisMark ?? selectedScreenNumber,
+                among: screenCaptures
+            )
+            let boardLayout = await ScreenDrawingBoardPlacer.layoutForNewBoard(
+                screenCapture: screenCaptureForBoard,
+                occupiedFramesInAppKit: occupiedMarkFrames
+            )
+            activeBoardLayout = boardLayout
+            occupiedMarkFrames.append(boardLayout.cardFrame)
+            return PlacedMark(
+                shape: .board(rect: boardLayout.cardFrame, title: title),
+                displayFrame: boardLayout.displayFrame,
+                cursorTarget: nil,
+                cursorLabel: nil
+            )
+        }
+        if let activeBoardLayout {
+            return placeMarkOnBoard(for: command, boardLayout: activeBoardLayout)
+        }
+        if case .boardNode = command {
+            print("✏️ Screen drawing: node(...) outside a board was skipped")
+            return nil
+        }
+
         guard let screenCapture = ScreenshotCoordinateMapper.screenCapture(
             forScreenNumber: screenNumberForThisMark ?? selectedScreenNumber,
             among: screenCaptures
@@ -787,7 +829,66 @@ final class ScreenDrawingConductor {
             return PlacedMark(shape: .spotlight(rect: mappedRect(x, y, width, height)), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
 
         case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
-             .waitForUser, .finishWalkthrough:
+             .waitForUser, .finishWalkthrough, .board, .boardNode, .endBoard:
+            return nil
+        }
+    }
+
+    /// A mark drawn on the open whiteboard: board units mapped onto the
+    /// card. Nothing is snapped (there are no real controls on a board), and
+    /// the cursor flies to point(...) as usual.
+    private func placeMarkOnBoard(for command: ScreenDrawingCommand, boardLayout: ScreenDrawingBoardLayout) -> PlacedMark? {
+        let displayFrame = boardLayout.displayFrame
+        func boardPoint(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            boardLayout.appKitPoint(forBoardUnitPoint: CGPoint(x: x, y: y))
+        }
+        func boardRect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
+            boardLayout.appKitRect(forBoardUnitRect: CGRect(x: x, y: y, width: width, height: height))
+        }
+        func boardMark(_ shape: ScreenDrawingMarkShape) -> PlacedMark {
+            PlacedMark(shape: shape, displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+        }
+
+        switch command {
+        case .boardNode(let x, let y, let width, let height, let text):
+            return boardMark(.node(rect: boardRect(x, y, width, height), text: text))
+        case .point(let x, let y, let label):
+            let pointOnBoard = boardPoint(x, y)
+            return PlacedMark(shape: .pointRing(center: pointOnBoard), displayFrame: displayFrame, cursorTarget: pointOnBoard, cursorLabel: label)
+        case .ring(let x, let y, let width, let height, let label):
+            return boardMark(.ring(rect: boardRect(x, y, width, height), label: label))
+        case .highlight(let x, let y, let width, let height):
+            return boardMark(.highlight(rect: boardRect(x, y, width, height)))
+        case .underline(let x, let y, let width):
+            let underlineStart = boardPoint(x, y)
+            let underlineEnd = boardPoint(x + width, y)
+            return boardMark(.underline(start: underlineStart, width: max(4, underlineEnd.x - underlineStart.x)))
+        case .arrow(let fromX, let fromY, let toX, let toY, let label):
+            return boardMark(.arrow(from: boardPoint(fromX, fromY), to: boardPoint(toX, toY), label: label))
+        case .label(let x, let y, let text):
+            return boardMark(.label(topLeft: boardPoint(x, y), text: text))
+        case .stepNumber(let x, let y, let number):
+            return boardMark(.stepNumber(center: boardPoint(x, y), number: number))
+        case .frame(let x, let y, let width, let height, let label):
+            return boardMark(.frame(rect: boardRect(x, y, width, height), label: label))
+        case .trace(let points, let label):
+            return boardMark(.trace(points: points.map { boardPoint($0.x, $0.y) }, label: label))
+        case .write(let x, let y, let text):
+            return boardMark(.write(topLeft: boardPoint(x, y), text: text))
+        case .sticky(let x, let y, let text):
+            return boardMark(.sticky(topLeft: boardPoint(x, y), text: text))
+        case .check(let x, let y):
+            return boardMark(.check(center: boardPoint(x, y)))
+        case .cross(let x, let y):
+            return boardMark(.cross(center: boardPoint(x, y)))
+        case .spotlight(let x, let y, let width, let height):
+            return boardMark(.spotlight(rect: boardRect(x, y, width, height)))
+        case .clickTarget:
+            // Nothing on a board can be clicked.
+            print("✏️ Screen drawing: target(...) on a board was skipped")
+            return nil
+        case .board, .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
+             .waitForUser, .finishWalkthrough, .endBoard:
             return nil
         }
     }

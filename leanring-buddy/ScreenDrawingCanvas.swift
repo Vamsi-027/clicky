@@ -40,6 +40,11 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
     case cross(center: CGPoint)
     /// Everything except this box is dimmed, on every display.
     case spotlight(rect: CGRect)
+    /// Whiteboard: a white card on calm space with an optional title
+    /// (`rect` is the whole card).
+    case board(rect: CGRect, title: String?)
+    /// Whiteboard: a rounded box with words in it, drawn on a board.
+    case node(rect: CGRect, text: String)
 
     /// The same shape in a display overlay's view coordinates (top-left
     /// origin of that display).
@@ -84,6 +89,10 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return .cross(center: viewPoint(center))
         case .spotlight(let rect):
             return .spotlight(rect: viewRect(rect))
+        case .board(let rect, let title):
+            return .board(rect: viewRect(rect), title: title)
+        case .node(let rect, let text):
+            return .node(rect: viewRect(rect), text: text)
         }
     }
 
@@ -126,6 +135,10 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return .cross(center: movedPoint(center))
         case .spotlight(let rect):
             return .spotlight(rect: movedRect(rect))
+        case .board(let rect, let title):
+            return .board(rect: movedRect(rect), title: title)
+        case .node(let rect, let text):
+            return .node(rect: movedRect(rect), text: text)
         }
     }
 
@@ -161,6 +174,10 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return "drew a cross"
         case .spotlight:
             return "spotlighted an area"
+        case .board(_, let title):
+            return title.map { "drew a whiteboard \"\($0)\"" } ?? "drew a whiteboard"
+        case .node(_, let text):
+            return "box \"\(text.prefix(40))\""
         }
     }
 
@@ -204,6 +221,10 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
         case .spotlight:
             // The dimming covers every display, so it is never skipped.
             return CGRect(x: -1_000_000, y: -1_000_000, width: 2_000_000, height: 2_000_000)
+        case .board(let rect, _):
+            return rect.insetBy(dx: -24, dy: -24)
+        case .node(let rect, _):
+            return rect.insetBy(dx: -6, dy: -6)
         }
     }
 }
@@ -251,6 +272,9 @@ final class ScreenDrawingCanvas: ObservableObject {
     /// Marks erase themselves this long after the last one finished drawing
     /// Short, so the drawing never sits over what the user is working on.
     static let marksStayOnScreenInSeconds: TimeInterval = 3
+    /// A drawing with a whiteboard card stays a little longer, so the
+    /// diagram can be read.
+    static let boardStaysOnScreenInSeconds: TimeInterval = 8
 
     /// True while a walkthrough waits for the user to click its target:
     /// the drawing stays up (no automatic erase) so the ring is still there
@@ -455,7 +479,13 @@ final class ScreenDrawingCanvas: ObservableObject {
         automaticEraseTask?.cancel()
         guard !keepsMarksUntilErased else { return }
         let lastRevealEndDate = marks.map(\.revealEndDate).max() ?? Date()
-        let secondsUntilErase = max(0, lastRevealEndDate.timeIntervalSinceNow) + Self.marksStayOnScreenInSeconds
+        // A diagram needs a moment to read after its last stroke.
+        let hasBoard = marks.contains { mark in
+            if case .board = mark.shape { return true }
+            return false
+        }
+        let secondsToStay = hasBoard ? Self.boardStaysOnScreenInSeconds : Self.marksStayOnScreenInSeconds
+        let secondsUntilErase = max(0, lastRevealEndDate.timeIntervalSinceNow) + secondsToStay
         automaticEraseTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(secondsUntilErase * 1_000_000_000))
             guard !Task.isCancelled else { return }
@@ -527,7 +557,11 @@ nonisolated enum ScreenDrawingMarkPathBuilder {
             path.move(to: CGPoint(x: center.x + 10, y: center.y - 10))
             path.addLine(to: CGPoint(x: center.x - 10, y: center.y + 10 + randomNumbers.nextCGFloat(in: -1.5...1.5)))
             return path
-        case .label, .stepNumber, .write, .sticky, .spotlight:
+        case .node(let rect, _):
+            // Drawn as one pen stroke around the box, so it reveals like
+            // the other marks.
+            return Path(roundedRect: rect, cornerRadius: min(12, rect.height / 2), style: .continuous)
+        case .label, .stepNumber, .write, .sticky, .spotlight, .board:
             return nil
         }
     }
@@ -862,9 +896,11 @@ struct ScreenDrawingMarksView: View {
 
                 let visibleArea = CGRect(origin: .zero, size: canvasSize).insetBy(dx: -40, dy: -40)
 
-                // Spotlights first, so the dimming sits under every other mark.
+                // Spotlights first, so the dimming sits under every other
+                // mark, then whiteboard cards, so their marks sit on them.
                 let marksInDrawingOrder = screenDrawingCanvas.marks.filter { Self.isSpotlight($0.shape) }
-                    + screenDrawingCanvas.marks.filter { !Self.isSpotlight($0.shape) }
+                    + screenDrawingCanvas.marks.filter { Self.isBoard($0.shape) }
+                    + screenDrawingCanvas.marks.filter { !Self.isSpotlight($0.shape) && !Self.isBoard($0.shape) }
 
                 for mark in marksInDrawingOrder {
                     let revealProgress = mark.revealProgress(at: drawingDate)
@@ -888,6 +924,13 @@ struct ScreenDrawingMarksView: View {
             }
         }
         .allowsHitTesting(false)
+    }
+
+    private static func isBoard(_ markShape: ScreenDrawingMarkShape) -> Bool {
+        if case .board = markShape {
+            return true
+        }
+        return false
     }
 
     private static func isSpotlight(_ markShape: ScreenDrawingMarkShape) -> Bool {
@@ -1046,9 +1089,83 @@ struct ScreenDrawingMarksView: View {
                 anchor: .center
             )
 
+        case .board(let rect, let title):
+            drawBoardCard(rect: rect, title: title, revealProgress: revealProgress, in: graphicsContext)
+
+        case .node(let rect, let text):
+            // A pale wash of the ink inside the box, then the words.
+            var washContext = graphicsContext
+            washContext.opacity *= revealProgress
+            washContext.fill(
+                Path(roundedRect: rect, cornerRadius: min(12, rect.height / 2), style: .continuous),
+                with: .color(penColor.opacity(0.1))
+            )
+            guard textOpacity > 0 else { return }
+            let textPadding: CGFloat = 8
+            let resolvedNodeText = graphicsContext.resolve(
+                Text(text)
+                    .font(ClickyFonts.spoken(size: Self.boardNodeFontSize))
+                    .foregroundColor(Self.boardInkColor)
+            )
+            let availableTextSize = CGSize(width: max(10, rect.width - textPadding * 2), height: max(10, rect.height - textPadding * 2))
+            let measuredTextSize = resolvedNodeText.measure(in: availableTextSize)
+            let centeredTextRect = CGRect(
+                x: rect.midX - measuredTextSize.width / 2,
+                y: rect.midY - measuredTextSize.height / 2,
+                width: measuredTextSize.width,
+                height: measuredTextSize.height
+            )
+            var textContext = graphicsContext
+            textContext.opacity *= textOpacity
+            textContext.draw(resolvedNodeText, in: centeredTextRect)
+
         case .pointRing, .highlight, .underline, .check, .cross:
             return
         }
+    }
+
+    private static let boardNodeFontSize: CGFloat = 16
+    private static let boardTitleFontSize: CGFloat = 20
+    /// Clicky's navy ink, for words on the white board (16:1 on white).
+    private static let boardInkColor = Color(hex: "#0E1C36")
+    private static let boardHighlighterColor = DS.Colors.overlayCursorBlue.opacity(0.22)
+
+    /// A white card that settles in from slightly smaller, with its title in
+    /// Clicky's hand over a blue highlighter stroke (like the panel's group
+    /// titles). The model's diagram is drawn on top of it.
+    private func drawBoardCard(rect: CGRect, title: String?, revealProgress: Double, in graphicsContext: GraphicsContext) {
+        let settleScale = CGFloat(0.97 + 0.03 * min(1, revealProgress))
+        var cardContext = graphicsContext
+        cardContext.opacity *= min(1, revealProgress * 2)
+        cardContext.translateBy(x: rect.midX, y: rect.midY)
+        cardContext.scaleBy(x: settleScale, y: settleScale)
+        cardContext.translateBy(x: -rect.midX, y: -rect.midY)
+
+        let cardPath = Path(roundedRect: rect, cornerRadius: 18, style: .continuous)
+        cardContext.drawLayer { shadowContext in
+            shadowContext.addFilter(.shadow(color: .black.opacity(0.22), radius: 18, x: 0, y: 6))
+            shadowContext.fill(cardPath, with: .color(.white))
+        }
+        cardContext.stroke(cardPath, with: .color(Self.boardInkColor.opacity(0.08)), lineWidth: 1)
+
+        guard let title, !title.isEmpty else { return }
+        let resolvedTitle = cardContext.resolve(
+            Text(title)
+                .font(ClickyFonts.display(size: Self.boardTitleFontSize))
+                .foregroundColor(Self.boardInkColor)
+        )
+        let titleOrigin = CGPoint(x: rect.minX + ScreenDrawingBoard.cardPaddingInPoints + 2, y: rect.minY + 12)
+        let titleSize = resolvedTitle.measure(in: CGSize(width: rect.width - ScreenDrawingBoard.cardPaddingInPoints * 2, height: 40))
+        // The highlighter sweeps in under the lower half of the title.
+        let highlighterProgress = CGFloat(max(0, min(1, (revealProgress - 0.3) / 0.7)))
+        let highlighterRect = CGRect(
+            x: titleOrigin.x - 4,
+            y: titleOrigin.y + titleSize.height * 0.5,
+            width: (titleSize.width + 8) * highlighterProgress,
+            height: titleSize.height * 0.45
+        )
+        cardContext.fill(Path(roundedRect: highlighterRect, cornerRadius: 3), with: .color(Self.boardHighlighterColor))
+        cardContext.draw(resolvedTitle, in: CGRect(origin: titleOrigin, size: titleSize))
     }
 
     /// A pale yellow card with handwriting, tilted a little and popping in

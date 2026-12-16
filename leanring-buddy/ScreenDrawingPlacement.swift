@@ -201,7 +201,7 @@ enum ScreenDrawingTextLineReader {
 
     /// The sharp picture the capture was made from (before it was scaled
     /// down to send) and the display area it shows, else the sent image.
-    private static func sharpestPicture(of screenCapture: CompanionScreenCapture) -> (picture: CGImage, regionInDisplayPoints: CGRect)? {
+    static func sharpestPicture(of screenCapture: CompanionScreenCapture) -> (picture: CGImage, regionInDisplayPoints: CGRect)? {
         let wholeDisplayInPoints = CGRect(
             x: 0, y: 0,
             width: CGFloat(screenCapture.displayWidthInPoints),
@@ -385,7 +385,7 @@ nonisolated enum ScreenDrawingScreenChangeRules {
             return CGRect(x: start.x, y: start.y - 2, width: width, height: 16)
         case .stepNumber(let center, _), .check(let center), .cross(let center):
             return CGRect(x: center.x - 14, y: center.y - 14, width: 28, height: 28)
-        case .arrow, .label, .trace, .write, .sticky, .spotlight:
+        case .arrow, .label, .trace, .write, .sticky, .spotlight, .board, .node:
             return nil
         }
     }
