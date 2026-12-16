@@ -460,7 +460,14 @@ final class ScreenDrawingCanvas: ObservableObject {
             inkColor: inkColor,
             markIdentifier: markIdentifier
         ))
-        animateUntil(marks.map(\.revealEndDate).max() ?? Date())
+        // Links' dashes keep flowing while the drawing is up, so the
+        // overlay keeps redrawing (an erase sets its own end).
+        let hasFlowingLinks = marks.contains { mark in
+            if case .link = mark.shape { return true }
+            return false
+        }
+        let lastRevealEndDate = marks.map(\.revealEndDate).max() ?? Date()
+        animateUntil(hasFlowingLinks ? max(lastRevealEndDate, Date().addingTimeInterval(60)) : lastRevealEndDate)
         scheduleAutomaticErase()
         startWatchingForScreenChangesIfNeeded()
     }
@@ -551,6 +558,9 @@ final class ScreenDrawingCanvas: ObservableObject {
         marks.removeAll()
         erasingStartDate = nil
         keepsMarksUntilErased = false
+        // Nothing left to redraw (flowing links may have asked for more).
+        stopAnimatingTask?.cancel()
+        isAnimating = false
     }
 
     private func animateUntil(_ animationEndDate: Date) {
@@ -691,14 +701,18 @@ nonisolated enum ScreenDrawingMarkPathBuilder {
             path.move(to: CGPoint(x: center.x + 10, y: center.y - 10))
             path.addLine(to: CGPoint(x: center.x - 10, y: center.y + 10 + randomNumbers.nextCGFloat(in: -1.5...1.5)))
             return path
-        case .node(let rect, _, let style, _):
+        case .node(let rect, _, let style, let iconSymbolName):
+            // A picture box has no outline (see `drawPictureNode`).
+            if ScreenDrawingBoardPictureNode.isPicture(style: style, hasIcon: iconSymbolName != nil) {
+                return nil
+            }
             // Drawn as one pen stroke around the box, so it reveals like
             // the other marks.
             return boardBoxOutlinePath(for: rect, style: style)
         case .group(let rect, _):
             return Path(roundedRect: rect, cornerRadius: 16, style: .continuous)
         case .link(let points, _):
-            return polylineArrowPath(through: points)
+            return softLinkPath(through: points)
         case .tie(let from, let to, let ringRect, _):
             // The arrow first, then the loop around the real thing.
             var path = straightArrowPath(from: from, to: to)
@@ -919,33 +933,56 @@ nonisolated enum ScreenDrawingMarkPathBuilder {
         return path
     }
 
-    /// A link's line through its route points (bends included), with the
-    /// head on the last piece.
-    static func polylineArrowPath(through routePoints: [CGPoint]) -> Path {
-        guard routePoints.count >= 2, let lastPoint = routePoints.last else { return Path() }
-        let secondToLastPoint = routePoints[routePoints.count - 2]
+    /// The explainer's link: a straight route becomes a gentle arc (bowing
+    /// up, like a hand-drawn line); a bent route keeps its bends. No arrow
+    /// head: the flowing dashes show which way it goes.
+    static func softLinkPath(through routePoints: [CGPoint]) -> Path {
         var path = Path()
-        path.move(to: routePoints[0])
-        for routePoint in routePoints.dropFirst() {
-            path.addLine(to: routePoint)
+        guard let firstPoint = routePoints.first, routePoints.count >= 2 else { return path }
+        path.move(to: firstPoint)
+        if routePoints.count == 2 {
+            path.addQuadCurve(to: routePoints[1], control: softLinkControlPoint(from: firstPoint, to: routePoints[1]))
+        } else {
+            for routePoint in routePoints.dropFirst() {
+                path.addLine(to: routePoint)
+            }
         }
-        // The head's two strokes, pointing along the last piece.
-        let lastPieceLength = max(1, hypot(lastPoint.x - secondToLastPoint.x, lastPoint.y - secondToLastPoint.y))
-        let arrivalAngle = atan2(lastPoint.y - secondToLastPoint.y, lastPoint.x - secondToLastPoint.x)
-        let headLength = min(13, lastPieceLength * 0.35)
-        let headSpreadAngle: CGFloat = 0.5
-        var headOnlyPath = Path()
-        headOnlyPath.move(to: CGPoint(
-            x: lastPoint.x - headLength * cos(arrivalAngle - headSpreadAngle),
-            y: lastPoint.y - headLength * sin(arrivalAngle - headSpreadAngle)
-        ))
-        headOnlyPath.addLine(to: lastPoint)
-        headOnlyPath.addLine(to: CGPoint(
-            x: lastPoint.x - headLength * cos(arrivalAngle + headSpreadAngle),
-            y: lastPoint.y - headLength * sin(arrivalAngle + headSpreadAngle)
-        ))
-        path.addPath(headOnlyPath)
         return path
+    }
+
+    /// The arc's control point: off the middle of the line, toward the top
+    /// of the screen (smaller y in view coordinates), by 8% of its length
+    /// and at most 18 points.
+    static func softLinkControlPoint(from startPoint: CGPoint, to endPoint: CGPoint) -> CGPoint {
+        let lineLength = hypot(endPoint.x - startPoint.x, endPoint.y - startPoint.y)
+        guard lineLength > 0.001 else { return startPoint }
+        let bowDistance = min(18, lineLength * 0.08)
+        // The perpendicular that points up the screen.
+        var perpendicular = CGPoint(x: (endPoint.y - startPoint.y) / lineLength, y: -(endPoint.x - startPoint.x) / lineLength)
+        if perpendicular.y > 0 {
+            perpendicular = CGPoint(x: -perpendicular.x, y: -perpendicular.y)
+        }
+        return CGPoint(
+            x: (startPoint.x + endPoint.x) / 2 + perpendicular.x * bowDistance,
+            y: (startPoint.y + endPoint.y) / 2 + perpendicular.y * bowDistance
+        )
+    }
+
+    /// A point `fraction` of the way along a link as `softLinkPath` draws it,
+    /// so a flowing dot rides on the line.
+    static func pointOnSoftLink(atFraction fraction: CGFloat, through routePoints: [CGPoint]) -> CGPoint {
+        guard routePoints.count == 2 else {
+            return ScreenDrawingBoardDiagramLayout.point(atFraction: fraction, along: routePoints)
+        }
+        let clampedFraction = min(1, max(0, fraction))
+        let startPoint = routePoints[0]
+        let endPoint = routePoints[1]
+        let controlPoint = softLinkControlPoint(from: startPoint, to: endPoint)
+        let remainingFraction = 1 - clampedFraction
+        return CGPoint(
+            x: remainingFraction * remainingFraction * startPoint.x + 2 * remainingFraction * clampedFraction * controlPoint.x + clampedFraction * clampedFraction * endPoint.x,
+            y: remainingFraction * remainingFraction * startPoint.y + 2 * remainingFraction * clampedFraction * controlPoint.y + clampedFraction * clampedFraction * endPoint.y
+        )
     }
 
     /// The outline of a whiteboard box in its style, in view coordinates
@@ -1202,6 +1239,7 @@ struct ScreenDrawingMarksView: View {
                     markContext.opacity *= markOpacity
                     draw(
                         viewShape,
+                        drawingDate: drawingDate,
                         wobbleSeed: mark.wobbleSeed,
                         inkColor: Self.swiftUIColor(for: mark.inkColor),
                         revealProgress: revealProgress,
@@ -1244,6 +1282,7 @@ struct ScreenDrawingMarksView: View {
 
     private func draw(
         _ viewShape: ScreenDrawingMarkShape,
+        drawingDate: Date,
         wobbleSeed: UInt64,
         inkColor penColor: Color,
         revealProgress: Double,
@@ -1259,6 +1298,16 @@ struct ScreenDrawingMarksView: View {
                     revealedPath,
                     with: .color(penColor.opacity(0.28)),
                     style: StrokeStyle(lineWidth: max(8, rect.height + 4), lineCap: .butt, lineJoin: .round)
+                )
+            case .link:
+                // The explainer look: a line of short warm dashes, like
+                // light travelling, that keep flowing from the first box to
+                // the second while the drawing is up.
+                let dashFlowPhase = -CGFloat((drawingDate.timeIntervalSinceReferenceDate * 26).truncatingRemainder(dividingBy: 17))
+                graphicsContext.stroke(
+                    revealedPath,
+                    with: .color(Self.boardFlowLineColor),
+                    style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round, dash: [9, 8], dashPhase: dashFlowPhase)
                 )
             case .group:
                 // A soft dashed outline around boxes that belong together
@@ -1397,6 +1446,10 @@ struct ScreenDrawingMarksView: View {
             drawBoardCard(rect: rect, title: title, pageLabel: pageLabel, revealProgress: revealProgress, in: graphicsContext)
 
         case .node(let rect, let text, let style, let iconSymbolName):
+            if let iconSymbolName, ScreenDrawingBoardPictureNode.isPicture(style: style, hasIcon: true) {
+                drawPictureNode(rect: rect, text: text, symbolName: iconSymbolName, revealProgress: revealProgress, in: graphicsContext)
+                return
+            }
             // A pale wash of the ink inside the box's shape, then a small
             // icon, then the words written in from left to right.
             var washContext = graphicsContext
@@ -1475,15 +1528,17 @@ struct ScreenDrawingMarksView: View {
 
         case .link(let points, let label):
             guard let label, textOpacity > 0 else { return }
-            let labelPoint = ScreenDrawingBoardDiagramLayout.point(atFraction: 0.5, along: points)
-            drawLabelPill(
-                label,
-                at: CGPoint(x: labelPoint.x, y: labelPoint.y - 6),
-                anchor: .bottom,
-                color: penColor,
-                opacity: textOpacity,
-                canvasSize: canvasSize,
-                in: graphicsContext
+            // Small navy words just above the line's middle, no pill, so the
+            // board stays calm.
+            let lineMiddle = ScreenDrawingMarkPathBuilder.pointOnSoftLink(atFraction: 0.5, through: points)
+            var linkLabelContext = graphicsContext
+            linkLabelContext.opacity *= textOpacity
+            linkLabelContext.draw(
+                Text(label)
+                    .font(ClickyFonts.spoken(size: Self.boardGroupLabelFontSize))
+                    .foregroundColor(Self.boardInkColor.opacity(0.8)),
+                at: CGPoint(x: lineMiddle.x, y: lineMiddle.y - 8),
+                anchor: .bottom
             )
 
         case .group(let rect, let label):
@@ -1512,7 +1567,7 @@ struct ScreenDrawingMarksView: View {
             guard let travelFraction = ScreenDrawingFlowTiming.dotTravelFraction(atRevealProgress: revealProgress) else { return }
             // The dot follows the same route as the link, bends included.
             func pointAlongLink(_ fraction: CGFloat) -> CGPoint {
-                ScreenDrawingBoardDiagramLayout.point(atFraction: fraction, along: points)
+                ScreenDrawingMarkPathBuilder.pointOnSoftLink(atFraction: fraction, through: points)
             }
             // A short fading tail behind the dot shows which way it goes.
             for tailStep in 1...4 {
@@ -1761,12 +1816,87 @@ struct ScreenDrawingMarksView: View {
 
     /// A box on the board lit up: a soft wash of ink and a bright edge,
     /// at `strength` (0 = not lit, 1 = fully lit).
+    /// "Look at this one": a soft wash of the ink behind the box and a
+    /// pen underline under its name, like a teacher underlining a word.
     private func drawBoxGlow(around boxRect: CGRect, strength: Double, color glowColor: Color, in graphicsContext: GraphicsContext) {
         guard strength > 0 else { return }
-        let glowRect = boxRect.insetBy(dx: -3, dy: -3)
-        let glowPath = Path(roundedRect: glowRect, cornerRadius: min(15, glowRect.height / 2), style: .continuous)
-        graphicsContext.fill(glowPath, with: .color(glowColor.opacity(0.2 * strength)))
-        graphicsContext.stroke(glowPath, with: .color(glowColor.opacity(0.9 * strength)), lineWidth: 3)
+        let washRect = boxRect.insetBy(dx: -8, dy: -6)
+        let washPath = Path(roundedRect: washRect, cornerRadius: min(18, washRect.height / 2), style: .continuous)
+        graphicsContext.fill(washPath, with: .color(glowColor.opacity(0.1 * strength)))
+        let underlineWidth = min(boxRect.width * 0.7, 110)
+        var underlinePath = Path()
+        underlinePath.move(to: CGPoint(x: boxRect.midX - underlineWidth / 2, y: boxRect.maxY + 4))
+        underlinePath.addQuadCurve(
+            to: CGPoint(x: boxRect.midX + underlineWidth / 2, y: boxRect.maxY + 3),
+            control: CGPoint(x: boxRect.midX, y: boxRect.maxY + 6)
+        )
+        graphicsContext.stroke(
+            underlinePath.trimmedPath(from: 0, to: min(1, strength * 1.5)),
+            with: .color(glowColor.opacity(strength)),
+            style: StrokeStyle(lineWidth: 3, lineCap: .round)
+        )
+    }
+
+    /// The explainer look for a box with an icon: a big picture (a yellow
+    /// sun, a navy lens) that pops in, and its name written in under it
+    /// from left to right. No outline.
+    private func drawPictureNode(rect: CGRect, text: String, symbolName: String, revealProgress: Double, in graphicsContext: GraphicsContext) {
+        let nameFontSize = rect.height < 70 ? Self.boardNodeSmallFontSize : Self.boardNodeFontSize
+        let resolvedName = graphicsContext.resolve(
+            Text(text)
+                .font(ClickyFonts.spoken(size: nameFontSize))
+                .foregroundColor(Self.boardInkColor)
+        )
+        let nameSize = resolvedName.measure(in: CGSize(width: rect.width + 24, height: 200))
+        let pictureNodeParts = ScreenDrawingBoardPictureNode.parts(of: rect, nameHeight: nameSize.height, gap: 6)
+
+        let pictureProgress = min(1, revealProgress / 0.55)
+        if pictureProgress > 0,
+           let symbolImage = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: pictureNodeParts.picture.height * 0.8, weight: .medium)) {
+            var resolvedPicture = graphicsContext.resolve(Image(nsImage: symbolImage).renderingMode(.template))
+            let pictureColor = ScreenDrawingBoardPictureNode.naturalColorHex(forSymbolName: symbolName).map { Color(hex: $0) }
+                ?? Self.boardPictureInkColor
+            resolvedPicture.shading = .color(pictureColor)
+            // Fitted into its square without stretching, popping in from a
+            // little smaller with a soft ease out.
+            let symbolSize = symbolImage.size
+            let fitScale = min(
+                pictureNodeParts.picture.width / max(1, symbolSize.width),
+                pictureNodeParts.picture.height / max(1, symbolSize.height)
+            )
+            let easedPictureProgress = 1 - pow(1 - pictureProgress, 3)
+            let popScale = CGFloat(0.7 + 0.3 * easedPictureProgress)
+            let fittedSize = CGSize(width: symbolSize.width * fitScale * popScale, height: symbolSize.height * fitScale * popScale)
+            var pictureContext = graphicsContext
+            pictureContext.opacity *= min(1, pictureProgress * 1.6)
+            pictureContext.draw(
+                resolvedPicture,
+                in: CGRect(
+                    x: pictureNodeParts.picture.midX - fittedSize.width / 2,
+                    y: pictureNodeParts.picture.midY - fittedSize.height / 2,
+                    width: fittedSize.width,
+                    height: fittedSize.height
+                )
+            )
+        }
+
+        let nameProgress = max(0, min(1, (revealProgress - 0.45) / 0.55))
+        guard nameProgress > 0 else { return }
+        let nameRect = CGRect(
+            x: rect.midX - nameSize.width / 2,
+            y: pictureNodeParts.name.minY,
+            width: nameSize.width,
+            height: nameSize.height
+        )
+        var nameContext = graphicsContext
+        nameContext.clip(to: Path(CGRect(
+            x: nameRect.minX - 2,
+            y: nameRect.minY - 4,
+            width: (nameRect.width + 4) * CGFloat(nameProgress),
+            height: nameRect.height + 8
+        )))
+        nameContext.draw(resolvedName, in: nameRect)
     }
 
     // MARK: - Charts, Tables And Formulas
@@ -2136,18 +2266,23 @@ struct ScreenDrawingMarksView: View {
             return rect
         }
     }
-    private static let boardTitleFontSize: CGFloat = 20
+    private static let boardTitleFontSize: CGFloat = 22
     /// Clicky's navy ink, for words on the white board (16:1 on white).
     private static let boardInkColor = Color(hex: "#0E1C36")
-    private static let boardHighlighterColor = DS.Colors.overlayCursorBlue.opacity(0.22)
+    /// The explainer's flowing dashed lines between pictures (warm, like
+    /// light travelling).
+    private static let boardFlowLineColor = Color(hex: "#F2A93B")
+    /// Pictures without a natural color: a slightly softer navy than text.
+    private static let boardPictureInkColor = Color(hex: "#22385E")
 
     /// A white card that settles in from slightly smaller, with its title in
     /// Clicky's hand over a blue highlighter stroke (like the panel's group
     /// titles). The model's diagram is drawn on top of it.
     private func drawBoardCard(rect: CGRect, title: String?, pageLabel: String?, revealProgress: Double, in graphicsContext: GraphicsContext) {
-        let settleScale = CGFloat(0.97 + 0.03 * min(1, revealProgress))
+        let settleScale = CGFloat(0.97 + 0.03 * min(1, revealProgress * 3))
         var cardContext = graphicsContext
-        cardContext.opacity *= min(1, revealProgress * 2)
+        // The card is in quickly; the rest of the reveal writes the title.
+        cardContext.opacity *= min(1, revealProgress * 4)
         cardContext.translateBy(x: rect.midX, y: rect.midY)
         cardContext.scaleBy(x: settleScale, y: settleScale)
         cardContext.translateBy(x: -rect.midX, y: -rect.midY)
@@ -2169,23 +2304,23 @@ struct ScreenDrawingMarksView: View {
         }
 
         guard let title, !title.isEmpty else { return }
-        let resolvedTitle = cardContext.resolve(
+        // Centered at the top and written in letter by letter, like a
+        // teacher writing the heading on the board.
+        let titleProgress = max(0, min(1, (revealProgress - 0.15) / 0.85))
+        let revealedTitleLength = Int((Double(title.count) * titleProgress).rounded(.up))
+        guard revealedTitleLength > 0 else { return }
+        let fullTitleSize = cardContext.resolve(
             Text(title)
                 .font(ClickyFonts.display(size: Self.boardTitleFontSize))
                 .foregroundColor(Self.boardInkColor)
+        ).measure(in: CGSize(width: rect.width - ScreenDrawingBoard.cardPaddingInPoints * 2, height: 60))
+        let titleOrigin = CGPoint(x: rect.midX - fullTitleSize.width / 2, y: rect.minY + 12)
+        cardContext.draw(
+            Text(String(title.prefix(revealedTitleLength)))
+                .font(ClickyFonts.display(size: Self.boardTitleFontSize))
+                .foregroundColor(Self.boardInkColor),
+            in: CGRect(origin: titleOrigin, size: CGSize(width: fullTitleSize.width + 4, height: fullTitleSize.height))
         )
-        let titleOrigin = CGPoint(x: rect.minX + ScreenDrawingBoard.cardPaddingInPoints + 2, y: rect.minY + 12)
-        let titleSize = resolvedTitle.measure(in: CGSize(width: rect.width - ScreenDrawingBoard.cardPaddingInPoints * 2, height: 40))
-        // The highlighter sweeps in under the lower half of the title.
-        let highlighterProgress = CGFloat(max(0, min(1, (revealProgress - 0.3) / 0.7)))
-        let highlighterRect = CGRect(
-            x: titleOrigin.x - 4,
-            y: titleOrigin.y + titleSize.height * 0.5,
-            width: (titleSize.width + 8) * highlighterProgress,
-            height: titleSize.height * 0.45
-        )
-        cardContext.fill(Path(roundedRect: highlighterRect, cornerRadius: 3), with: .color(Self.boardHighlighterColor))
-        cardContext.draw(resolvedTitle, in: CGRect(origin: titleOrigin, size: titleSize))
     }
 
     /// A pale yellow card with handwriting, tilted a little and popping in

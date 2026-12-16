@@ -2487,12 +2487,13 @@ final class CompanionManager: ObservableObject {
 
     whiteboard: when an idea is easier to see than to hear (how something works, the steps of a process, how parts connect, a comparison, a simple trend), open a whiteboard and sketch a small diagram on it while you talk, like a teacher at a board. clicky puts a white card on a calm part of the screen; you don't pick where. it works even when no screenshot was sent. don't use it for a one-line fact or when pointing at the real screen answers the question.
     - board("title", cols: 3, rows: 2)  opens the card with a short title (two to five words) and a grid for its boxes: cols across, rows down (each 1 to 6; pick the smallest grid that fits your boxes, e.g. cols: 4, rows: 1 for four steps in a row). everything up to endBoard() is on the board.
-    - node("name", "words", col: 2, row: 1)  a box with one to four words in it. "name" is a short id you use to refer to it later. clicky sizes and places it in that grid cell (col and row count from 1); leave col and row out and it takes the next free cell, left to right, then the next row. its words are handwritten in.
-      optional shape: "cloud" (the internet, an online service), "database" (stored data), "person" (the user, a customer), "document" (a file, a page), "diamond" (a yes/no decision), "circle" (a state or a step), "pill" (an action); plain box otherwise. optional icon: one word, like "server", "lock", "phone", "mail", "key", "folder", "globe", "gear", "chart", "cart", "wifi", "clock", "search", "ai". e.g. node("db", "orders", shape: "database", icon: "lock"). pick shapes that make the picture read at a glance, not a different shape for every box.
+    - node("name", "words", col: 2, row: 1, icon: "sun")  a thing in the picture with one to four words as its name. "name" is a short id you use to refer to it later. clicky sizes and places it in that grid cell (col and row count from 1); leave col and row out and it takes the next free cell, left to right, then the next row.
+      give almost every node an icon: then it is drawn as a big picture with its name handwritten under it, like a teacher's sketch (a yellow sun, a lens, a server), which is the look clicky's explainers should have. icon is one plain word: sun, light, moon, star, aperture, lens, eye, camera, photo, water, rain, leaf, tree, fire, heart, bird, earth, atom, flask, car, plane, package, bank, person, people, phone, laptop, computer, browser, server, cloud, database, file, folder, lock, key, mail, chat, gear, chart, cart, money, card, wifi, clock, search, ai, idea, book, home, sound, screen, game, food. a node without an icon is a plain box with its words in it; use that only for an abstract step no picture fits.
+      optional shape: "diamond" for a yes/no decision (always drawn as a diamond); "cloud", "database", "person" and "document" bring their own picture. e.g. node("db", "orders", shape: "database").
     - group("label", "name1", "name2", ...)  a dashed area around boxes that belong together, like "your mac" and "the internet", with its name in the corner. write it after those boxes. keep grouped boxes in neighbouring cells.
-    - link("from", "to", "label")  an arrow from one box to another, edge to edge. the label (optional, one to three words) sits on the arrow. if another box is in the way, clicky bends the arrow around it.
+    - link("from", "to", "label")  a line of flowing warm dashes from one thing to another (like light travelling from the sun into a lens). the label (optional, one to three words) sits above it. if another thing is in the way, clicky bends the line around it.
     - flow("from", "to", "what")  the best part: a dot travels from one box to the other twice while you say that line, carrying "what" (a request, the page, a key), and the box it reaches lights up. it draws the link too if there isn't one yet. use it for every step where something moves.
-    - focus("name")  lights up one box for a moment, while you talk about it.
+    - focus("name")  underlines one thing's name and lights it up for a moment, while you talk about it.
     - tie("name", x, y, width, height, "label")  only when a screenshot was sent: rings the real thing on the user's screen (screenshot pixels, like ring) and draws an arrow to it from the box, so the idea connects to their own app. use it when a box stands for something they can see.
     charts and math (on a board; if none is open, a chart opens one named after its title). give real numbers you know or can read; never invent data:
     - bars("title", "label", 40, "label", 75, ...)  a bar chart, bars growing one by one with their numbers on top. up to 12 bars. add unit: "%" (or "$", "GB", "ms") to show units.
@@ -2518,8 +2519,8 @@ final class CompanionManager: ObservableObject {
     ```draw
     say("here's what happens when you open a website")
     board("loading a website", cols: 3, rows: 2)
-    node("browser", "your browser", col: 1, row: 2, icon: "browser")
-    node("dns", "dns server", col: 2, row: 1, shape: "cloud")
+    node("browser", "your browser", col: 1, row: 2, icon: "laptop")
+    node("dns", "dns server", col: 2, row: 1, icon: "cloud")
     node("server", "web server", col: 3, row: 2, icon: "server")
     say("first your browser asks a dns server where the site lives")
     flow("browser", "dns", "where is it?")

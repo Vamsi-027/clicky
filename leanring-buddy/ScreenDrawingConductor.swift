@@ -718,8 +718,9 @@ final class ScreenDrawingConductor {
             return 0.4
         case .spotlight:
             return 0.4
-        case .board:
-            return 0.45
+        case .board(_, let title, _):
+            // The card appears at once; the title is written letter by letter.
+            return min(2.2, max(0.45, 0.3 + 0.045 * Double(title?.count ?? 0)))
         case .node(_, let text, _, _):
             return min(1.2, 0.5 + 0.02 * Double(text.count))
         case .group:
@@ -1251,7 +1252,12 @@ final class ScreenDrawingConductor {
             return boardMark(.spotlight(rect: boardRect(x, y, width, height)))
         case .boardBox(let name, let text, let column, let row, let styleName, let iconWord):
             let boxStyle = ScreenDrawingBoardBoxStyle.named(styleName)
+            // Only symbols this Mac has: a box with a missing icon stays a
+            // box instead of an empty picture.
             let iconSymbolName = ScreenDrawingBoardIcons.symbolName(forIconWord: iconWord ?? boxStyle.defaultIconWord)
+                .flatMap { symbolName in
+                    NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) == nil ? nil : symbolName
+                }
             let boxCell = ScreenDrawingBoardDiagramLayout.cell(
                 requestedColumn: column,
                 requestedRow: row,

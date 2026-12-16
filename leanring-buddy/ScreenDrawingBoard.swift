@@ -180,6 +180,14 @@ nonisolated enum ScreenDrawingBoardDiagramLayout {
         hasIcon: Bool = false,
         style: ScreenDrawingBoardBoxStyle = .box
     ) -> CGRect {
+        if ScreenDrawingBoardPictureNode.isPicture(style: style, hasIcon: hasIcon) {
+            return ScreenDrawingBoardPictureNode.frameInBoardUnits(
+                text: text,
+                cell: cell,
+                columnCount: columnCount,
+                rowCount: rowCount
+            )
+        }
         let cellWidth = ScreenDrawingBoard.widthInUnits / CGFloat(columnCount)
         let cellHeight = ScreenDrawingBoard.heightInUnits / CGFloat(rowCount)
         // Room between neighbouring boxes for an arrow and its name.
@@ -302,6 +310,9 @@ nonisolated enum ScreenDrawingBoardBoxStyle: String, Equatable, Sendable, CaseIt
     var defaultIconWord: String? {
         switch self {
         case .person: return "person"
+        case .cloud: return "cloud"
+        case .database: return "database"
+        case .document: return "file"
         default: return nil
         }
     }
@@ -332,6 +343,20 @@ nonisolated enum ScreenDrawingBoardIcons {
         "check": "checkmark.circle.fill", "warning": "exclamationmark.triangle.fill", "error": "xmark.octagon.fill",
         "download": "arrow.down.circle.fill", "upload": "arrow.up.circle.fill", "sync": "arrow.triangle.2.circlepath",
         "printer": "printer.fill", "camera": "camera.fill", "mic": "mic.fill", "speaker": "speaker.wave.2.fill",
+        "sun": "sun.max.fill", "light": "sun.max.fill", "sunlight": "sun.max.fill", "day": "sun.max.fill",
+        "bulb": "lightbulb.fill", "lamp": "lightbulb.fill", "moon": "moon.fill", "night": "moon.fill", "star": "star.fill",
+        "aperture": "camera.aperture", "lens": "camera.aperture", "shutter": "camera.aperture", "eye": "eye.fill", "see": "eye.fill",
+        "water": "drop.fill", "drop": "drop.fill", "rain": "cloud.rain.fill", "snow": "snowflake", "wind": "wind",
+        "leaf": "leaf.fill", "plant": "leaf.fill", "tree": "tree.fill", "flower": "camera.macro",
+        "fire": "flame.fill", "heat": "flame.fill", "flame": "flame.fill", "energy": "bolt.fill",
+        "heart": "heart.fill", "love": "heart.fill", "health": "heart.fill", "bird": "bird.fill", "fish": "fish.fill", "animal": "pawprint.fill",
+        "earth": "globe.americas.fill", "world": "globe.americas.fill", "planet": "globe.americas.fill",
+        "atom": "atom", "science": "atom", "lab": "flask.fill", "flask": "flask.fill", "temperature": "thermometer.medium",
+        "car": "car.fill", "plane": "airplane", "train": "tram.fill", "bike": "bicycle", "truck": "box.truck.fill", "package": "shippingbox.fill", "box": "shippingbox.fill",
+        "bank": "building.columns.fill", "building": "building.2.fill", "factory": "building.2.fill", "school": "graduationcap.fill",
+        "sound": "waveform", "wave": "waveform", "voice": "waveform", "puzzle": "puzzlepiece.fill", "gift": "gift.fill",
+        "trash": "trash.fill", "bug": "ladybug.fill", "list": "list.bullet", "screen": "display", "monitor": "display",
+        "game": "gamecontroller.fill", "ticket": "ticket.fill", "food": "fork.knife", "coffee": "cup.and.saucer.fill",
     ]
 
     /// The SF Symbol for an icon word, or the word itself when it already
@@ -353,6 +378,84 @@ nonisolated enum ScreenDrawingBoardIcons {
                 return mappedSymbolName
             }
         }
+        return nil
+    }
+}
+
+/// The explainer look: a box with an icon is drawn as a big picture with
+/// its name written under it, like a teacher's sketch (a sun, a lens, a
+/// photo), with no outline around it. Decisions keep their diamond.
+nonisolated enum ScreenDrawingBoardPictureNode {
+
+    /// The picture's size on a full-size board, in board units.
+    static let pictureSizeInUnits: CGFloat = 64
+    /// Space between the picture and its name.
+    static let nameGapInUnits: CGFloat = 8
+
+    static func isPicture(style: ScreenDrawingBoardBoxStyle, hasIcon: Bool) -> Bool {
+        hasIcon && style != .diamond
+    }
+
+    /// As wide as the name needs (up to three lines), as tall as the
+    /// picture plus the name, kept inside its cell and centered in it.
+    static func frameInBoardUnits(
+        text: String,
+        cell: ScreenDrawingBoardGridCell,
+        columnCount: Int,
+        rowCount: Int
+    ) -> CGRect {
+        let cellWidth = ScreenDrawingBoard.widthInUnits / CGFloat(columnCount)
+        let cellHeight = ScreenDrawingBoard.heightInUnits / CGFloat(rowCount)
+        let widestFrame = max(60, cellWidth - 36)
+        let tallestFrame = max(36, cellHeight - 36)
+        let sidePadding: CGFloat = 16
+        let letterWidth = ScreenDrawingBoardDiagramLayout.letterWidthInUnits
+        let lettersPerLine = max(4, Int((widestFrame - sidePadding) / letterWidth))
+        let letterCount = max(1, text.count)
+        let lineCount = min(3, Int(ceil(Double(letterCount) / Double(lettersPerLine))))
+        let lettersOnLongestLine = min(letterCount, lettersPerLine)
+        let frameWidth = min(widestFrame, max(96, CGFloat(lettersOnLongestLine) * letterWidth + sidePadding))
+        let nameHeight = CGFloat(lineCount) * ScreenDrawingBoardDiagramLayout.lineHeightInUnits
+        let frameHeight = min(tallestFrame, pictureSizeInUnits + nameGapInUnits + nameHeight + 6)
+        let cellCenter = CGPoint(
+            x: (CGFloat(cell.column) - 0.5) * cellWidth,
+            y: (CGFloat(cell.row) - 0.5) * cellHeight
+        )
+        return CGRect(
+            x: cellCenter.x - frameWidth / 2,
+            y: cellCenter.y - frameHeight / 2,
+            width: frameWidth,
+            height: frameHeight
+        )
+    }
+
+    /// Where the picture and the name go inside a picture box (view
+    /// coordinates, y down): the name along the bottom, the picture a
+    /// square centered in the room above it, at most two thirds of the
+    /// box's height so it shrinks with a small board.
+    static func parts(of rect: CGRect, nameHeight: CGFloat, gap: CGFloat) -> (picture: CGRect, name: CGRect) {
+        let nameRect = CGRect(x: rect.minX, y: rect.maxY - nameHeight, width: rect.width, height: nameHeight)
+        let roomAbove = max(0, nameRect.minY - gap - rect.minY)
+        let pictureSize = max(12, min(rect.width, roomAbove, rect.height * 0.66))
+        let pictureRect = CGRect(
+            x: rect.midX - pictureSize / 2,
+            y: rect.minY + (roomAbove - pictureSize) / 2,
+            width: pictureSize,
+            height: pictureSize
+        )
+        return (pictureRect, nameRect)
+    }
+
+    /// Pictures of things with a natural color get it (a yellow sun, a
+    /// green leaf); everything else is drawn in Clicky's navy ink. A hex
+    /// color, or nil for navy.
+    static func naturalColorHex(forSymbolName symbolName: String) -> String? {
+        let warmSymbols = ["sun", "lightbulb", "star", "bolt", "sparkles"]
+        if warmSymbols.contains(where: { symbolName.hasPrefix($0) }) { return "#F2A93B" }
+        if symbolName.hasPrefix("flame") { return "#F47230" }
+        if ["leaf", "tree", "camera.macro"].contains(where: { symbolName.hasPrefix($0) }) { return "#2E9E5B" }
+        if ["drop", "cloud.rain", "snowflake", "fish"].contains(where: { symbolName.hasPrefix($0) }) { return "#3380FF" }
+        if symbolName.hasPrefix("heart") || symbolName.hasPrefix("ladybug") { return "#E5484D" }
         return nil
     }
 }
