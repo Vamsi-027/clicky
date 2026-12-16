@@ -1541,13 +1541,15 @@ struct ScreenDrawingMarksView: View {
             let textArea = Self.boardBoxTextArea(in: rect, style: style)
             let textPadding: CGFloat = 8
             var iconWidthWithGap: CGFloat = 0
-            var resolvedIconImage: GraphicsContext.ResolvedImage?
+            var resolvedIconImage: GraphicsContext.ResolvedText?
             if let iconSymbolName, NSImage(systemSymbolName: iconSymbolName, accessibilityDescription: nil) != nil {
-                var iconImage = graphicsContext.resolve(
-                    Image(systemName: iconSymbolName)
+                // Set as text with an explicit color (template shading
+                // isn't reliably applied in this Canvas).
+                resolvedIconImage = graphicsContext.resolve(
+                    Text(Image(systemName: iconSymbolName))
+                        .font(.system(size: Self.boardNodeIconSize * 0.85, weight: .medium))
+                        .foregroundColor(penColor)
                 )
-                iconImage.shading = .color(penColor)
-                resolvedIconImage = iconImage
                 iconWidthWithGap = Self.boardNodeIconSize + 6
             }
             let resolvedNodeText = graphicsContext.resolve(
@@ -1586,12 +1588,8 @@ struct ScreenDrawingMarksView: View {
                 iconContext.opacity *= textOpacity
                 iconContext.draw(
                     resolvedIconImage,
-                    in: CGRect(
-                        x: contentLeft,
-                        y: textArea.midY - Self.boardNodeIconSize / 2,
-                        width: Self.boardNodeIconSize,
-                        height: Self.boardNodeIconSize
-                    )
+                    at: CGPoint(x: contentLeft + Self.boardNodeIconSize / 2, y: textArea.midY),
+                    anchor: .center
                 )
             }
             // Written in: the words show from left to right as if the pen
@@ -1930,34 +1928,32 @@ struct ScreenDrawingMarksView: View {
         let pictureNodeParts = ScreenDrawingBoardPictureNode.parts(of: rect, nameHeight: nameSize.height, gap: 6)
 
         let pictureProgress = min(1, revealProgress / 0.55)
-        if pictureProgress > 0,
-           let symbolImage = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: pictureNodeParts.picture.height * 0.8, weight: .medium)) {
-            var resolvedPicture = graphicsContext.resolve(Image(nsImage: symbolImage).renderingMode(.template))
+        if pictureProgress > 0, NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) != nil {
             let pictureColor = ScreenDrawingBoardPictureNode.naturalColorHex(forSymbolName: symbolName).map { Color(hex: $0) }
                 ?? Self.boardPictureInkColor
-            resolvedPicture.shading = .color(pictureColor)
+            // The symbol is set as text with an explicit color: a template
+            // image's shading isn't reliably applied in the overlay's
+            // Canvas, where it came out white on the white card.
+            let resolvedPicture = graphicsContext.resolve(
+                Text(Image(systemName: symbolName))
+                    .font(.system(size: pictureNodeParts.picture.height * 0.8, weight: .medium))
+                    .foregroundColor(pictureColor)
+            )
             // Fitted into its square without stretching, popping in from a
             // little smaller with a soft ease out.
-            let symbolSize = symbolImage.size
+            let symbolSize = resolvedPicture.measure(in: CGSize(width: 1000, height: 1000))
             let fitScale = min(
+                1,
                 pictureNodeParts.picture.width / max(1, symbolSize.width),
                 pictureNodeParts.picture.height / max(1, symbolSize.height)
             )
             let easedPictureProgress = 1 - pow(1 - pictureProgress, 3)
             let popScale = CGFloat(0.7 + 0.3 * easedPictureProgress)
-            let fittedSize = CGSize(width: symbolSize.width * fitScale * popScale, height: symbolSize.height * fitScale * popScale)
             var pictureContext = graphicsContext
             pictureContext.opacity *= min(1, pictureProgress * 1.6) * look.pictureOpacity
-            pictureContext.draw(
-                resolvedPicture,
-                in: CGRect(
-                    x: pictureNodeParts.picture.midX - fittedSize.width / 2,
-                    y: pictureNodeParts.picture.midY - fittedSize.height / 2,
-                    width: fittedSize.width,
-                    height: fittedSize.height
-                )
-            )
+            pictureContext.translateBy(x: pictureNodeParts.picture.midX, y: pictureNodeParts.picture.midY)
+            pictureContext.scaleBy(x: fitScale * popScale, y: fitScale * popScale)
+            pictureContext.draw(resolvedPicture, at: .zero, anchor: .center)
         }
 
         let nameProgress = max(0, min(1, (revealProgress - 0.45) / 0.55))
