@@ -72,11 +72,80 @@ protocol BuddySpeechSynthesisProvider: AnyObject {
     /// Stops any in-progress reply immediately: playback, queued sentences
     /// and sentences still being synthesized.
     func stopPlayback()
+
+    // MARK: Choosing the voice (settings panel's Voice section)
+
+    /// True where there are two voices to pick: the reply voice (Phonon,
+    /// macOS 15+) and the backup voice (Paradee). On macOS 14 Paradee is
+    /// the reply voice and there is no separate backup to pick.
+    var hasSeparateBackupVoice: Bool { get }
+
+    /// The chosen voice's identifier, e.g. "en_us_Zoey" or "af_heart".
+    func selectedVoiceIdentifier(for spokenVoiceRole: SpokenVoiceRole) -> String
+
+    /// Uses this voice from the next sentence on and remembers it.
+    func setSelectedVoiceIdentifier(_ voiceIdentifier: String, for spokenVoiceRole: SpokenVoiceRole)
+
+    /// The English voices to pick from. Phonon's full list is only known once
+    /// its model has loaded; until then a few well-known voices are listed.
+    func availableVoiceOptions(for spokenVoiceRole: SpokenVoiceRole) async -> [SpokenVoiceOption]
+
+    /// Stops whatever is playing and says a short line in that voice.
+    func playVoiceSample(for spokenVoiceRole: SpokenVoiceRole)
 }
 
-/// How far along getting the voice ready is. On first launch the Kokoro
-/// model (about 330 MB) downloads, then loads; later launches skip straight
-/// to loading, which takes well under a second.
+/// Which of the two voices a setting is about.
+enum SpokenVoiceRole {
+    /// The voice replies are spoken in: Phonon on macOS 15+, else Paradee.
+    case replyVoice
+    /// Paradee, used while Phonon downloads or if it fails (macOS 15+ only).
+    case backupVoice
+}
+
+/// One voice in the settings menu.
+struct SpokenVoiceOption: Identifiable, Hashable {
+    /// What the voice engine is given, e.g. "en_us_Zoey" or "bf_isabella".
+    let voiceIdentifier: String
+    /// The name shown in the menu, e.g. "Zoey".
+    let displayName: String
+    /// "Female" or "Male" (as the voice's maker lists it), the menu's second
+    /// grouping. "Other" for a voice whose gender isn't known.
+    let genderName: String
+    /// "American" or "British", the menu's first grouping.
+    let accentName: String
+
+    var id: String { voiceIdentifier }
+
+    /// The menu groups voices under titles like "American, Female".
+    var menuSectionTitle: String { "\(accentName), \(genderName)" }
+
+    /// American before British; within each, female, then male, then
+    /// anything else; then by name.
+    static func sortedForMenu(_ voiceOptions: [SpokenVoiceOption]) -> [SpokenVoiceOption] {
+        let genderNamesInMenuOrder = ["Female", "Male"]
+        let accentNamesInMenuOrder = ["American", "British"]
+        func position(of name: String, in namesInOrder: [String]) -> Int {
+            namesInOrder.firstIndex(of: name) ?? namesInOrder.count
+        }
+        return voiceOptions.sorted { firstVoiceOption, secondVoiceOption in
+            let firstAccentPosition = position(of: firstVoiceOption.accentName, in: accentNamesInMenuOrder)
+            let secondAccentPosition = position(of: secondVoiceOption.accentName, in: accentNamesInMenuOrder)
+            if firstAccentPosition != secondAccentPosition {
+                return firstAccentPosition < secondAccentPosition
+            }
+            let firstGenderPosition = position(of: firstVoiceOption.genderName, in: genderNamesInMenuOrder)
+            let secondGenderPosition = position(of: secondVoiceOption.genderName, in: genderNamesInMenuOrder)
+            if firstGenderPosition != secondGenderPosition {
+                return firstGenderPosition < secondGenderPosition
+            }
+            return firstVoiceOption.displayName < secondVoiceOption.displayName
+        }
+    }
+}
+
+/// How far along getting the voice ready is. On first launch the voice
+/// model (Phonon, about 171 MB) downloads, then loads; later launches skip
+/// straight to loading, which takes about a second.
 enum BuddySpeechPreparationState: Equatable {
     case notStarted
     /// `fractionCompleted` runs from 0 to 1 over the whole download.
@@ -90,11 +159,11 @@ enum BuddySpeechPreparationState: Equatable {
 }
 
 enum BuddySpeechSynthesisProviderFactory {
-    /// Speech is synthesized on-device with Kokoro. There is intentionally no
-    /// fallback provider yet; that will be chosen separately.
+    /// Speech is synthesized on-device: Phonon as the main voice (macOS 15+)
+    /// with Paradee as the backup (see OnDeviceSpeechSynthesisProvider).
     @MainActor
     static func makeDefaultProvider() -> any BuddySpeechSynthesisProvider {
-        let provider = KokoroSpeechSynthesisProvider()
+        let provider = OnDeviceSpeechSynthesisProvider()
         print("🔊 Speech synthesis: using \(provider.displayName)")
         return provider
     }
@@ -153,7 +222,7 @@ final class StreamedReplySpeechFeeder {
 
 /// A speech stream that says nothing but keeps the same timeline as the
 /// voice would: each spoken line "plays" for as long as it would take to
-/// say it. Used by the onboarding tour while the Kokoro voice is still
+/// say it. Used by the onboarding tour while the voice is still
 /// downloading on first launch, so Clicky can already draw on the screen
 /// (with its words written out) instead of waiting for the download.
 @MainActor
@@ -168,7 +237,7 @@ final class SilentTimedSpeechStream: BuddySpeechStream {
         onLinePlaybackScheduled: @escaping (_ playbackStartDate: Date, _ playbackDurationInSeconds: TimeInterval) -> Void
     ) {
         let lineStartDate = max(Date(), silentTimelineEndDate)
-        let lineDurationInSeconds = KokoroSpeechStream.estimatedSpeakingDuration(of: spokenLineText)
+        let lineDurationInSeconds = SentenceBySentenceSpeechStream.estimatedSpeakingDuration(of: spokenLineText)
         silentTimelineEndDate = lineStartDate.addingTimeInterval(lineDurationInSeconds)
         onLinePlaybackScheduled(lineStartDate, lineDurationInSeconds)
     }

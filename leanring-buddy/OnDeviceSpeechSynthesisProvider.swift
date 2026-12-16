@@ -1,20 +1,26 @@
 //
-//  KokoroSpeechSynthesisProvider.swift
+//  OnDeviceSpeechSynthesisProvider.swift
 //  leanring-buddy
 //
-//  On-device text-to-speech using the Kokoro-82M model (Apache 2.0) through
-//  the FluidAudio Swift package, which runs it with Core ML on the Apple
-//  Neural Engine. No API key, server, or per-character cost.
+//  On-device text-to-speech through the FluidAudio Swift package, which runs
+//  the voice models with Core ML. No API key, server, or per-character cost.
 //
-//  On first launch FluidAudio downloads the English Kokoro Core ML models
-//  (about 330 MB) from Hugging Face into ~/.cache/fluidaudio and compiles
-//  them for this Mac; later launches load them from disk in well under a
-//  second.
+//  Two voices, both Apache 2.0 (see OnDeviceVoiceEngines.swift):
+//  - Phonon 31M (Gradium) is the main voice on macOS 15 and newer. It is
+//    about 171 MB, downloaded on first launch into ~/.cache/fluidaudio.
+//  - Paradee 8M (Kokoro distilled to 8M parameters, the af_heart voice) is
+//    the backup: on macOS 14 (Phonon needs macOS 15), while Phonon is still
+//    downloading, and when Phonon fails to load or to speak. It is about
+//    15 MB and runs on the CPU.
 //
-//  Replies are spoken as a stream: Kokoro can't take text word by word, so
-//  each finished sentence is synthesized on its own while the next one is
-//  still being written, and the clips are queued back to back on an
-//  AVAudioPlayerNode so they play without gaps.
+//  The voice is chosen once per reply, so one answer is never spoken in two
+//  voices. The only exception is a sentence Phonon fails to synthesize: that
+//  sentence and the rest of the reply switch to Paradee rather than going
+//  silent.
+//
+//  Replies are spoken as a stream: each finished sentence is synthesized on
+//  its own while the next one is still being written, and the clips are
+//  queued back to back on an AVAudioPlayerNode so they play without gaps.
 //
 
 import AVFoundation
@@ -22,52 +28,87 @@ import FluidAudio
 import Foundation
 
 @MainActor
-final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
-    let displayName = "Kokoro (on-device)"
+final class OnDeviceSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
+    var displayName: String {
+        if let mainVoiceEngineSlot {
+            return "\(mainVoiceEngineSlot.voiceEngine.displayName), backup \(backupVoiceEngineSlot.voiceEngine.displayName)"
+        }
+        return backupVoiceEngineSlot.voiceEngine.displayName
+    }
 
-    /// FluidAudio's Kokoro runtime. The default `.legacy` version runs on
-    /// macOS 14+, which matches Clicky's deployment target (the faster `.v3`
-    /// runtime needs macOS 15).
-    /// `af_heart` is Kokoro's warm American English female voice. Other voices
-    /// download on demand from the same Hugging Face repository.
-    private let kokoroManager = KokoroAneManager(
-        variant: .english,
-        defaultVoice: "af_heart"
-    )
+    /// Phonon, or nil on macOS 14 where it can't run.
+    private let mainVoiceEngineSlot: OnDeviceVoiceEngineSlot?
 
-    /// Shared model-loading task so a reply that arrives while the model is
-    /// still downloading waits for that same download instead of starting a
-    /// second one. Cleared on failure so the next reply retries.
-    private var modelLoadingTask: Task<Void, Error>?
+    /// Paradee: always available, small and quick to load.
+    private let backupVoiceEngineSlot: OnDeviceVoiceEngineSlot
 
-    /// Set once the model has downloaded and loaded.
+    /// After this many failed sentences in a row, Phonon is not used again
+    /// until Clicky restarts, so a broken model doesn't make every reply
+    /// fail once before switching.
+    private static let mainVoiceFailuresInARowBeforeSwitchingOff = 3
+    private var mainVoiceFailureCountInARow = 0
+    private var isMainVoiceSwitchedOffForThisSession = false
+
+    init() {
+        if #available(macOS 15.0, *) {
+            mainVoiceEngineSlot = OnDeviceVoiceEngineSlot(voiceEngine: PhononVoiceEngine())
+        } else {
+            mainVoiceEngineSlot = nil
+        }
+        backupVoiceEngineSlot = OnDeviceVoiceEngineSlot(voiceEngine: ParadeeVoiceEngine())
+
+        mainVoiceEngineSlot?.onLoadStateChanged = { [weak self] in
+            self?.reportPreparationStateIfChanged()
+        }
+        backupVoiceEngineSlot.onLoadStateChanged = { [weak self] in
+            self?.reportPreparationStateIfChanged()
+        }
+    }
+
+    /// Ready once the voice Clicky will actually speak with is loaded: Phonon
+    /// where it can run, Paradee where it can't or if Phonon failed. The
+    /// onboarding tour waits for this, so its first words are already in
+    /// the main voice.
     var isReadyToSpeak: Bool {
         preparationState == .ready
     }
 
-    private(set) var preparationState: BuddySpeechPreparationState = .notStarted {
-        didSet {
-            guard preparationState != oldValue else { return }
-            onPreparationStateChanged?()
+    /// The download bar follows the main voice (Phonon), which is the one
+    /// worth waiting for. Paradee's state takes over when there is no main
+    /// voice, or when the main voice failed.
+    var preparationState: BuddySpeechPreparationState {
+        guard let mainVoiceEngineSlot, !isMainVoiceSwitchedOffForThisSession else {
+            return backupVoiceEngineSlot.loadState
+        }
+        switch mainVoiceEngineSlot.loadState {
+        case .failed:
+            return backupVoiceEngineSlot.loadState
+        case .notStarted, .downloading, .settingUp, .ready:
+            return mainVoiceEngineSlot.loadState
         }
     }
 
     var onPreparationStateChanged: (() -> Void)?
 
-    /// Set once the downloads are done and the model is loading. Progress
-    /// reports still on their way to the main actor are ignored after
-    /// that, so the bar doesn't reappear over "Setting it up".
-    private var haveVoiceFilesFinishedDownloading = false
+    /// The state last passed to `onPreparationStateChanged`, so it is only
+    /// called when the combined state really changes.
+    private var lastReportedPreparationState: BuddySpeechPreparationState = .notStarted
 
-    /// The big Core ML models are most of the ~330 MB; the small G2P
-    /// (spelling to sounds) files that follow get the last sliver of the bar.
-    private static let shareOfDownloadBarForMainModels = 0.95
+    private func reportPreparationStateIfChanged() {
+        let currentPreparationState = preparationState
+        guard currentPreparationState != lastReportedPreparationState else { return }
+        lastReportedPreparationState = currentPreparationState
+        onPreparationStateChanged?()
+    }
 
     // MARK: - Playback
 
-    /// Kokoro outputs 24 kHz mono Float32 samples. The engine's mixer
+    /// Both voices output 24 kHz mono Float32 samples. The engine's mixer
     /// converts that to whatever the output device uses.
-    private let kokoroOutputAudioFormat = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
+    private let voiceOutputAudioFormat = AVAudioFormat(
+        standardFormatWithSampleRate: Double(OnDeviceVoiceEngineOutput.sampleRate),
+        channels: 1
+    )!
     private let playbackAudioEngine = AVAudioEngine()
     private let playbackPlayerNode = AVAudioPlayerNode()
     private var hasConnectedPlaybackPlayerNode = false
@@ -88,30 +129,51 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
     private var queuedAudioEndDate = Date.distantPast
 
     /// The reply currently being spoken, if any.
-    private var activeSpeechStream: KokoroSpeechStream?
+    private var activeSpeechStream: SentenceBySentenceSpeechStream?
 
     var isPlaying: Bool {
         let activeStreamIsStillSynthesizing = activeSpeechStream?.isStillProducingAudio ?? false
         return scheduledClipCountStillPlaying > 0 || activeStreamIsStillSynthesizing
     }
 
+    /// Loads both voices at once. Paradee is small, so it is usually ready
+    /// within seconds and can answer while Phonon is still downloading.
+    /// Calling this again retries whichever voice failed (files already
+    /// downloaded are kept).
     func prepareInBackground() {
+        loadVoiceInBackground(backupVoiceEngineSlot)
+        if let mainVoiceEngineSlot, !isMainVoiceSwitchedOffForThisSession {
+            loadVoiceInBackground(mainVoiceEngineSlot)
+        }
+    }
+
+    private func loadVoiceInBackground(_ voiceEngineSlot: OnDeviceVoiceEngineSlot) {
         Task {
             do {
-                try await ensureModelIsLoaded()
+                try await voiceEngineSlot.ensureModelIsLoaded()
             } catch {
-                print("⚠️ Kokoro TTS: model failed to load in the background: \(error)")
+                print("⚠️ TTS: \(voiceEngineSlot.voiceEngine.displayName) failed to load in the background: \(error)")
             }
         }
     }
 
     func openSpeechStream(onFirstAudioStarted: @escaping () -> Void) -> any BuddySpeechStream {
+        openSpeechStream(
+            replyVoiceChoice: ReplyVoiceChoice(voiceEngineSlot: voiceEngineSlotForNewReply()),
+            onFirstAudioStarted: onFirstAudioStarted
+        )
+    }
+
+    private func openSpeechStream(
+        replyVoiceChoice: ReplyVoiceChoice,
+        onFirstAudioStarted: @escaping () -> Void
+    ) -> SentenceBySentenceSpeechStream {
         stopPlayback()
 
-        let newSpeechStream = KokoroSpeechStream(
+        let newSpeechStream = SentenceBySentenceSpeechStream(
             synthesizeSamplesForTextChunk: { [weak self] textChunk in
                 guard let self else { throw CancellationError() }
-                return try await self.synthesizeSamples(forTextChunk: textChunk)
+                return try await self.synthesizeSamples(forTextChunk: textChunk, replyVoiceChoice: replyVoiceChoice)
             },
             playSynthesizedSamples: { [weak self] synthesizedSamples in
                 try self?.schedulePlayback(ofSamples: synthesizedSamples)
@@ -120,6 +182,79 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
         )
         activeSpeechStream = newSpeechStream
         return newSpeechStream
+    }
+
+    /// Phonon if it is loaded and working; otherwise Paradee, so the reply
+    /// is spoken now instead of waiting for Phonon's download. A failed
+    /// Phonon load is retried in the background for later replies.
+    private func voiceEngineSlotForNewReply() -> OnDeviceVoiceEngineSlot {
+        guard let mainVoiceEngineSlot, !isMainVoiceSwitchedOffForThisSession else {
+            return backupVoiceEngineSlot
+        }
+        switch mainVoiceEngineSlot.loadState {
+        case .ready:
+            return mainVoiceEngineSlot
+        case .failed, .notStarted:
+            loadVoiceInBackground(mainVoiceEngineSlot)
+            return backupVoiceEngineSlot
+        case .downloading, .settingUp:
+            return backupVoiceEngineSlot
+        }
+    }
+
+    // MARK: - Choosing the Voice
+
+    /// Phonon on macOS 15+, else Paradee.
+    private var replyVoiceEngineSlot: OnDeviceVoiceEngineSlot {
+        mainVoiceEngineSlot ?? backupVoiceEngineSlot
+    }
+
+    private func voiceEngineSlot(for spokenVoiceRole: SpokenVoiceRole) -> OnDeviceVoiceEngineSlot {
+        switch spokenVoiceRole {
+        case .replyVoice:
+            return replyVoiceEngineSlot
+        case .backupVoice:
+            return backupVoiceEngineSlot
+        }
+    }
+
+    var hasSeparateBackupVoice: Bool {
+        mainVoiceEngineSlot != nil
+    }
+
+    func selectedVoiceIdentifier(for spokenVoiceRole: SpokenVoiceRole) -> String {
+        voiceEngineSlot(for: spokenVoiceRole).voiceEngine.selectedVoiceIdentifier
+    }
+
+    func setSelectedVoiceIdentifier(_ voiceIdentifier: String, for spokenVoiceRole: SpokenVoiceRole) {
+        let voiceEngine = voiceEngineSlot(for: spokenVoiceRole).voiceEngine
+        voiceEngine.selectedVoiceIdentifier = voiceIdentifier
+        print("🔊 TTS: \(voiceEngine.displayName) voice set to \(voiceIdentifier)")
+    }
+
+    func availableVoiceOptions(for spokenVoiceRole: SpokenVoiceRole) async -> [SpokenVoiceOption] {
+        await voiceEngineSlot(for: spokenVoiceRole).voiceEngine.availableVoiceOptions()
+    }
+
+    /// Short enough to hear the voice without sitting through a speech.
+    private static let voiceSampleLine = "Hi, I'm Clicky. This is how I'll sound when I answer you."
+
+    /// Speaks the sample in exactly that voice: no per-reply choice, so the
+    /// backup voice can be heard even while Phonon is ready. Skipped while
+    /// that voice is still downloading or loading, so a sample never plays
+    /// minutes after the click; the new choice is still used once it loads.
+    func playVoiceSample(for spokenVoiceRole: SpokenVoiceRole) {
+        let sampleVoiceEngineSlot = voiceEngineSlot(for: spokenVoiceRole)
+        guard sampleVoiceEngineSlot.loadState == .ready else {
+            print("🔊 TTS: no sample, \(sampleVoiceEngineSlot.voiceEngine.displayName) isn't loaded yet")
+            return
+        }
+        let sampleSpeechStream = openSpeechStream(
+            replyVoiceChoice: ReplyVoiceChoice(voiceEngineSlot: sampleVoiceEngineSlot),
+            onFirstAudioStarted: {}
+        )
+        sampleSpeechStream.pushText(Self.voiceSampleLine)
+        sampleSpeechStream.finishInput()
     }
 
     func stopPlayback() {
@@ -145,112 +280,56 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
 
     // MARK: - Synthesis
 
-    private func synthesizeSamples(forTextChunk textChunk: String) async throws -> [Float] {
-        try await ensureModelIsLoaded()
+    /// Synthesizes one sentence with the reply's voice. If Phonon fails on
+    /// it, the sentence is tried again with Paradee and the rest of the
+    /// reply stays on Paradee, so the user hears an answer instead of
+    /// silence.
+    private func synthesizeSamples(
+        forTextChunk textChunk: String,
+        replyVoiceChoice: ReplyVoiceChoice
+    ) async throws -> [Float] {
+        let voiceEngineSlotForThisChunk = replyVoiceChoice.voiceEngineSlot
+        do {
+            let synthesizedSamples = try await synthesizeSamples(forTextChunk: textChunk, using: voiceEngineSlotForThisChunk)
+            if voiceEngineSlotForThisChunk === mainVoiceEngineSlot {
+                mainVoiceFailureCountInARow = 0
+            }
+            return synthesizedSamples
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            guard voiceEngineSlotForThisChunk !== backupVoiceEngineSlot else {
+                throw error
+            }
+            recordMainVoiceFailure()
+            print("⚠️ TTS: \(voiceEngineSlotForThisChunk.voiceEngine.displayName) could not speak \"\(textChunk.prefix(40))\" (\(error)); switching this reply to \(backupVoiceEngineSlot.voiceEngine.displayName)")
+            replyVoiceChoice.voiceEngineSlot = backupVoiceEngineSlot
+            return try await synthesizeSamples(forTextChunk: textChunk, using: backupVoiceEngineSlot)
+        }
+    }
+
+    private func synthesizeSamples(
+        forTextChunk textChunk: String,
+        using voiceEngineSlot: OnDeviceVoiceEngineSlot
+    ) async throws -> [Float] {
+        try await voiceEngineSlot.ensureModelIsLoaded()
         try Task.checkCancellation()
 
         let synthesisStartDate = Date()
-        let synthesisResult = try await kokoroManager.synthesizeDetailed(text: textChunk)
+        let synthesizedSamples = try await voiceEngineSlot.voiceEngine.synthesizeSamples(forText: textChunk)
         let synthesisDurationMilliseconds = Int(Date().timeIntervalSince(synthesisStartDate) * 1000)
-        let audioDurationSeconds = Double(synthesisResult.samples.count) / Double(synthesisResult.sampleRate)
-        print("🔊 Kokoro TTS: \(String(format: "%.1f", audioDurationSeconds))s of audio in \(synthesisDurationMilliseconds)ms for \"\(textChunk.prefix(40))\"")
-        return synthesisResult.samples
+        let audioDurationSeconds = Double(synthesizedSamples.count) / Double(OnDeviceVoiceEngineOutput.sampleRate)
+        print("🔊 \(voiceEngineSlot.voiceEngine.displayName): \(String(format: "%.1f", audioDurationSeconds))s of audio in \(synthesisDurationMilliseconds)ms for \"\(textChunk.prefix(40))\"")
+        return synthesizedSamples
     }
 
-    private func ensureModelIsLoaded() async throws {
-        if let existingModelLoadingTask = modelLoadingTask {
-            try await existingModelLoadingTask.value
-            return
-        }
-
-        let kokoroManager = self.kokoroManager
-        // Until a download reports progress this is "setting up": on later
-        // launches nothing downloads and the load takes well under a second.
-        preparationState = .settingUp
-        haveVoiceFilesFinishedDownloading = false
-        // FluidAudio calls these from its download threads; each report
-        // hops to the main actor to move the bar.
-        let mainModelsDownloadProgressHandler: ProgressHandler = { downloadProgress in
-            Task { @MainActor [weak self] in
-                self?.recordDownloadProgress(
-                    downloadProgress,
-                    barStartFraction: 0,
-                    barEndFraction: Self.shareOfDownloadBarForMainModels
-                )
-            }
-        }
-        let spellingModelsDownloadProgressHandler: ProgressHandler = { downloadProgress in
-            Task { @MainActor [weak self] in
-                self?.recordDownloadProgress(
-                    downloadProgress,
-                    barStartFraction: Self.shareOfDownloadBarForMainModels,
-                    barEndFraction: 1
-                )
-            }
-        }
-
-        let newModelLoadingTask = Task<Void, Error> { [weak self] in
-            let loadStartDate = Date()
-
-            // `KokoroAneManager.initialize()` downloads whatever is missing
-            // but takes no progress callback, so the same downloads run here
-            // first, with one, into the same cache folder. `initialize()`
-            // then finds every file already there and only loads them.
-            try await KokoroAneResourceDownloader.ensureModels(
-                variant: .english,
-                progressHandler: mainModelsDownloadProgressHandler
-            )
-            try await KokoroAneResourceDownloader.ensureG2PAssets(
-                progressHandler: spellingModelsDownloadProgressHandler
-            )
-
-            // This task runs on the main actor (it was started from it);
-            // only the downloads above and the load below run elsewhere.
-            self?.haveVoiceFilesFinishedDownloading = true
-            self?.preparationState = .settingUp
-            try await kokoroManager.initialize()
-            let loadDurationSeconds = Date().timeIntervalSince(loadStartDate)
-            print("🔊 Kokoro TTS: model ready in \(String(format: "%.1f", loadDurationSeconds))s")
-        }
-        modelLoadingTask = newModelLoadingTask
-
-        do {
-            try await newModelLoadingTask.value
-            preparationState = .ready
-        } catch {
-            modelLoadingTask = nil
-            preparationState = .failed
-            throw error
-        }
-    }
-
-    /// Turns one FluidAudio progress report into the download bar's state.
-    /// Reports hop to the main actor in separate tasks, so they can arrive
-    /// out of order: the bar only ever moves forward.
-    private func recordDownloadProgress(
-        _ downloadProgress: DownloadProgress,
-        barStartFraction: Double,
-        barEndFraction: Double
-    ) {
-        guard !haveVoiceFilesFinishedDownloading else { return }
-        switch preparationState {
-        case .ready, .failed:
-            return
-        case .notStarted, .settingUp, .downloading:
-            break
-        }
-
-        if case .compiling = downloadProgress.phase {
-            preparationState = .settingUp
-            return
-        }
-
-        let clampedOperationFraction = min(1, max(0, downloadProgress.fractionCompleted))
-        let barFraction = barStartFraction + (barEndFraction - barStartFraction) * clampedOperationFraction
-        if case .downloading(let barFractionShownSoFar) = preparationState, barFraction <= barFractionShownSoFar {
-            return
-        }
-        preparationState = .downloading(fractionCompleted: barFraction)
+    private func recordMainVoiceFailure() {
+        mainVoiceFailureCountInARow += 1
+        guard mainVoiceFailureCountInARow >= Self.mainVoiceFailuresInARowBeforeSwitchingOff,
+              !isMainVoiceSwitchedOffForThisSession else { return }
+        isMainVoiceSwitchedOffForThisSession = true
+        print("⚠️ TTS: the main voice failed \(mainVoiceFailureCountInARow) sentences in a row; using the backup voice until Clicky restarts")
+        reportPreparationStateIfChanged()
     }
 
     // MARK: - Gapless Clip Playback
@@ -266,7 +345,7 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
 
         let sampleCount = synthesizedSamples.count
         guard let clipAudioBuffer = AVAudioPCMBuffer(
-            pcmFormat: kokoroOutputAudioFormat,
+            pcmFormat: voiceOutputAudioFormat,
             frameCapacity: AVAudioFrameCount(sampleCount)
         ), let clipChannelSamples = clipAudioBuffer.floatChannelData?[0] else {
             return nil
@@ -292,7 +371,7 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
             playbackPlayerNode.play()
         }
 
-        let clipDurationInSeconds = Double(sampleCount) / kokoroOutputAudioFormat.sampleRate
+        let clipDurationInSeconds = Double(sampleCount) / voiceOutputAudioFormat.sampleRate
         let clipPlaybackStartDate = max(Date(), queuedAudioEndDate)
         queuedAudioEndDate = clipPlaybackStartDate.addingTimeInterval(clipDurationInSeconds)
         return ScheduledSpeechClipTiming(
@@ -324,7 +403,7 @@ final class KokoroSpeechSynthesisProvider: BuddySpeechSynthesisProvider {
             playbackAudioEngine.connect(
                 playbackPlayerNode,
                 to: playbackAudioEngine.mainMixerNode,
-                format: kokoroOutputAudioFormat
+                format: voiceOutputAudioFormat
             )
             hasConnectedPlaybackPlayerNode = true
         }
@@ -354,7 +433,7 @@ struct ScheduledSpeechClipTiming {
 /// One piece of text for the synthesis worker: a sentence of a normal reply,
 /// or a whole `say(...)` line of a drawing reply that wants to know when it
 /// plays.
-private struct KokoroSpeechTextChunk {
+private struct SpokenTextChunk {
     let text: String
     let onPlaybackScheduled: ((Date, TimeInterval) -> Void)?
 }
@@ -364,9 +443,9 @@ private struct KokoroSpeechTextChunk {
 /// order by a single worker task, so sentence two is synthesized while
 /// sentence one is playing.
 @MainActor
-final class KokoroSpeechStream: BuddySpeechStream {
+final class SentenceBySentenceSpeechStream: BuddySpeechStream {
     private var sentenceChunker = SpokenSentenceChunker()
-    private let textChunkContinuation: AsyncStream<KokoroSpeechTextChunk>.Continuation
+    private let textChunkContinuation: AsyncStream<SpokenTextChunk>.Continuation
     private var synthesisWorkerTask: Task<Void, Never>?
 
     /// True until the worker has synthesized and queued every sentence (or
@@ -385,7 +464,7 @@ final class KokoroSpeechStream: BuddySpeechStream {
     ) {
         self.onFirstAudioStarted = onFirstAudioStarted
 
-        let (textChunkStream, textChunkContinuation) = AsyncStream<KokoroSpeechTextChunk>.makeStream()
+        let (textChunkStream, textChunkContinuation) = AsyncStream<SpokenTextChunk>.makeStream()
         self.textChunkContinuation = textChunkContinuation
 
         synthesisWorkerTask = Task { [weak self] in
@@ -402,7 +481,7 @@ final class KokoroSpeechStream: BuddySpeechStream {
                         if let scheduledClipTiming {
                             onPlaybackScheduled(scheduledClipTiming.playbackStartDate, scheduledClipTiming.playbackDurationInSeconds)
                         } else {
-                            onPlaybackScheduled(Date(), KokoroSpeechStream.estimatedSpeakingDuration(of: textChunk.text))
+                            onPlaybackScheduled(Date(), SentenceBySentenceSpeechStream.estimatedSpeakingDuration(of: textChunk.text))
                         }
                     }
                 } catch is CancellationError {
@@ -410,9 +489,9 @@ final class KokoroSpeechStream: BuddySpeechStream {
                 } catch {
                     // Skip this sentence and keep speaking the rest. A drawing
                     // line still gets its marks, paced to a guessed length.
-                    print("⚠️ Kokoro TTS: could not speak \"\(textChunk.text.prefix(40))\": \(error)")
+                    print("⚠️ TTS: could not speak \"\(textChunk.text.prefix(40))\": \(error)")
                     self?.mostRecentSynthesisError = error
-                    textChunk.onPlaybackScheduled?(Date(), KokoroSpeechStream.estimatedSpeakingDuration(of: textChunk.text))
+                    textChunk.onPlaybackScheduled?(Date(), SentenceBySentenceSpeechStream.estimatedSpeakingDuration(of: textChunk.text))
                 }
             }
             self?.markFinishedProducingAudio()
@@ -421,7 +500,7 @@ final class KokoroSpeechStream: BuddySpeechStream {
 
     func pushText(_ newlyArrivedText: String) {
         for completedTextChunk in sentenceChunker.appendTextAndTakeCompletedChunks(newlyArrivedText) {
-            textChunkContinuation.yield(KokoroSpeechTextChunk(text: completedTextChunk, onPlaybackScheduled: nil))
+            textChunkContinuation.yield(SpokenTextChunk(text: completedTextChunk, onPlaybackScheduled: nil))
         }
     }
 
@@ -431,7 +510,7 @@ final class KokoroSpeechStream: BuddySpeechStream {
     ) {
         // Anything pushed before this line is spoken first, in order.
         if let waitingPartialSentence = sentenceChunker.takeRemainingTextAsFinalChunk() {
-            textChunkContinuation.yield(KokoroSpeechTextChunk(text: waitingPartialSentence, onPlaybackScheduled: nil))
+            textChunkContinuation.yield(SpokenTextChunk(text: waitingPartialSentence, onPlaybackScheduled: nil))
         }
         let trimmedSpokenLineText = spokenLineText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedSpokenLineText.isEmpty else {
@@ -440,12 +519,12 @@ final class KokoroSpeechStream: BuddySpeechStream {
         }
         // Drawing lines are short (the prompt asks for 6 to 12 words), so
         // each one is synthesized whole. Its marks are paced to its length.
-        textChunkContinuation.yield(KokoroSpeechTextChunk(text: trimmedSpokenLineText, onPlaybackScheduled: onLinePlaybackScheduled))
+        textChunkContinuation.yield(SpokenTextChunk(text: trimmedSpokenLineText, onPlaybackScheduled: onLinePlaybackScheduled))
     }
 
     func finishInput() {
         if let finalTextChunk = sentenceChunker.takeRemainingTextAsFinalChunk() {
-            textChunkContinuation.yield(KokoroSpeechTextChunk(text: finalTextChunk, onPlaybackScheduled: nil))
+            textChunkContinuation.yield(SpokenTextChunk(text: finalTextChunk, onPlaybackScheduled: nil))
         }
         textChunkContinuation.finish()
     }

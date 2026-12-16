@@ -18,7 +18,7 @@ Hold **Control + Option** and ask a question. Clicky takes a screenshot, asks th
 ## What makes this version different
 
 - **Your voice stays on your Mac.** Speech-to-text uses Apple's on-device speech engines (SpeechAnalyzer on macOS 26+).
-- **Free, natural voice built in.** Replies are spoken by [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M), an open voice model that runs on your Mac through [FluidAudio](https://github.com/FluidInference/FluidAudio). No ElevenLabs or other paid voice service.
+- **Free, natural voice built in.** Replies are spoken by [Phonon 31M](https://huggingface.co/gradium/phonon-31m-en), an open voice model by Gradium that runs on your Mac and starts talking almost at once, with [Paradee 8M](https://huggingface.co/sahilmahendrakar/Paradee-8M-v1.3) as a small backup voice (and the voice on macOS 14), through [FluidAudio](https://github.com/FluidInference/FluidAudio). Pick the voice (American or British) in Settings. No ElevenLabs or other paid voice service.
 - **Use the AI plan you already have.** Sign in with your ChatGPT Plus or Pro plan, no API key needed. Or paste your own OpenAI, Claude or Gemini API key (Gemini has a free tier). Keys stay in your Mac's Keychain.
 
 ## Choose where answers come from
@@ -62,7 +62,7 @@ If you want to do it yourself, here's the deal.
 - macOS 14.2+ (for ScreenCaptureKit)
 - Xcode 16+ (the FluidAudio package needs Swift 6 tools)
 - A ChatGPT Plus or Pro plan, or an API key from OpenAI, Anthropic or Google (see [Choose where answers come from](#choose-where-answers-come-from)).
-- Only for the Clicky Worker option: Node.js 18+ and a [Cloudflare](https://cloudflare.com) account (free tier works). Speech-to-text and text-to-speech run on your Mac, so they need no keys. The first launch downloads the Kokoro voice model (about 330 MB).
+- Only for the Clicky Worker option: Node.js 18+ and a [Cloudflare](https://cloudflare.com) account (free tier works). Speech-to-text and text-to-speech run on your Mac, so they need no keys. The first launch downloads the voice models (about 190 MB).
 
 ### 1. Set up the Cloudflare Worker (optional)
 
@@ -125,7 +125,7 @@ In Xcode:
 2. Set your signing team under Signing & Capabilities
 3. Hit **Cmd + R** to build and run
 
-The app will appear in your menu bar (not the dock). Click the icon to open the panel, grant the permissions it asks for, and you're good. On first launch it downloads the Kokoro voice model (about 330 MB) in the background, so the first spoken reply may take a moment.
+The app will appear in your menu bar (not the dock). Click the icon to open the panel, grant the permissions it asks for, and you're good. On first launch it downloads the voice models (about 190 MB) in the background, so the first spoken reply may take a moment.
 
 ### 5. Release it as a download (optional)
 
@@ -143,7 +143,7 @@ To share Clicky as a DMG people download from the web (not the Mac App Store), a
 
 If you want the full technical breakdown, read `CLAUDE.md`. But here's the short version:
 
-**Menu bar app** (no dock icon) with two `NSPanel` windows — one for the control panel dropdown, one for the full-screen transparent cursor overlay. Push-to-talk transcribes your voice on-device with Apple's speech engines, sends the transcript + screenshot to the chosen model (ChatGPT plan, OpenAI, Claude or Gemini) via streaming SSE, and speaks the response with Kokoro, an on-device voice model run through the FluidAudio package. The model can embed `[POINT:x,y:label:screenN]` tags in its responses to make the cursor fly to specific UI elements across multiple monitors. The optional Clicky Worker proxies Claude through Cloudflare.
+**Menu bar app** (no dock icon) with two `NSPanel` windows — one for the control panel dropdown, one for the full-screen transparent cursor overlay. Push-to-talk transcribes your voice on-device with Apple's speech engines, sends the transcript + screenshot to the chosen model (ChatGPT plan, OpenAI, Claude or Gemini) via streaming SSE, and speaks the response with Phonon (Paradee as backup), on-device voice models run through the FluidAudio package. The model can embed `[POINT:x,y:label:screenN]` tags in its responses to make the cursor fly to specific UI elements across multiple monitors. The optional Clicky Worker proxies Claude through Cloudflare.
 
 ## Project structure
 
@@ -157,7 +157,7 @@ leanring-buddy/          # Swift source (yes, the typo stays)
   GeminiAPI.swift           # Gemini key streaming client
   ClaudeAPI.swift           # Claude streaming client (Worker or key)
   BuddySpeechSynthesisProvider.swift  # Text-to-speech provider protocol
-  KokoroSpeechSynthesisProvider.swift # On-device Kokoro voice
+  OnDeviceSpeechSynthesisProvider.swift # On-device voice: Phonon, Paradee as backup
   OverlayWindow.swift       # Blue cursor overlay
   AppleSpeech*.swift        # On-device transcription
   BuddyDictation*.swift     # Push-to-talk pipeline
@@ -177,7 +177,8 @@ Clicky is MIT licensed (see `LICENSE`).
 This project is built on the original open-source [Clicky](https://github.com/farzaa/clicky) by [Farza](https://github.com/farzaa), released under the MIT license. Thanks to Farza for creating it and open-sourcing it. His copyright notice is kept in `LICENSE`, as the MIT license requires.
 
 Third-party pieces it uses:
-- [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) voice model — Apache 2.0
+- [Phonon 31M](https://huggingface.co/gradium/phonon-31m-en) voice model by Gradium — Apache 2.0
+- [Paradee 8M](https://huggingface.co/sahilmahendrakar/Paradee-8M-v1.3) voice model, distilled from [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) — Apache 2.0
 - [FluidAudio](https://github.com/FluidInference/FluidAudio) — Apache 2.0
 - [Sparkle](https://github.com/sparkle-project/Sparkle) — MIT
 - [PostHog iOS/macOS SDK](https://github.com/PostHog/posthog-ios) — MIT

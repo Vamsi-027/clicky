@@ -55,7 +55,7 @@ final class CompanionManager: ObservableObject {
     var menuBarIconFrameProvider: (@MainActor () -> CGRect?)?
 
     /// Whether the on-device voice model has finished downloading and
-    /// loading. Shown on the tour card while it downloads (about 330 MB).
+    /// loading. Shown on the tour card while it downloads (about 171 MB).
     @Published private(set) var isVoiceReadyToSpeak = false
 
     /// Where the voice download stands, for the tour's download bar.
@@ -255,7 +255,7 @@ final class CompanionManager: ObservableObject {
             }
     }
 
-    /// Speaks Claude's replies aloud. On-device (Kokoro), so no proxy route.
+    /// Speaks Claude's replies aloud. On-device (Phonon, Paradee as backup), so no proxy route.
     private lazy var speechSynthesisProvider: any BuddySpeechSynthesisProvider = {
         return BuddySpeechSynthesisProviderFactory.makeDefaultProvider()
     }()
@@ -422,6 +422,61 @@ final class CompanionManager: ObservableObject {
     func setPlayingDrawingSounds(_ isEnabled: Bool) {
         isPlayingDrawingSounds = isEnabled
         UserDefaults.standard.set(isEnabled, forKey: Self.playDrawingSoundsUserDefaultsKey)
+    }
+
+    // MARK: Voice settings (settings panel, Voice section)
+
+    /// The voice replies are spoken in ("en_us_Zoey" for Phonon, or a
+    /// Paradee voice on macOS 14), and Paradee's backup voice. Each voice
+    /// engine saves its own choice in UserDefaults.
+    @Published private(set) var selectedReplyVoiceIdentifier: String = ""
+    @Published private(set) var selectedBackupVoiceIdentifier: String = ""
+    @Published private(set) var replyVoiceOptions: [SpokenVoiceOption] = []
+    @Published private(set) var backupVoiceOptions: [SpokenVoiceOption] = []
+
+    /// macOS 15+: Phonon speaks and Paradee is the backup, so there are two
+    /// voices to pick. macOS 14: Paradee is the only voice.
+    var hasSeparateBackupVoice: Bool {
+        speechSynthesisProvider.hasSeparateBackupVoice
+    }
+
+    /// Reads the chosen voices and the lists to pick from. Called when the
+    /// Voice section appears and when the voice finishes loading (Phonon's
+    /// full list is only known then).
+    func refreshVoiceSettings() {
+        selectedReplyVoiceIdentifier = speechSynthesisProvider.selectedVoiceIdentifier(for: .replyVoice)
+        selectedBackupVoiceIdentifier = speechSynthesisProvider.selectedVoiceIdentifier(for: .backupVoice)
+        Task { [weak self] in
+            guard let self else { return }
+            let latestReplyVoiceOptions = await self.speechSynthesisProvider.availableVoiceOptions(for: .replyVoice)
+            let latestBackupVoiceOptions = await self.speechSynthesisProvider.availableVoiceOptions(for: .backupVoice)
+            if self.replyVoiceOptions != latestReplyVoiceOptions {
+                self.replyVoiceOptions = latestReplyVoiceOptions
+            }
+            if self.backupVoiceOptions != latestBackupVoiceOptions {
+                self.backupVoiceOptions = latestBackupVoiceOptions
+            }
+            // Loading may have reset a saved voice the model doesn't have.
+            self.selectedReplyVoiceIdentifier = self.speechSynthesisProvider.selectedVoiceIdentifier(for: .replyVoice)
+        }
+    }
+
+    /// Picking a voice in the menu uses it from the next sentence on and
+    /// says a short line in it, so the choice can be heard right away.
+    func chooseVoice(_ spokenVoiceOption: SpokenVoiceOption, for spokenVoiceRole: SpokenVoiceRole) {
+        speechSynthesisProvider.setSelectedVoiceIdentifier(spokenVoiceOption.voiceIdentifier, for: spokenVoiceRole)
+        refreshVoiceSettings()
+        playVoiceSample(for: spokenVoiceRole)
+    }
+
+    /// Says a short line in that voice. Skipped while Clicky is listening or
+    /// answering, so a sample never cuts off a reply.
+    func playVoiceSample(for spokenVoiceRole: SpokenVoiceRole) {
+        guard voiceState == .idle else {
+            print("🔊 TTS: voice sample skipped, Clicky is busy (\(voiceState))")
+            return
+        }
+        speechSynthesisProvider.playVoiceSample(for: spokenVoiceRole)
     }
 
     // MARK: Do it for me settings (ComputerActions.swift)
@@ -6195,6 +6250,10 @@ final class CompanionManager: ObservableObject {
         let voiceIsReadyNow = speechSynthesisProvider.isReadyToSpeak
         if isVoiceReadyToSpeak != voiceIsReadyNow {
             isVoiceReadyToSpeak = voiceIsReadyNow
+            // Phonon's full voice list can be read now.
+            if voiceIsReadyNow {
+                refreshVoiceSettings()
+            }
         }
     }
 
