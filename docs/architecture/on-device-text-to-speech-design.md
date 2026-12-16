@@ -53,3 +53,21 @@ Vamsi asked for the voice to follow the chat reply as it streams instead of wait
 - The spinner switches to "responding" when the first clip starts, as before. If the chat request fails mid-reply, the partial speech is stopped before the error line is spoken.
 
 **Expected effect.** The voice starts roughly one sentence (or the first clause) into the reply instead of after the whole reply. Each sentence carries Kokoro's own short leading silence, which reads as a natural pause between sentences.
+
+## Update 2026-12-16: Phonon main voice, Paradee backup, Kokoro removed
+
+Vamsi chose "Build it, remove Kokoro" after comparing Kokoro alternatives (research notes in the thread "Choose free bundled text to speech"). Both new voices are already in FluidAudio 0.18.5, so no package change.
+
+| | Phonon 31M (main) | Paradee 8M (backup) |
+|---|---|---|
+| By | Gradium | Sahil Mahendrakar (Kokoro-82M distilled) |
+| License | Apache 2.0 (only the 31M English size; Phonon's smaller and multilingual sizes are CC BY-NC) | Apache 2.0 |
+| FluidAudio API | `PocketTtsSmallManager(model: .phonon31m)` | `ParadeeManager()` (v1.3, int8, CPU) |
+| Voice | `en_us_Zoey` (25 English catalog voices) | `af_heart` |
+| Download | ~171 MB | ~11 MB + 3.9 MB G2P + Kokoro English G2P assets |
+| Runs on | macOS 15+, Neural Engine, ~20 ms first audio, 19-25x real time (M5 Pro) | macOS 14+, CPU, ~55 ms per sentence, 100x+ real time (M5 Pro) |
+
+- `OnDeviceSpeechSynthesisProvider` replaces `KokoroSpeechSynthesisProvider`; the playback queue and `SentenceBySentenceSpeechStream` (was `KokoroSpeechStream`) are unchanged.
+- Both voices load at launch. The voice is picked once per reply: Phonon when loaded, else Paradee. A sentence Phonon fails is retried with Paradee and the reply stays on Paradee; three failures in a row switch Phonon off until relaunch.
+- The onboarding download bar follows Phonon (Paradee on macOS 14 or after Phonon fails), so the tour's first words are in the main voice.
+- Still sentence by sentence. Phonon can also take text word by word (`makeSession().enqueue`), which could start the voice even earlier; not used yet because drawing lines need each clip's length before it plays.

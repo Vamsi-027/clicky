@@ -7,7 +7,7 @@
 //  citations added by web search (OpenAI's web_search writes them as
 //  "([gao.gov](https://www.gao.gov/...))"), bare URLs, bold and headings,
 //  bullet markers, and Clicky's own [POINT:...] and [NEED_SCREEN] tags.
-//  Kokoro would read all of that out loud, so it is removed here, before
+//  The voice would read all of that out loud, so it is removed here, before
 //  SpokenSentenceChunker cuts the text into sentences. The full reply text
 //  (links included) is left untouched everywhere else.
 //

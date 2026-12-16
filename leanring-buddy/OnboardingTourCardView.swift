@@ -111,7 +111,7 @@ private struct OnboardingWelcomeStepView: View {
 
 // MARK: - Voice Download (before the opening)
 
-/// First launch: Clicky's voice (the Kokoro model, about 330 MB) has to
+/// First launch: Clicky's voice (the Phonon model, about 171 MB) has to
 /// download before the opening can talk. This card shows the download and
 /// gets out of the way by itself once the voice is ready, so the "hi" is
 /// spoken, not silent.
@@ -119,8 +119,15 @@ private struct OnboardingVoiceDownloadStepView: View {
     @ObservedObject var onboardingTour: OnboardingTourController
     @ObservedObject var companionManager: CompanionManager
 
-    /// The Kokoro model's download size, for the "N of 330 MB" note.
-    private static let approximateVoiceDownloadSizeInMegabytes: Double = 330
+    /// The main voice's download size, for the "N of 171 MB" note: Phonon on
+    /// macOS 15 and newer. On macOS 14 only the small Paradee voice (about
+    /// 15 MB) downloads.
+    private static var approximateVoiceDownloadSizeInMegabytes: Double {
+        if #available(macOS 15.0, *) {
+            return 171
+        }
+        return 15
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -214,7 +221,7 @@ private struct OnboardingVoiceDownloadStepView: View {
 
     private var sizeText: String {
         guard case .downloading(let fractionCompleted) = companionManager.voicePreparationState else {
-            return "about 330 MB"
+            return "about \(Int(Self.approximateVoiceDownloadSizeInMegabytes)) MB"
         }
         let downloadedMegabytes = Int((fractionCompleted * Self.approximateVoiceDownloadSizeInMegabytes).rounded(.down))
         return "\(downloadedMegabytes) of ~\(Int(Self.approximateVoiceDownloadSizeInMegabytes)) MB"
@@ -1223,7 +1230,7 @@ private struct OnboardingMicrophoneLevelMeter: View {
     }
 }
 
-/// The voice model (about 330 MB) downloads on first launch while the user
+/// The voice model (about 171 MB) downloads on first launch while the user
 /// is busy with setup. Shows that it is happening, then that it is ready.
 private struct OnboardingVoiceDownloadStatus: View {
     @ObservedObject var companionManager: CompanionManager

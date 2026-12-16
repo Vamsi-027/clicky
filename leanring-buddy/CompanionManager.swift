@@ -55,7 +55,7 @@ final class CompanionManager: ObservableObject {
     var menuBarIconFrameProvider: (@MainActor () -> CGRect?)?
 
     /// Whether the on-device voice model has finished downloading and
-    /// loading. Shown on the tour card while it downloads (about 330 MB).
+    /// loading. Shown on the tour card while it downloads (about 171 MB).
     @Published private(set) var isVoiceReadyToSpeak = false
 
     /// Where the voice download stands, for the tour's download bar.
@@ -255,7 +255,7 @@ final class CompanionManager: ObservableObject {
             }
     }
 
-    /// Speaks Claude's replies aloud. On-device (Kokoro), so no proxy route.
+    /// Speaks Claude's replies aloud. On-device (Phonon, Paradee as backup), so no proxy route.
     private lazy var speechSynthesisProvider: any BuddySpeechSynthesisProvider = {
         return BuddySpeechSynthesisProviderFactory.makeDefaultProvider()
     }()

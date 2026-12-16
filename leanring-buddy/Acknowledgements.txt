@@ -10,7 +10,7 @@ Contents
   3. PostHog iOS/macOS SDK (MIT)
   4. PLCrashReporter (MIT) and protobuf-c (BSD)
   5. FluidAudio (Apache License 2.0) and the works it includes
-  6. Kokoro-82M voice model (Apache License 2.0)
+  6. Voice models: Phonon 31M, Paradee 8M and Kokoro-82M (Apache License 2.0)
   7. Apache License, Version 2.0 (full text)
   8. Shantell Sans font (SIL Open Font License 1.1)
 
@@ -410,15 +410,27 @@ MIT <https://opensource.org/license/mit>.
 
 
 ================================================================================
-6. Kokoro-82M voice model (Apache License 2.0)
+6. Voice models: Phonon 31M, Paradee 8M and Kokoro-82M (Apache License 2.0)
 ================================================================================
 
-Clicky's voice is the Kokoro-82M text-to-speech model and its af_heart voice,
-by hexgrad (https://huggingface.co/hexgrad/Kokoro-82M), in the Core ML
-conversion by FluidInference (https://huggingface.co/FluidInference/kokoro-82m-coreml).
-The model is not part of this app: Clicky downloads it from Hugging Face on
-first launch. It is licensed under the Apache License, Version 2.0
+None of these models is part of this app: Clicky downloads them from Hugging
+Face on first launch. Each is licensed under the Apache License, Version 2.0
 (full text in section 7).
+
+Clicky's main voice is Phonon 31M (phonon-31m-en) by Gradium
+(https://huggingface.co/gradium/phonon-31m-en, https://gradium.ai/phonon),
+with its en_us_Zoey catalog voice, in the Core ML conversion by FluidInference
+(https://huggingface.co/FluidInference/pocket-tts-coreml, phonon/phonon-31m-en).
+
+Clicky's backup voice is Paradee-8M v1.3 by Sahil Mahendrakar
+(https://huggingface.co/sahilmahendrakar/Paradee-8M-v1.3), a distillation of
+Kokoro-82M, with Kokoro's af_heart voice, in the Core ML conversion by
+FluidInference (https://huggingface.co/FluidInference/paradee-8m-coreml).
+
+Paradee reads English through Kokoro's English text frontend (spelling-to-sound
+model and lexicon), downloaded from the Kokoro-82M Core ML conversion by
+FluidInference (https://huggingface.co/FluidInference/kokoro-82m-coreml).
+Kokoro-82M is by hexgrad (https://huggingface.co/hexgrad/Kokoro-82M).
 
 This toolkit's optional adapted generator uses the optimized Core ML graph from
 mattmireles/kokoro-coreml (Apache License 2.0).

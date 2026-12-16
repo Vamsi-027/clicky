@@ -74,9 +74,9 @@ protocol BuddySpeechSynthesisProvider: AnyObject {
     func stopPlayback()
 }
 
-/// How far along getting the voice ready is. On first launch the Kokoro
-/// model (about 330 MB) downloads, then loads; later launches skip straight
-/// to loading, which takes well under a second.
+/// How far along getting the voice ready is. On first launch the voice
+/// model (Phonon, about 171 MB) downloads, then loads; later launches skip
+/// straight to loading, which takes about a second.
 enum BuddySpeechPreparationState: Equatable {
     case notStarted
     /// `fractionCompleted` runs from 0 to 1 over the whole download.
@@ -90,11 +90,11 @@ enum BuddySpeechPreparationState: Equatable {
 }
 
 enum BuddySpeechSynthesisProviderFactory {
-    /// Speech is synthesized on-device with Kokoro. There is intentionally no
-    /// fallback provider yet; that will be chosen separately.
+    /// Speech is synthesized on-device: Phonon as the main voice (macOS 15+)
+    /// with Paradee as the backup (see OnDeviceSpeechSynthesisProvider).
     @MainActor
     static func makeDefaultProvider() -> any BuddySpeechSynthesisProvider {
-        let provider = KokoroSpeechSynthesisProvider()
+        let provider = OnDeviceSpeechSynthesisProvider()
         print("🔊 Speech synthesis: using \(provider.displayName)")
         return provider
     }
@@ -153,7 +153,7 @@ final class StreamedReplySpeechFeeder {
 
 /// A speech stream that says nothing but keeps the same timeline as the
 /// voice would: each spoken line "plays" for as long as it would take to
-/// say it. Used by the onboarding tour while the Kokoro voice is still
+/// say it. Used by the onboarding tour while the voice is still
 /// downloading on first launch, so Clicky can already draw on the screen
 /// (with its words written out) instead of waiting for the download.
 @MainActor
@@ -168,7 +168,7 @@ final class SilentTimedSpeechStream: BuddySpeechStream {
         onLinePlaybackScheduled: @escaping (_ playbackStartDate: Date, _ playbackDurationInSeconds: TimeInterval) -> Void
     ) {
         let lineStartDate = max(Date(), silentTimelineEndDate)
-        let lineDurationInSeconds = KokoroSpeechStream.estimatedSpeakingDuration(of: spokenLineText)
+        let lineDurationInSeconds = SentenceBySentenceSpeechStream.estimatedSpeakingDuration(of: spokenLineText)
         silentTimelineEndDate = lineStartDate.addingTimeInterval(lineDurationInSeconds)
         onLinePlaybackScheduled(lineStartDate, lineDurationInSeconds)
     }
