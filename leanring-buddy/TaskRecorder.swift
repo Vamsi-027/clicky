@@ -138,7 +138,8 @@ nonisolated enum RecordedControlReader {
             name: itemTitle,
             identifier: pathFromItemUpward.first?.identifier,
             accessibilityPath: pathFromItemUpward.reversed(),
-            frameOnScreen: AccessibilityElementReading.frameInCoreGraphicsCoordinates(of: elementAtPoint)
+            frameOnScreen: AccessibilityElementReading.frameInCoreGraphicsCoordinates(of: elementAtPoint),
+            menuItemShortcutText: readMenuItemShortcutText(of: elementAtPoint)
         )
     }
 
@@ -192,6 +193,7 @@ nonisolated enum RecordedControlReader {
         let anchorLabelText = name == nil || isTextEntryRole
             ? findAnchorLabel(for: controlElement, controlFrame: frameOnScreen)
             : nil
+        let menuItemShortcutText = role == "AXMenuItem" ? readMenuItemShortcutText(of: controlElement) : nil
 
         return RecordedControlTarget(
             role: role,
@@ -202,8 +204,21 @@ nonisolated enum RecordedControlReader {
             accessibilityPath: accessibilityPath(from: windowElement, to: controlElement),
             frameInWindow: frameInWindow,
             frameOnScreen: frameOnScreen,
-            isSecureField: isSecureField
+            isSecureField: isSecureField,
+            menuItemShortcutText: menuItemShortcutText
         )
+    }
+
+    /// Skills v2: a menu item's keyboard shortcut ("⇧⌘E"), so the guide
+    /// can offer it as another way to do the step.
+    static func readMenuItemShortcutText(of menuItemElement: AXUIElement) -> String? {
+        let commandCharacter = AccessibilityElementReading.stringAttribute("AXMenuItemCmdChar", of: menuItemElement)
+        var modifiersValue: CFTypeRef?
+        var modifiersMask: Int?
+        if AXUIElementCopyAttributeValue(menuItemElement, "AXMenuItemCmdModifiers" as CFString, &modifiersValue) == .success {
+            modifiersMask = (modifiersValue as? NSNumber)?.intValue
+        }
+        return MenuItemShortcutText.shortcutText(commandCharacter: commandCharacter, modifiersMask: modifiersMask)
     }
 
     private static func nearestClickableElement(startingAt startElement: AXUIElement) -> AXUIElement? {
@@ -478,8 +493,11 @@ final class TaskRecorder {
 
     /// A recording stops by itself after this many events or this long, so
     /// a forgotten recording doesn't run all day.
-    static let maximumEventCount = 80
-    static let maximumRecordingDurationInSeconds: TimeInterval = 15 * 60
+    static let maximumEventCount = 300
+    static let maximumRecordingDurationInSeconds: TimeInterval = 45 * 60
+    /// Skills v2: files a step makes (an export, a conversion) can take a
+    /// moment; new files are looked for until this long after the click.
+    static let createdFileWaitInSeconds: Double = 2.0
     /// Menus and new windows have opened by then.
     static let afterClickObservationDelayInSeconds: Double = 0.6
 
@@ -494,6 +512,11 @@ final class TaskRecorder {
     var onEventCountChanged: ((Int) -> Void)?
 
     private let neverSendListEntries: [String]
+    /// Skills v2: new files, to tell which step made one.
+    private let fileCreationWatcher = FileCreationWatcher()
+    /// Files already credited to a step, so two quick steps don't both
+    /// claim the same new file.
+    private var filePathsCreditedToSteps = Set<String>()
 
     private var mouseDownMonitor: Any?
     private var keyDownMonitor: Any?
@@ -617,6 +640,7 @@ final class TaskRecorder {
             self.hasReportedLimit = true
             self.onReachedLimit?()
         }
+        fileCreationWatcher.start()
         print("🎬 Task recording: started, saving to \(taskFolderURL.path)")
     }
 
@@ -634,6 +658,7 @@ final class TaskRecorder {
         for pendingEventTask in tasksToWaitFor {
             await pendingEventTask.value
         }
+        fileCreationWatcher.stop()
         writeCompletedEventsInOrder()
         let recordedEvents = eventSlots.compactMap { $0 }
         print("🎬 Task recording: stopped with \(recordedEvents.count) event(s)")
@@ -649,6 +674,7 @@ final class TaskRecorder {
             pendingEventTask.cancel()
         }
         pendingEventTasks.removeAll()
+        fileCreationWatcher.stop()
         RecordedTaskStore.deleteTaskFolder(taskFolderURL)
         print("🎬 Task recording: cancelled, folder deleted")
     }
@@ -795,6 +821,7 @@ final class TaskRecorder {
 
         let eventIndex = reserveEventSlot()
         let secondsSinceStartAtClick = secondsSinceStart()
+        let clickDate = Date()
         let windowsBeforeClick = OnScreenWindowList.currentWindows()
         let shouldCapturePictures = !isCapturingPictures
         if shouldCapturePictures {
@@ -900,6 +927,20 @@ final class TaskRecorder {
                     frontApplication: NSWorkspace.shared.frontmostApplication
                 )
             }
+
+            // Skills v2: words near the click, a tight picture of the
+            // control, the window after the step, and what changed.
+            if !isInWindowLeftOutOfCapture, let snapshot, controlReading.target?.isSecureField != true {
+                clickEvent = await self.addingSkillObservations(
+                    to: clickEvent,
+                    eventNumber: eventIndex + 1,
+                    clickPoint: clickPoint,
+                    clickDate: clickDate,
+                    windowFrameOnScreen: controlReading.windowFrameOnScreen,
+                    beforeSnapshot: snapshot
+                )
+            }
+            guard !Task.isCancelled else { return }
 
             self.fillEventSlot(eventIndex, with: clickEvent)
             print("🎬 Task recording: step \(eventIndex + 1) \(RecordedTaskStepBuilder.automaticInstruction(kind: clickEvent.kind, target: clickEvent.target, clickCount: clickCount, recordedEvent: clickEvent))"
@@ -1011,6 +1052,158 @@ final class TaskRecorder {
             print("🎬 Task recording: covered \(coveredPicture.coveredAreaCount) area(s) in \(pictureFileName)")
         }
         return pictureFileName
+    }
+
+    // MARK: Skills v2 Observations
+
+    /// Adds what skills v2 keeps about a click: the words under it and the
+    /// nearest readable words with the click's offset from them (to find
+    /// controls Accessibility can't name), a tight picture of the control,
+    /// a picture of the window after the step settled, and what the step
+    /// changed (text that appeared or went away, files it created, the
+    /// part of the window that changed). Pictures are covered like the
+    /// others; text that looks like a secret is never kept.
+    private func addingSkillObservations(
+        to clickEvent: RecordedTaskEvent,
+        eventNumber: Int,
+        clickPoint: CGPoint,
+        clickDate: Date,
+        windowFrameOnScreen: CGRect?,
+        beforeSnapshot: ScreenContextSnapshot
+    ) async -> RecordedTaskEvent {
+        var observedEvent = clickEvent
+        guard let displayIndexBefore = beforeSnapshot.capturedDisplays.firstIndex(where: {
+            $0.displayFrameInCoreGraphicsCoordinates.contains(clickPoint)
+        }) else { return observedEvent }
+        let displayBefore = beforeSnapshot.capturedDisplays[displayIndexBefore]
+        let displayFrame = displayBefore.displayFrameInCoreGraphicsCoordinates
+        let displayBounds = CGRect(origin: .zero, size: displayFrame.size)
+        let clickPointOnDisplay = CGPoint(x: clickPoint.x - displayFrame.minX, y: clickPoint.y - displayFrame.minY)
+        let leftOutAreasBefore = beforeSnapshot.leftOutWindowAreas
+            .filter { $0.displayIndex == displayIndexBefore }
+            .map(\.frameInDisplayPointsTopLeftOrigin)
+
+        // 1. Words under and near the click.
+        let clickAreaOnDisplay = TaskRecordingPictureMaker.areaCentered(
+            on: clickPointOnDisplay,
+            size: TaskRecordingPictureMaker.clickPictureSizeInPoints,
+            insideDisplayOfSize: displayFrame.size
+        )
+        if let clickAreaImage = ScreenContextImageBuilder.makeCloseUpImageForTextRecognition(of: clickAreaOnDisplay, from: displayBefore) {
+            let clickAreaOnScreen = clickAreaOnDisplay.offsetBy(dx: displayFrame.minX, dy: displayFrame.minY)
+            let clickAreaPicture = SkillPictureBox(image: clickAreaImage)
+            let textLinesNearClick = await Task.detached(priority: .utility) {
+                ScreenTextReader.textLines(in: clickAreaPicture.image, showingAreaOnScreen: clickAreaOnScreen, isAccurate: true)
+            }.value
+            let textLinesWithoutSecrets = textLinesNearClick.filter { textLine in
+                SensitiveTextFinder.findSensitiveText(in: textLine.text).isEmpty
+                    && !leftOutAreasBefore.contains(where: {
+                        $0.offsetBy(dx: displayFrame.minX, dy: displayFrame.minY).intersects(textLine.frameOnScreen)
+                    })
+            }
+            observedEvent.textUnderClick = RecordedTextAnchorFinder.textUnderClick(among: textLinesWithoutSecrets, clickPointOnScreen: clickPoint)
+            observedEvent.textAnchor = RecordedTextAnchorFinder.nearestAnchor(among: textLinesWithoutSecrets, clickPointOnScreen: clickPoint)
+        }
+
+        // 2. A tight picture of the control itself (or the spot clicked).
+        var controlFrameOnScreen = CGRect(x: clickPoint.x - 36, y: clickPoint.y - 18, width: 72, height: 36)
+        if let recordedControlFrame = clickEvent.target?.frameOnScreen,
+           recordedControlFrame.width >= 6, recordedControlFrame.height >= 6,
+           recordedControlFrame.width <= 420, recordedControlFrame.height <= 220 {
+            controlFrameOnScreen = recordedControlFrame
+        }
+        let targetAreaOnDisplay = controlFrameOnScreen
+            .insetBy(dx: -8, dy: -8)
+            .offsetBy(dx: -displayFrame.minX, dy: -displayFrame.minY)
+            .intersection(displayBounds)
+        if !targetAreaOnDisplay.isNull, targetAreaOnDisplay.width > 8, targetAreaOnDisplay.height > 8 {
+            observedEvent.targetPictureFileName = await saveCoveredPicture(
+                of: targetAreaOnDisplay,
+                from: displayBefore,
+                leftOutAreasOnDisplay: leftOutAreasBefore,
+                maximumLongEdgeInPixels: 480,
+                pictureFileName: RecordedTaskStore.pictureFileName(eventNumber: eventNumber, pictureKind: "target")
+            )
+        }
+
+        // 3. The screen after the step: the window clicked in plus whatever
+        //    is in front now (a dialog, a sheet, a new window).
+        guard !Task.isCancelled,
+              let afterSnapshot = try? await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendListEntries),
+              let displayIndexAfter = afterSnapshot.capturedDisplays.firstIndex(where: {
+                  $0.displayFrameInCoreGraphicsCoordinates == displayFrame
+              }) else { return observedEvent }
+        let displayAfter = afterSnapshot.capturedDisplays[displayIndexAfter]
+        var comparedAreaOnScreen = windowFrameOnScreen ?? displayFrame
+        if let frontWindowAfter = afterSnapshot.visibleWindows.first(where: { $0.isFrontmostApplicationTopWindow }),
+           frontWindowAfter.fullFrameInCoreGraphicsCoordinates.intersects(displayFrame) {
+            comparedAreaOnScreen = comparedAreaOnScreen.union(frontWindowAfter.fullFrameInCoreGraphicsCoordinates)
+        }
+        comparedAreaOnScreen = comparedAreaOnScreen.intersection(displayFrame)
+        guard !comparedAreaOnScreen.isNull, comparedAreaOnScreen.width > 20, comparedAreaOnScreen.height > 20 else { return observedEvent }
+        let comparedAreaOnDisplay = comparedAreaOnScreen.offsetBy(dx: -displayFrame.minX, dy: -displayFrame.minY)
+        let leftOutAreasAfter = afterSnapshot.leftOutWindowAreas
+            .filter { $0.displayIndex == displayIndexAfter }
+            .map(\.frameInDisplayPointsTopLeftOrigin)
+        observedEvent.afterPictureFileName = await saveCoveredPicture(
+            of: comparedAreaOnDisplay,
+            from: displayAfter,
+            leftOutAreasOnDisplay: leftOutAreasAfter,
+            maximumLongEdgeInPixels: TaskRecordingPictureMaker.windowPictureMaximumLongEdgeInPixels,
+            pictureFileName: RecordedTaskStore.pictureFileName(eventNumber: eventNumber, pictureKind: "after")
+        )
+
+        // 4. Files the step made, given a moment to appear.
+        let secondsLeftToWaitForFiles = Self.createdFileWaitInSeconds - Date().timeIntervalSince(clickDate)
+        if secondsLeftToWaitForFiles > 0 {
+            try? await Task.sleep(nanoseconds: UInt64(secondsLeftToWaitForFiles * 1_000_000_000))
+        }
+        let newlyCreatedFiles = fileCreationWatcher.createdFiles(since: clickDate.addingTimeInterval(-0.2))
+            .filter { !filePathsCreditedToSteps.contains($0.path) }
+        for newlyCreatedFile in newlyCreatedFiles {
+            filePathsCreditedToSteps.insert(newlyCreatedFile.path)
+        }
+        let createdFileNames = newlyCreatedFiles.map(\.fileName)
+
+        // 5. What changed, compared on the same area of both captures.
+        guard let comparedImageBefore = ScreenContextImageBuilder.makeCloseUpImageForTextRecognition(of: comparedAreaOnDisplay, from: displayBefore),
+              let comparedImageAfter = ScreenContextImageBuilder.makeCloseUpImageForTextRecognition(of: comparedAreaOnDisplay, from: displayAfter) else {
+            if !createdFileNames.isEmpty {
+                observedEvent.observedChange = StepObservedChange(createdFileNames: createdFileNames)
+            }
+            return observedEvent
+        }
+        let pictureBefore = SkillPictureBox(image: comparedImageBefore)
+        let pictureAfter = SkillPictureBox(image: comparedImageAfter)
+        let windowOriginOnScreen = (windowFrameOnScreen ?? comparedAreaOnScreen).origin
+        let leftOutAreasOnScreen = (leftOutAreasBefore + leftOutAreasAfter).map {
+            $0.offsetBy(dx: displayFrame.minX, dy: displayFrame.minY)
+        }
+        var observedChange = await Task.detached(priority: .utility) {
+            StepChangeMeasurer.observedChange(
+                before: pictureBefore,
+                after: pictureAfter,
+                areaOnScreen: comparedAreaOnScreen,
+                windowOriginOnScreen: windowOriginOnScreen,
+                createdFileNames: createdFileNames
+            )
+        }.value
+        // Text in a left-out window or that looks like a secret is dropped.
+        let changedAreaOnScreen = observedChange.changedAreaInWindow?.offsetBy(dx: windowOriginOnScreen.x, dy: windowOriginOnScreen.y)
+        let changedAreaIsInLeftOutWindow = changedAreaOnScreen.map { changedArea in
+            leftOutAreasOnScreen.contains(where: { $0.intersects(changedArea) })
+        } ?? false
+        if changedAreaIsInLeftOutWindow {
+            observedChange.appearedTextLines = []
+            observedChange.disappearedTextLines = []
+        }
+        observedChange.appearedTextLines = observedChange.appearedTextLines.filter { SensitiveTextFinder.findSensitiveText(in: $0).isEmpty }
+        observedChange.disappearedTextLines = observedChange.disappearedTextLines.filter { SensitiveTextFinder.findSensitiveText(in: $0).isEmpty }
+        if !observedChange.isEmpty {
+            observedEvent.observedChange = observedChange
+            print("🎬 Task recording: step \(eventNumber) changed: \(observedChange.descriptionForPeople ?? "part of the window")")
+        }
+        return observedEvent
     }
 
     // MARK: Keys

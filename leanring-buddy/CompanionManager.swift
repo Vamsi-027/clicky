@@ -365,6 +365,14 @@ final class CompanionManager: ObservableObject {
     private var activeTaskReplay: TaskReplay?
     /// Set just before a replay step's model look, used by the next send.
     private var pendingReplayReferencePicture: CompanionScreenCapture?
+    /// Skills v2: notices files created while a skill is guided, so "a
+    /// new .pdf file" can finish a step however it was made.
+    private var replayFileCreationWatcher: FileCreationWatcher?
+    /// Skills v2: the "look for this" card with the recorded picture.
+    private let skillReferencePicturePanelManager = SkillReferencePicturePanelManager()
+    /// Skills v2: how many steps past the current one the guide watches for
+    /// results, so a shortcut that skips a menu still counts.
+    private static let replayStepsWatchedAhead = 3
 
     /// "Watch me do this" (Show me once, PR 2): the recording in progress,
     /// if any. While it runs, push-to-talk is for notes and "done" (see
@@ -381,6 +389,10 @@ final class CompanionManager: ObservableObject {
         let recordedEvents: [RecordedTaskEvent]
         /// The automatic steps, replaced by the tidied ones once ready.
         var steps: [RecordedTaskStep]
+        /// Skills v2, from the clean-up: what is true when the task is
+        /// done, and ways someone might ask for it.
+        var goal: String? = nil
+        var exampleAsks: [String]? = nil
     }
     private var taskRecordingCleanUpTask: Task<Void, Never>?
     /// The recording pill and the review card.
@@ -3320,6 +3332,9 @@ final class CompanionManager: ObservableObject {
         activeClickAlongWalkthrough = nil
         if let activeTaskReplay {
             activeTaskReplay.cancel()
+            replayFileCreationWatcher?.stop()
+            replayFileCreationWatcher = nil
+            skillReferencePicturePanelManager.hide()
             print("🔁 Task replay: ended at step \(activeTaskReplay.stepNumber) of \(activeTaskReplay.stepCount) (\(reason))")
             self.activeTaskReplay = nil
         }
@@ -3375,11 +3390,44 @@ final class CompanionManager: ObservableObject {
         }
         let clickAlongWalkthrough = startClickAlongWalkthrough(goal: savedTask.name)
         activeTaskReplay = taskReplay
+        let fileCreationWatcher = FileCreationWatcher()
+        fileCreationWatcher.start()
+        replayFileCreationWatcher = fileCreationWatcher
         print("🔁 Task replay: started \"\(savedTask.name)\" (\(taskReplay.stepCount) steps)")
-        presentCurrentReplayStep(
-            spokenLineBeforeStep: TaskReplaySpeech.openingLine(taskName: savedTask.name, stepCount: taskReplay.stepCount),
-            clickAlongWalkthrough: clickAlongWalkthrough
-        )
+        let openingLine = TaskReplaySpeech.openingLine(taskName: savedTask.name, stepCount: taskReplay.stepCount)
+
+        // Skills v2: start where the person already is. A step whose lasting
+        // result (its window, its words) is already on screen was done.
+        let resultChecksByPlannedStep = taskReplay.resultChecksByPlannedStep
+        let lastingChecksBeforeLastStep = resultChecksByPlannedStep.dropLast().joined().filter(SkillStartPointFinder.isLastingStateCheck)
+        guard !lastingChecksBeforeLastStep.isEmpty else {
+            presentCurrentReplayStep(spokenLineBeforeStep: openingLine, clickAlongWalkthrough: clickAlongWalkthrough)
+            return
+        }
+        clickAlongWalkthrough.markBusy()
+        let needsScreenText = lastingChecksBeforeLastStep.contains(where: \.needsScreenText)
+        taskReplay.locateTask = Task { [weak self] in
+            guard let self else { return }
+            let visibleTextLines = needsScreenText ? await self.readFrontWindowTextLines() : nil
+            guard !Task.isCancelled, self.activeTaskReplay === taskReplay else { return }
+            let startingStepPlanIndex = SkillStartPointFinder.startingStepPlanIndex(
+                resultChecksByPlannedStep: resultChecksByPlannedStep,
+                applicationNamesByPlannedStep: taskReplay.applicationNamesByPlannedStep,
+                frontApplicationName: NSWorkspace.shared.frontmostApplication?.localizedName,
+                windowsNow: OnScreenWindowList.currentWindows(),
+                visibleTextLines: visibleTextLines
+            )
+            var spokenStartLine = openingLine
+            if startingStepPlanIndex > 0 {
+                taskReplay.locateTask = nil
+                taskReplay.jumpToStepPlan(at: startingStepPlanIndex)
+                spokenStartLine += " looks like you've already done "
+                    + (startingStepPlanIndex == 1 ? "the first step" : "the first \(startingStepPlanIndex) steps")
+                    + ", so let's pick up at step \(startingStepPlanIndex + 1)."
+                print("🔁 Task replay: starting at step \(startingStepPlanIndex + 1): the earlier steps' results are already on screen")
+            }
+            self.presentCurrentReplayStep(spokenLineBeforeStep: spokenStartLine, clickAlongWalkthrough: clickAlongWalkthrough)
+        }
     }
 
     /// A click, Return, the step's keys, or words during a replay.
@@ -3387,12 +3435,30 @@ final class CompanionManager: ObservableObject {
         guard let taskReplay = activeTaskReplay,
               let clickAlongWalkthrough = activeClickAlongWalkthrough else { return }
         clickAlongWalkthrough.markBusy()
+        // The event decides this step now, not the result watcher.
+        taskReplay.resultWatchTask?.cancel()
+        taskReplay.resultWatchTask = nil
 
         switch walkthroughEvent {
+        case .clickedTarget where taskReplay.isWaitingForMenuBarMenuToOpen:
+            // The menu bar menu is open now: show the step's item in it.
+            taskReplay.isWaitingForMenuBarMenuToOpen = false
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard let self, self.activeTaskReplay === taskReplay else { return }
+                self.presentCurrentReplayStep(spokenLineBeforeStep: nil, clickAlongWalkthrough: clickAlongWalkthrough)
+            }
         case .clickedTarget:
             let clickPointInCoreGraphicsCoordinates = clickAlongWalkthrough
                 .lastClickPointInAppKitCoordinates
                 .map(coreGraphicsPoint(fromAppKitPoint:))
+            // Skills v2: read the control that was really clicked now, while
+            // it is still there, to learn a better clue when it was found
+            // by looking at the screen or by the model.
+            let controlReadingTask = makeClickedControlReadingTask(
+                clickPointInCoreGraphicsCoordinates: clickPointInCoreGraphicsCoordinates,
+                in: taskReplay
+            )
             Task { [weak self] in
                 guard let self else { return }
                 // Did the step do what it did when recorded? Apps can take
@@ -3422,12 +3488,19 @@ final class CompanionManager: ObservableObject {
                 }
                 clickAlongWalkthrough.recordCompletedStep(walkthroughEvent)
                 self.logAfterClickCheck(for: taskReplay.currentRecordedStep)
+                if let controlReadingTask {
+                    let clickedControlReading = await controlReadingTask.value
+                    self.learnClue(from: clickedControlReading, in: taskReplay)
+                    guard self.activeTaskReplay === taskReplay else { return }
+                }
+                self.logReplayStepFinished(taskReplay, finishedBy: "click")
                 taskReplay.previousStepClickPointInCoreGraphicsCoordinates = clickPointInCoreGraphicsCoordinates
                 taskReplay.moveToNextStep()
                 self.presentCurrentReplayStep(spokenLineBeforeStep: nil, clickAlongWalkthrough: clickAlongWalkthrough)
             }
         case .userContinued:
             clickAlongWalkthrough.recordCompletedStep(walkthroughEvent)
+            logReplayStepFinished(taskReplay, finishedBy: "next")
             taskReplay.previousStepClickPointInCoreGraphicsCoordinates = nil
             taskReplay.moveToNextStep()
             presentCurrentReplayStep(spokenLineBeforeStep: nil, clickAlongWalkthrough: clickAlongWalkthrough)
@@ -3439,6 +3512,18 @@ final class CompanionManager: ObservableObject {
                 clickAlongWalkthrough: clickAlongWalkthrough
             )
         case .userSaid(let spokenWords):
+            // "go back", "start over": move within the skill.
+            if let navigationCommand = TaskReplayNavigationCommand.command(from: spokenWords) {
+                let isStartingOver = navigationCommand == .startOver
+                taskReplay.jumpToStepPlan(at: isStartingOver ? 0 : taskReplay.currentStepPlanIndex - 1)
+                taskReplay.previousStepClickPointInCoreGraphicsCoordinates = nil
+                print("🔁 Task replay: \(isStartingOver ? "starting over" : "going back") to step \(taskReplay.stepNumber)")
+                presentCurrentReplayStep(
+                    spokenLineBeforeStep: isStartingOver ? "okay, from the top." : "okay, back one step.",
+                    clickAlongWalkthrough: clickAlongWalkthrough
+                )
+                return
+            }
             // "i can't find it", "it's not there": the model looks at the
             // screen with the recorded step.
             askModelToFindReplayStep(userWords: spokenWords, clickAlongWalkthrough: clickAlongWalkthrough)
@@ -3458,7 +3543,13 @@ final class CompanionManager: ObservableObject {
         screenDrawingCanvas.keepsMarksUntilErased = false
         screenDrawingCanvas.eraseAllMarks()
         taskReplay.windowNumbersWhenStepStarted = Set(OnScreenWindowList.currentWindows().map(\.windowNumber))
+        taskReplay.frontApplicationNameWhenStepStarted = NSWorkspace.shared.frontmostApplication?.localizedName
+        taskReplay.currentStepStartDate = Date()
+        skillReferencePicturePanelManager.hide()
         print("🔁 Task replay: step \(taskReplay.stepNumber) of \(taskReplay.stepCount): \(recordedStep.instruction)")
+        // Skills v2: the step is done when its result shows, however the
+        // person got there (a shortcut, the toolbar, another menu).
+        startWatchingForReplayStepResult(taskReplay, clickAlongWalkthrough: clickAlongWalkthrough)
 
         let spokenStepLine = [spokenLineBeforeStep, stepPlan.spokenInstruction]
             .compactMap { $0 }
@@ -3567,6 +3658,17 @@ final class CompanionManager: ObservableObject {
             let expectedMenuItemPoint = expectedContextMenuItemPoint(for: recordedStep, in: taskReplay)
             taskReplay.locateTask = Task { [weak self] in
                 guard let self else { return }
+                // Skills v2: an item of a menu bar menu that isn't open yet
+                // (started mid-task, or the menu step was tidied away): ring
+                // the menu first, then the item once it opens.
+                if await self.presentMenuBarMenuFirstIfNeeded(
+                    for: recordedStep,
+                    in: taskReplay,
+                    clickAlongWalkthrough: clickAlongWalkthrough
+                ) {
+                    return
+                }
+                guard !Task.isCancelled, self.activeTaskReplay === taskReplay else { return }
                 var locatedFrame: CGRect?
                 if let recordedTarget = recordedStep.target {
                     locatedFrame = await self.locateRecordedControl(recordedTarget, of: recordedStep)
@@ -3627,16 +3729,25 @@ final class CompanionManager: ObservableObject {
             return nil
         }
         let recordedWindowTitle = recordedStep.windowTitle
+        // Skills v2: clues learned on earlier runs first (on the first try
+        // only, so a missing control doesn't cost three searches a try).
+        let learnedTargets = recordedStep.learnedTargets ?? []
         for attemptNumber in 1...3 {
-            let locatedControl = await Task.detached(priority: .userInitiated) {
-                ReplayTargetLocator.locate(
-                    recordedTarget: recordedTarget,
-                    recordedWindowTitle: recordedWindowTitle,
-                    inApplicationWithProcessIdentifier: processIdentifier
-                )
-            }.value
-            if let locatedControl {
-                return locatedControl.frameOnScreen
+            let targetsToTry = attemptNumber == 1 ? learnedTargets + [recordedTarget] : [recordedTarget]
+            for (targetIndex, targetToTry) in targetsToTry.enumerated() {
+                let locatedControl = await Task.detached(priority: .userInitiated) {
+                    ReplayTargetLocator.locate(
+                        recordedTarget: targetToTry,
+                        recordedWindowTitle: recordedWindowTitle,
+                        inApplicationWithProcessIdentifier: processIdentifier
+                    )
+                }.value
+                if let locatedControl {
+                    let isLearnedClue = attemptNumber == 1 && targetIndex < learnedTargets.count
+                    activeTaskReplay?.currentStepFoundBy = isLearnedClue ? "learned clue" : "accessibility"
+                    return locatedControl.frameOnScreen
+                }
+                guard !Task.isCancelled else { return nil }
             }
             guard attemptNumber < 3, !Task.isCancelled else { break }
             try? await Task.sleep(nanoseconds: 350_000_000)
@@ -3656,7 +3767,8 @@ final class CompanionManager: ObservableObject {
         let recordedClickPicture = recordedStep.clickCropFileName.flatMap {
             ReplayVisualLocator.loadRecordedPicture(fileName: $0, taskIdentifier: taskReplay.savedTask.id)
         }
-        guard recordedName != nil || recordedClickPicture != nil else { return nil }
+        guard recordedName != nil || recordedClickPicture != nil
+                || recordedStep.textUnderClick != nil || recordedStep.textAnchor != nil else { return nil }
         guard let currentSnapshot = try? await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendListEntries),
               !Task.isCancelled else { return nil }
         let searchDisplays = currentSnapshot.capturedDisplays.map {
@@ -3673,15 +3785,27 @@ final class CompanionManager: ObservableObject {
             clickPointInRecordedPicture: recordedStep.clickPointInClickPicture
                 ?? CGPoint(x: pictureSize.width / 2, y: pictureSize.height / 2),
             recordedClickPointOnScreen: recordedStep.clickPointOnScreen,
-            recordedControlSize: recordedStep.target?.frameInWindow?.size
+            recordedControlSize: recordedStep.target?.frameInWindow?.size,
+            textUnderClick: recordedStep.textUnderClick,
+            textAnchor: recordedStep.textAnchor
         )
         let searchStartDate = Date()
         let visualMatch = await Task.detached(priority: .userInitiated) {
             ReplayVisualLocator.locate(searchRequest, on: searchDisplays)
         }.value
         let searchMilliseconds = Int(Date().timeIntervalSince(searchStartDate) * 1000)
-        if let visualMatch {
+        if let visualMatch, !Task.isCancelled, activeTaskReplay === taskReplay {
             print("🔁 Task replay: found step \(taskReplay.stepNumber) by \(visualMatch.howItWasFound) in \(searchMilliseconds) ms")
+            taskReplay.currentStepFoundBy = visualMatch.foundByKind
+            // Found by looking, not by the app's own description: show the
+            // recorded picture so the person can check the ring.
+            // (Flipping y against the main display works both ways, so the
+            // AppKit-to-Core-Graphics helper also turns this into AppKit.)
+            showReplayLookForThisCard(
+                for: recordedStep,
+                in: taskReplay,
+                nearAppKitPoint: coreGraphicsPoint(fromAppKitPoint: CGPoint(x: visualMatch.frameOnScreen.midX, y: visualMatch.frameOnScreen.midY))
+            )
         } else {
             print("🔁 Task replay: didn't find step \(taskReplay.stepNumber) on screen either (\(searchMilliseconds) ms)")
         }
@@ -3759,6 +3883,11 @@ final class CompanionManager: ObservableObject {
         guard let taskReplay = activeTaskReplay, let stepPlan = taskReplay.currentStepPlan else { return }
         clickAlongWalkthrough.markBusy()
         print("🔁 Task replay: asking the model to find step \(taskReplay.stepNumber)")
+        taskReplay.askedModelOnCurrentStep = true
+        taskReplay.currentStepFoundBy = "model"
+        if let recordedStep = taskReplay.currentRecordedStep {
+            showReplayLookForThisCard(for: recordedStep, in: taskReplay, nearAppKitPoint: NSEvent.mouseLocation)
+        }
         let findStepQuestion = TaskReplayPrompt.findStepQuestion(
             savedTask: taskReplay.savedTask,
             stepPlan: stepPlan,
@@ -3820,6 +3949,19 @@ final class CompanionManager: ObservableObject {
         guard let stepPlan = taskReplay.currentStepPlan,
               let recordedStep = taskReplay.currentRecordedStep else { return nil }
         let stepThatEndedTheAction = stepPlan.dragReleaseRecordedStepIndex.map { taskReplay.savedTask.steps[$0] } ?? recordedStep
+        // Skills v2: the step's own result checks. Only the quick, lasting
+        // ones are used here (a menu, a window, the app in front): a file
+        // or new words can take longer than this look.
+        if let resultChecks = stepThatEndedTheAction.resultChecks {
+            let quickResultChecks = resultChecks.filter {
+                $0.kind == .menuOpened || $0.kind == .windowOpened || $0.kind == .appInFront
+            }
+            guard !quickResultChecks.isEmpty else { return nil }
+            return SkillResultCheckEvaluator.firstMissingResult(
+                checks: quickResultChecks,
+                in: currentReplayScreenState(for: taskReplay, visibleTextLines: nil)
+            )
+        }
         return TaskReplayStepCheck.missingResult(
             expectedAfterClick: stepThatEndedTheAction.afterClick,
             recordedApplicationName: stepThatEndedTheAction.applicationName,
@@ -3904,6 +4046,236 @@ final class CompanionManager: ObservableObject {
         }
         print("📋 Your tasks: replay \"\(savedTask.name)\"")
         handleTaskReplayRequest(.replay(savedTask))
+    }
+
+    // MARK: - Skills v2 Guide Helpers
+
+    /// Watches the current step (and a few after it) for its result, so a
+    /// step is done however the person got there. Only checks that can't
+    /// be met by accident finish a step this way; the step's click still
+    /// works as before.
+    private func startWatchingForReplayStepResult(_ taskReplay: TaskReplay, clickAlongWalkthrough: ClickAlongWalkthrough) {
+        taskReplay.resultWatchTask?.cancel()
+        taskReplay.resultWatchTask = nil
+        let firstWatchedStepPlanIndex = taskReplay.currentStepPlanIndex
+        let lastWatchedStepPlanIndex = min(firstWatchedStepPlanIndex + Self.replayStepsWatchedAhead, taskReplay.stepCount - 1)
+        guard firstWatchedStepPlanIndex <= lastWatchedStepPlanIndex else { return }
+        let watchedResultChecks = (firstWatchedStepPlanIndex...lastWatchedStepPlanIndex).map {
+            taskReplay.resultChecks(ofStepPlanAt: $0)
+        }
+        guard watchedResultChecks.contains(where: { $0.contains(where: \.isStrongEnoughToFinishStepOnItsOwn) }) else { return }
+        let needsScreenText = watchedResultChecks.joined().contains(where: \.needsScreenText)
+
+        taskReplay.resultWatchTask = Task { [weak self] in
+            guard let self else { return }
+            // Words already on screen when the step began prove nothing.
+            if needsScreenText, taskReplay.visibleTextLinesWhenStepStarted == nil {
+                taskReplay.visibleTextLinesWhenStepStarted = await self.readFrontWindowTextLines()
+            }
+            var lookCount = 0
+            while true {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard !Task.isCancelled,
+                      self.activeTaskReplay === taskReplay,
+                      taskReplay.currentStepPlanIndex == firstWatchedStepPlanIndex else { return }
+                lookCount += 1
+                // Reading text is slower: every third look (1.5 s).
+                var visibleTextLinesNow: [String]?
+                if needsScreenText, taskReplay.visibleTextLinesWhenStepStarted != nil, lookCount % 3 == 0 {
+                    visibleTextLinesNow = await self.readFrontWindowTextLines()
+                    guard !Task.isCancelled,
+                          self.activeTaskReplay === taskReplay,
+                          taskReplay.currentStepPlanIndex == firstWatchedStepPlanIndex else { return }
+                }
+                let screenState = self.currentReplayScreenState(for: taskReplay, visibleTextLines: visibleTextLinesNow)
+                var furthestFinishedStepPlanIndex: Int?
+                for (offsetFromFirst, resultChecks) in watchedResultChecks.enumerated()
+                    where SkillResultCheckEvaluator.resultAppearedOnItsOwn(checks: resultChecks, in: screenState) {
+                    furthestFinishedStepPlanIndex = firstWatchedStepPlanIndex + offsetFromFirst
+                }
+                guard let furthestFinishedStepPlanIndex else { continue }
+                self.finishReplaySteps(throughStepPlanIndex: furthestFinishedStepPlanIndex, in: taskReplay, clickAlongWalkthrough: clickAlongWalkthrough)
+                return
+            }
+        }
+    }
+
+    /// The result of this step (or of a later one) showed up without the
+    /// click Clicky was waiting for: move past it.
+    private func finishReplaySteps(throughStepPlanIndex finishedStepPlanIndex: Int, in taskReplay: TaskReplay, clickAlongWalkthrough: ClickAlongWalkthrough) {
+        let skippedStepCount = finishedStepPlanIndex - taskReplay.currentStepPlanIndex
+        print("🔁 Task replay: step \(taskReplay.stepNumber)'s result appeared\(skippedStepCount > 0 ? " (and \(skippedStepCount) more)" : ""); moving on")
+        // A model look for this step is no longer needed.
+        if taskReplay.askedModelOnCurrentStep {
+            currentResponseTask?.cancel()
+            clearDetectedElementLocation()
+        }
+        clickAlongWalkthrough.markBusy()
+        clickAlongWalkthrough.recordCompletedStep(.userContinued(manualStepHint: taskReplay.currentRecordedStep?.instruction))
+        logReplayStepFinished(taskReplay, finishedBy: "result appeared")
+        taskReplay.previousStepClickPointInCoreGraphicsCoordinates = nil
+        taskReplay.jumpToStepPlan(at: finishedStepPlanIndex + 1)
+        presentCurrentReplayStep(
+            spokenLineBeforeStep: skippedStepCount > 0 ? "nice, that did it, so we can skip ahead." : "nice.",
+            clickAlongWalkthrough: clickAlongWalkthrough
+        )
+    }
+
+    private func currentReplayScreenState(for taskReplay: TaskReplay, visibleTextLines: [String]?) -> SkillScreenState {
+        SkillScreenState(
+            windowsNow: OnScreenWindowList.currentWindows(),
+            windowNumbersWhenStepStarted: taskReplay.windowNumbersWhenStepStarted,
+            frontApplicationName: NSWorkspace.shared.frontmostApplication?.localizedName,
+            visibleTextLines: visibleTextLines,
+            visibleTextLinesWhenStepStarted: taskReplay.visibleTextLinesWhenStepStarted,
+            fileNamesCreatedSinceStepStarted: replayFileCreationWatcher?
+                .createdFiles(since: taskReplay.currentStepStartDate)
+                .map(\.fileName) ?? [],
+            frontApplicationNameWhenStepStarted: taskReplay.frontApplicationNameWhenStepStarted
+        )
+    }
+
+    /// The text in the front window right now, read on device (fast
+    /// Vision). Text in left-out windows is dropped. Nil when it can't be
+    /// read.
+    private func readFrontWindowTextLines() async -> [String]? {
+        guard let currentSnapshot = try? await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendListEntries),
+              let frontWindow = currentSnapshot.visibleWindows.first(where: { $0.isFrontmostApplicationTopWindow }) else { return nil }
+        let frontWindowFrame = frontWindow.fullFrameInCoreGraphicsCoordinates
+        let frontWindowCenter = CGPoint(x: frontWindowFrame.midX, y: frontWindowFrame.midY)
+        guard let displayIndex = currentSnapshot.capturedDisplays.firstIndex(where: { $0.displayFrameInCoreGraphicsCoordinates.contains(frontWindowCenter) })
+                ?? currentSnapshot.capturedDisplays.firstIndex(where: { $0.displayFrameInCoreGraphicsCoordinates.intersects(frontWindowFrame) }) else { return nil }
+        let capturedDisplay = currentSnapshot.capturedDisplays[displayIndex]
+        let displayFrame = capturedDisplay.displayFrameInCoreGraphicsCoordinates
+        let windowAreaOnScreen = frontWindowFrame.intersection(displayFrame)
+        guard !windowAreaOnScreen.isNull, windowAreaOnScreen.width > 20, windowAreaOnScreen.height > 20 else { return nil }
+        let windowAreaOnDisplay = windowAreaOnScreen.offsetBy(dx: -displayFrame.minX, dy: -displayFrame.minY)
+        guard let windowImage = ScreenContextImageBuilder.makeCloseUpImageForTextRecognition(of: windowAreaOnDisplay, from: capturedDisplay) else { return nil }
+        let windowPicture = SkillPictureBox(image: windowImage)
+        let leftOutAreasOnScreen = currentSnapshot.leftOutWindowAreas
+            .filter { $0.displayIndex == displayIndex }
+            .map { $0.frameInDisplayPointsTopLeftOrigin.offsetBy(dx: displayFrame.minX, dy: displayFrame.minY) }
+        let textLines = await Task.detached(priority: .utility) {
+            ScreenTextReader.textLines(in: windowPicture.image, showingAreaOnScreen: windowAreaOnScreen, isAccurate: false)
+        }.value
+        return textLines
+            .filter { textLine in !leftOutAreasOnScreen.contains(where: { $0.intersects(textLine.frameOnScreen) }) }
+            .map(\.text)
+    }
+
+    /// For an item in a menu bar menu that isn't open: rings the menu's
+    /// title in the menu bar and waits for it to be clicked (the step is
+    /// shown again once the menu opens). True when it did that.
+    private func presentMenuBarMenuFirstIfNeeded(
+        for recordedStep: RecordedTaskStep,
+        in taskReplay: TaskReplay,
+        clickAlongWalkthrough: ClickAlongWalkthrough
+    ) async -> Bool {
+        guard let recordedTarget = recordedStep.target,
+              let menuBarMenuTitle = MenuItemShortcutText.menuBarMenuTitle(of: recordedTarget),
+              let processIdentifier = processIdentifierForReplayStep(recordedStep) else { return false }
+        let (isMenuBarMenuOpen, menuBarItemFrame) = await Task.detached(priority: .userInitiated) {
+            (
+                MenuBarItemLocator.isAnyMenuBarMenuOpen(inApplicationWithProcessIdentifier: processIdentifier),
+                MenuBarItemLocator.menuBarItemFrame(titled: menuBarMenuTitle, inApplicationWithProcessIdentifier: processIdentifier)
+            )
+        }.value
+        guard !Task.isCancelled, activeTaskReplay === taskReplay else { return true }
+        guard !isMenuBarMenuOpen, let menuBarItemFrame else { return false }
+
+        taskReplay.isWaitingForMenuBarMenuToOpen = true
+        taskReplay.currentStepFoundBy = "menu bar"
+        print("🔁 Task replay: step \(taskReplay.stepNumber)'s menu \"\(menuBarMenuTitle)\" isn't open; ringing it first")
+        let ringRectInAppKitCoordinates = ringReplayTarget(frameInCoreGraphicsCoordinates: menuBarItemFrame, label: menuBarMenuTitle)
+        var menuLine = "first, open the \(menuBarMenuTitle) menu up top."
+        if let menuItemShortcutText = recordedTarget.menuItemShortcutText, !menuItemShortcutText.isEmpty {
+            menuLine += " or just press " + menuItemShortcutText + "."
+        }
+        speakWalkthroughLine(TaskReplaySpeech.wordsForSymbols(in: menuLine))
+        let menuBarClickTarget = WalkthroughClickTarget(
+            rectInAppKitCoordinates: ringRectInAppKitCoordinates,
+            label: menuBarMenuTitle,
+            displayFrame: NSScreen.screens.first(where: { $0.frame.intersects(ringRectInAppKitCoordinates) })?.frame
+                ?? NSScreen.main?.frame
+                ?? ringRectInAppKitCoordinates
+        )
+        clickAlongWalkthrough.startWaiting(for: .waitForClick(menuBarClickTarget))
+        return true
+    }
+
+    /// Shows the recorded picture of the step's control ("look for this").
+    private func showReplayLookForThisCard(for recordedStep: RecordedTaskStep, in taskReplay: TaskReplay, nearAppKitPoint: CGPoint?) {
+        guard let pictureFileName = recordedStep.targetPictureFileName ?? recordedStep.clickCropFileName,
+              let pictureImage = ReplayVisualLocator.loadRecordedPicture(fileName: pictureFileName, taskIdentifier: taskReplay.savedTask.id) else { return }
+        skillReferencePicturePanelManager.showPicture(pictureImage, caption: "Look for this", onScreenContaining: nearAppKitPoint)
+    }
+
+    /// Starts reading the control under a step's click right away (a menu
+    /// item is gone a moment later), when a clue could be learned from it.
+    private func makeClickedControlReadingTask(
+        clickPointInCoreGraphicsCoordinates: CGPoint?,
+        in taskReplay: TaskReplay
+    ) -> Task<RecordedControlReading, Never>? {
+        guard let clickPointInCoreGraphicsCoordinates, shouldLearnClueFromClick(in: taskReplay) else { return nil }
+        return Task.detached(priority: .userInitiated) {
+            RecordedControlReader.readControl(atCoreGraphicsPoint: clickPointInCoreGraphicsCoordinates)
+        }
+    }
+
+    /// Learn a clue when the control wasn't found through the app's own
+    /// description (found on screen or by the model) and it was a click.
+    private func shouldLearnClueFromClick(in taskReplay: TaskReplay) -> Bool {
+        guard let recordedStep = taskReplay.currentRecordedStep,
+              recordedStep.kind == .click || recordedStep.kind == .rightClick,
+              let stepPlan = taskReplay.currentStepPlan,
+              stepPlan.waitKind == .clickOnRecordedControl else { return false }
+        let foundBy = taskReplay.currentStepFoundBy
+        return foundBy != "accessibility" && foundBy != "learned clue" && foundBy != "menu bar"
+    }
+
+    /// Saves the control really clicked as a learned clue for this step
+    /// (task.json), when it names itself better than what was saved.
+    private func learnClue(from controlReading: RecordedControlReading, in taskReplay: TaskReplay) {
+        guard let stepPlan = taskReplay.currentStepPlan,
+              let clickedTarget = controlReading.target else { return }
+        let recordedStepIndex = stepPlan.recordedStepIndex
+        let recordedStep = taskReplay.savedTaskWithLearnedClues.steps[recordedStepIndex]
+        // The click must be in the step's own app, on the same kind of
+        // control (an item gone by now reads as whatever is under it).
+        if let recordedApplicationName = recordedStep.applicationName,
+           controlReading.applicationName != recordedApplicationName { return }
+        if let recordedRole = recordedStep.target?.role, recordedRole != clickedTarget.role { return }
+        guard let updatedLearnedTargets = SkillLearnedTargets.adding(
+            clickedTarget,
+            to: recordedStep.learnedTargets,
+            recordedTarget: recordedStep.target
+        ) else { return }
+        taskReplay.savedTaskWithLearnedClues.steps[recordedStepIndex].learnedTargets = updatedLearnedTargets
+        do {
+            try RecordedTaskStore.writeTask(
+                taskReplay.savedTaskWithLearnedClues,
+                toTaskFolder: RecordedTaskStore.taskFolderURL(forTaskIdentifier: taskReplay.savedTask.id)
+            )
+            print("🔁 Task replay: learned a clue for step \(taskReplay.stepNumber): \(clickedTarget.role) \"\(clickedTarget.name ?? clickedTarget.identifier ?? "")\"")
+        } catch {
+            print("⚠️ Task replay: couldn't save the learned clue: \(error.localizedDescription)")
+        }
+    }
+
+    /// One line per finished step in the skill's runs.jsonl (how it was
+    /// found and finished), so later runs and people can see what works.
+    private func logReplayStepFinished(_ taskReplay: TaskReplay, finishedBy: String) {
+        guard let recordedStep = taskReplay.currentRecordedStep else { return }
+        let runLogEntry = SkillRunLogEntry(
+            date: Date(),
+            stepNumber: taskReplay.stepNumber,
+            stepInstruction: recordedStep.instruction,
+            foundBy: taskReplay.currentStepFoundBy,
+            finishedBy: finishedBy,
+            secondsOnStep: Date().timeIntervalSince(taskReplay.currentStepStartDate),
+            askedModel: taskReplay.askedModelOnCurrentStep
+        )
+        RecordedTaskStore.appendRunLogEntry(runLogEntry, toTaskFolder: RecordedTaskStore.taskFolderURL(forTaskIdentifier: taskReplay.savedTask.id))
     }
 
     // MARK: - Watch Me Do This (Task Recording)
@@ -4080,19 +4452,35 @@ final class CompanionManager: ObservableObject {
             let temporaryTaskName = spokenGoal.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "New task"
             self.taskRecordingPanelManager.showReviewCard(taskName: temporaryTaskName, steps: automaticSteps)
             self.speakWalkthroughLine("got it, \(automaticSteps.count) \(automaticSteps.count == 1 ? "step" : "steps"). have a look, then save.")
-            self.cleanUpRecordedSteps(automaticSteps, spokenRequestToStart: taskRecorder.spokenRequestToStart)
+            self.cleanUpRecordedSteps(
+                automaticSteps,
+                spokenRequestToStart: taskRecorder.spokenRequestToStart,
+                taskFolderURL: taskRecorder.taskFolderURL
+            )
         }
     }
 
-    private func cleanUpRecordedSteps(_ automaticSteps: [RecordedTaskStep], spokenRequestToStart: String?) {
+    private func cleanUpRecordedSteps(_ automaticSteps: [RecordedTaskStep], spokenRequestToStart: String?, taskFolderURL: URL) {
         taskRecordingCleanUpTask?.cancel()
         taskRecordingCleanUpTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let cleanUpStartDate = Date()
+            // Skills v2: the recorded pictures go along (already covered for
+            // secrets when written), so the model can name controls
+            // Accessibility couldn't and see what each step changed. The
+            // prompt lists them in this same order; a missing file is left out
+            // of both.
+            let picturesFolderURL = taskFolderURL.appendingPathComponent(RecordedTaskStore.picturesFolderName, isDirectory: true)
+            var cleanUpImages: [(data: Data, label: String)] = []
+            for cleanUpPicture in RecordedTaskCleanUp.picturesToSend(for: automaticSteps) {
+                let pictureURL = picturesFolderURL.appendingPathComponent(cleanUpPicture.pictureFileName)
+                guard let pictureData = try? Data(contentsOf: pictureURL) else { continue }
+                cleanUpImages.append((data: pictureData, label: cleanUpPicture.labelForModel))
+            }
             do {
                 let chatProvider = try self.makeChatProviderForCurrentSelection()
                 let (cleanUpResponseText, _) = try await chatProvider.analyzeImageStreaming(
-                    images: [],
+                    images: cleanUpImages,
                     systemPrompt: RecordedTaskCleanUp.systemPrompt,
                     conversationHistory: [],
                     userPrompt: RecordedTaskCleanUp.userPrompt(
@@ -4112,12 +4500,14 @@ final class CompanionManager: ObservableObject {
                 }
                 let cleanedSteps = RecordedTaskCleanUp.applying(cleanUpResult, to: automaticSteps)
                 self.taskRecordingAwaitingReview?.steps = cleanedSteps
+                self.taskRecordingAwaitingReview?.goal = cleanUpResult.goal
+                self.taskRecordingAwaitingReview?.exampleAsks = cleanUpResult.exampleAsks
                 self.taskRecordingPanelManager.showCleanedUpSteps(
                     taskName: cleanUpResult.taskName,
                     summary: cleanUpResult.summary,
                     steps: cleanedSteps
                 )
-                print("🎬 Task recording: tidied \(automaticSteps.count) step(s) into \(cleanedSteps.count) as \"\(cleanUpResult.taskName)\" in \(Int(Date().timeIntervalSince(cleanUpStartDate) * 1000)) ms")
+                print("🎬 Task recording: tidied \(automaticSteps.count) step(s) into \(cleanedSteps.count) as \"\(cleanUpResult.taskName)\" with \(cleanUpImages.count) picture(s) in \(Int(Date().timeIntervalSince(cleanUpStartDate) * 1000)) ms")
             } catch {
                 guard !Task.isCancelled else { return }
                 print("⚠️ Task recording: clean-up call failed: \(error.localizedDescription)")
@@ -4132,7 +4522,7 @@ final class CompanionManager: ObservableObject {
         let taskName = panelState.taskName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !taskName.isEmpty, !panelState.reviewSteps.isEmpty else { return }
 
-        let recordedTask = RecordedTask(
+        var recordedTask = RecordedTask(
             id: taskRecordingAwaitingReview.recorder.taskIdentifier,
             name: taskName,
             summary: panelState.taskSummary,
@@ -4141,6 +4531,8 @@ final class CompanionManager: ObservableObject {
             cleanedUpByModel: !panelState.isCleaningUpSteps && panelState.cleanUpProblemText == nil,
             spokenRequestToStart: taskRecordingAwaitingReview.recorder.spokenRequestToStart
         )
+        recordedTask.goal = taskRecordingAwaitingReview.goal
+        recordedTask.exampleAsks = taskRecordingAwaitingReview.exampleAsks
         do {
             try RecordedTaskStore.writeTask(recordedTask, toTaskFolder: taskRecordingAwaitingReview.recorder.taskFolderURL)
         } catch {

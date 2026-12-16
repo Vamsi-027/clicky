@@ -427,6 +427,13 @@ private struct TaskRecordingReviewStepRow: View {
 
     private var detailLines: [String] {
         var lines: [String] = []
+        // Skills v2: why the step is there, and how Clicky knows it worked.
+        if let purpose = reviewStep.purpose, !purpose.isEmpty {
+            lines.append("Why: " + purpose)
+        }
+        if let resultChecks = reviewStep.resultChecks, !resultChecks.isEmpty {
+            lines.append("Done when: " + resultChecks.map(\.descriptionForPeople).joined(separator: ", "))
+        }
         if reviewStep.changesEachTime {
             lines.append("Changes each time" + (reviewStep.inputName.map { ": \($0)" } ?? ""))
         }
