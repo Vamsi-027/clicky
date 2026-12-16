@@ -187,6 +187,12 @@ final class ScreenDrawingConductor {
     private var boardBoxTextsByName: [String: String] = [:]
     private var boardBoxNamesInOrder: [String] = []
     private var usedBoardGridCells: Set<ScreenDrawingBoardGridCell> = []
+    /// Longer lessons: which page of the board this is, and how many the
+    /// lesson said it would have.
+    private var boardPageNumber = 1
+    private var boardPageCount: Int?
+    /// The open step list's badge centers (AppKit), for tick(n).
+    private var stepListBadgeCenters: [CGPoint] = []
     /// "from→to" for every link drawn on the open board, so flow(...)
     /// draws the link first only when there isn't one.
     private var linkedBoardBoxPairs: Set<String> = []
@@ -408,6 +414,14 @@ final class ScreenDrawingConductor {
         case .boardChart(_, let chartTitle, _, _, _, _) where activeBoardLayout == nil:
             // A chart needs a board: open one named after the chart.
             await placeAndAddMark(for: .board(title: chartTitle), markOptions: ScreenDrawingMarkOptions())
+            await placeAndAddMark(for: command, markOptions: markOptions)
+        case .boardPage(let title, let columnCount, let rowCount):
+            await openNextBoardPage(title: title, columnCount: columnCount, rowCount: rowCount)
+        case .boardRecap:
+            await openNextBoardPage(title: "recap", columnCount: nil, rowCount: nil)
+            await placeAndAddMark(for: command, markOptions: markOptions)
+        case .boardSteps where activeBoardLayout == nil:
+            await placeAndAddMark(for: .board(title: nil), markOptions: ScreenDrawingMarkOptions())
             await placeAndAddMark(for: command, markOptions: markOptions)
         case .boardTable where activeBoardLayout == nil:
             await placeAndAddMark(for: .board(title: nil), markOptions: ScreenDrawingMarkOptions())
@@ -721,6 +735,8 @@ final class ScreenDrawingConductor {
             return min(4.5, 0.6 * Double(rows.count))
         case .formula(_, let text, _):
             return min(2.5, max(0.8, 0.05 * Double(text.count)))
+        case .stepList(_, let items, _, _):
+            return min(4, 0.6 * Double(items.count))
         }
     }
 
@@ -732,9 +748,11 @@ final class ScreenDrawingConductor {
     private func placeMark(for command: ScreenDrawingCommand, screenNumberForThisMark: Int?) async -> PlacedMark? {
         // A whiteboard needs no screenshot: it goes on calm space, or the
         // middle of the display under the mouse.
-        if case .board(let title, let columnCount, let rowCount) = command {
+        if case .board(let title, let columnCount, let rowCount, let pageCount) = command {
             closeBoard()
             activeBoardGrid = ScreenDrawingBoardDiagramLayout.gridSize(columnCount: columnCount, rowCount: rowCount)
+            boardPageNumber = 1
+            boardPageCount = pageCount
             let screenCaptureForBoard = ScreenshotCoordinateMapper.screenCapture(
                 forScreenNumber: screenNumberForThisMark ?? selectedScreenNumber,
                 among: screenCaptures
@@ -746,7 +764,11 @@ final class ScreenDrawingConductor {
             activeBoardLayout = boardLayout
             occupiedMarkFrames.append(boardLayout.cardFrame)
             return PlacedMark(
-                shape: .board(rect: boardLayout.cardFrame, title: title),
+                shape: .board(
+                    rect: boardLayout.cardFrame,
+                    title: title,
+                    pageLabel: ScreenDrawingLessonLayout.pageLabel(pageNumber: 1, pageCount: pageCount)
+                ),
                 displayFrame: boardLayout.displayFrame,
                 cursorTarget: nil,
                 cursorLabel: nil
@@ -766,7 +788,7 @@ final class ScreenDrawingConductor {
         }
         switch command {
         case .boardNode, .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardTie,
-             .boardChart, .boardTable, .boardFormula:
+             .boardChart, .boardTable, .boardFormula, .boardPage, .boardSteps, .boardTick, .boardRecap:
             print("✏️ Screen drawing: a whiteboard line outside a board was skipped")
             return nil
         default:
@@ -897,7 +919,7 @@ final class ScreenDrawingConductor {
         case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
              .waitForUser, .finishWalkthrough, .board, .boardNode, .endBoard,
              .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardTie,
-             .boardChart, .boardTable, .boardFormula:
+             .boardChart, .boardTable, .boardFormula, .boardPage, .boardSteps, .boardTick, .boardRecap:
             return nil
         }
     }
@@ -954,7 +976,73 @@ final class ScreenDrawingConductor {
         boardBoxNamesInOrder.removeAll()
         usedBoardGridCells.removeAll()
         linkedBoardBoxPairs.removeAll()
+        stepListBadgeCenters.removeAll()
     }
+
+    /// A step list's rows in board units mapped onto the card, remembering
+    /// each badge's center so tick(n) lands on it.
+    private func stepListShape(
+        items: [String],
+        isRecap: Bool,
+        in stepListAreaInBoardUnits: CGRect,
+        boardLayout: ScreenDrawingBoardLayout
+    ) -> ScreenDrawingMarkShape {
+        let rowFramesInBoardUnits = ScreenDrawingLessonLayout.stepRowFrames(count: items.count, in: stepListAreaInBoardUnits)
+        stepListBadgeCenters = rowFramesInBoardUnits.map { rowFrameInBoardUnits in
+            boardLayout.appKitPoint(forBoardUnitPoint: ScreenDrawingLessonLayout.badgeCenter(inStepRow: rowFrameInBoardUnits))
+        }
+        return .stepList(
+            rowFrames: rowFramesInBoardUnits.map { boardLayout.appKitRect(forBoardUnitRect: $0) },
+            items: items,
+            isRecap: isRecap,
+            fontSize: 16 * boardLayout.pointsPerUnit
+        )
+    }
+
+    /// page("title"): the board's marks fade when the next say line starts,
+    /// and a fresh card takes the same spot, with "2 of 3" in its corner.
+    /// With no board open it simply opens one.
+    private func openNextBoardPage(title: String?, columnCount: Int?, rowCount: Int?) async {
+        guard let previousBoardLayout = activeBoardLayout else {
+            await placeAndAddMark(for: .board(title: title, columnCount: columnCount, rowCount: rowCount), markOptions: ScreenDrawingMarkOptions())
+            return
+        }
+        let nextPageNumber = boardPageNumber + 1
+        let lessonPageCount = boardPageCount
+        closeBoard()
+        activeBoardLayout = previousBoardLayout
+        activeBoardGrid = ScreenDrawingBoardDiagramLayout.gridSize(columnCount: columnCount, rowCount: rowCount)
+        boardPageNumber = nextPageNumber
+        boardPageCount = lessonPageCount
+        occupiedMarkFrames = [previousBoardLayout.cardFrame]
+
+        // Like a page tour's scrollTo: the turn happens with the next say
+        // line, so the old page stays up while its last line is spoken.
+        isNewPageSectionWaitingForSpokenLine = true
+        addPlacedMark(PlacedMark(
+            shape: nil, displayFrame: .zero, cursorTarget: nil, cursorLabel: nil,
+            canvasActionAtStart: { screenDrawingCanvas in
+                screenDrawingCanvas.eraseMarksAlreadyStarted()
+            },
+            holdsFollowingMarksForSeconds: Self.boardPageTurnPauseInSeconds
+        ))
+        let nextPageShape = ScreenDrawingMarkShape.board(
+            rect: previousBoardLayout.cardFrame,
+            title: title,
+            pageLabel: ScreenDrawingLessonLayout.pageLabel(pageNumber: nextPageNumber, pageCount: lessonPageCount)
+        )
+        markDescriptionsForModel.append(nextPageShape.descriptionForModel)
+        addPlacedMark(PlacedMark(
+            shape: nextPageShape,
+            displayFrame: previousBoardLayout.displayFrame,
+            cursorTarget: nil,
+            cursorLabel: nil
+        ))
+        print("✏️ Screen drawing: board page \(nextPageNumber) \"\(title ?? "")\"")
+    }
+
+    /// The old page fades (0.45 s) before the new card comes in.
+    private static let boardPageTurnPauseInSeconds: TimeInterval = 0.5
 
     /// The frame of the box the model named, matched loosely (case, spaces,
     /// or the box's own words). Logs and returns nil when there's none.
@@ -1112,8 +1200,26 @@ final class ScreenDrawingConductor {
             print("✏️ Screen drawing: target(...) on a board was skipped")
             return nil
         case .board, .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
-             .waitForUser, .finishWalkthrough, .endBoard, .boardTie:
+             .waitForUser, .finishWalkthrough, .endBoard, .boardTie, .boardPage:
             return nil
+        case .boardSteps(let items, let column, let row):
+            let stepListArea = ScreenDrawingChartLayout.areaInBoardUnits(
+                column: column, row: row,
+                columnCount: activeBoardGrid.columnCount, rowCount: activeBoardGrid.rowCount
+            )
+            return boardMark(stepListShape(items: items, isRecap: false, in: stepListArea, boardLayout: boardLayout))
+        case .boardTick(let stepNumber):
+            guard stepListBadgeCenters.indices.contains(stepNumber - 1) else {
+                print("✏️ Screen drawing: tick(\(stepNumber)) has no such step on the board, skipped")
+                return nil
+            }
+            return boardMark(.check(center: stepListBadgeCenters[stepNumber - 1]))
+        case .boardRecap(let items):
+            let recapArea = ScreenDrawingChartLayout.areaInBoardUnits(
+                column: nil, row: nil,
+                columnCount: activeBoardGrid.columnCount, rowCount: activeBoardGrid.rowCount
+            )
+            return boardMark(stepListShape(items: items, isRecap: true, in: recapArea, boardLayout: boardLayout))
         }
     }
 

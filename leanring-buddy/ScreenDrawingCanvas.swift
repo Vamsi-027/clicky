@@ -42,7 +42,7 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
     case spotlight(rect: CGRect)
     /// Whiteboard: a white card on calm space with an optional title
     /// (`rect` is the whole card).
-    case board(rect: CGRect, title: String?)
+    case board(rect: CGRect, title: String?, pageLabel: String? = nil)
     /// Whiteboard: a rounded box with words in it, drawn on a board.
     case node(rect: CGRect, text: String, style: ScreenDrawingBoardBoxStyle = .box, iconSymbolName: String? = nil)
     /// Whiteboard: an arrow between two boxes along `points` (straight, or
@@ -64,6 +64,9 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
     case table(rect: CGRect, rows: [[String]])
     /// Whiteboard: a formula set neatly, centered on `center`.
     case formula(center: CGPoint, text: String, fontSize: CGFloat)
+    /// Whiteboard: a numbered step list (or, for a recap, key points with
+    /// checks), one row per item, written one after another.
+    case stepList(rowFrames: [CGRect], items: [String], isRecap: Bool, fontSize: CGFloat)
     /// Whiteboard to screen: an arrow from a box on the board to a real
     /// thing on screen (`to` is on the ring's edge), which is ringed.
     case tie(from: CGPoint, to: CGPoint, ringRect: CGRect, label: String?)
@@ -111,8 +114,8 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return .cross(center: viewPoint(center))
         case .spotlight(let rect):
             return .spotlight(rect: viewRect(rect))
-        case .board(let rect, let title):
-            return .board(rect: viewRect(rect), title: title)
+        case .board(let rect, let title, let pageLabel):
+            return .board(rect: viewRect(rect), title: title, pageLabel: pageLabel)
         case .node(let rect, let text, let style, let iconSymbolName):
             return .node(rect: viewRect(rect), text: text, style: style, iconSymbolName: iconSymbolName)
         case .link(let points, let label):
@@ -129,6 +132,8 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return .table(rect: viewRect(rect), rows: rows)
         case .formula(let center, let text, let fontSize):
             return .formula(center: viewPoint(center), text: text, fontSize: fontSize)
+        case .stepList(let rowFrames, let items, let isRecap, let fontSize):
+            return .stepList(rowFrames: rowFrames.map(viewRect), items: items, isRecap: isRecap, fontSize: fontSize)
         case .tie(let from, let to, let ringRect, let label):
             return .tie(from: viewPoint(from), to: viewPoint(to), ringRect: viewRect(ringRect), label: label)
         }
@@ -173,8 +178,8 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return .cross(center: movedPoint(center))
         case .spotlight(let rect):
             return .spotlight(rect: movedRect(rect))
-        case .board(let rect, let title):
-            return .board(rect: movedRect(rect), title: title)
+        case .board(let rect, let title, let pageLabel):
+            return .board(rect: movedRect(rect), title: title, pageLabel: pageLabel)
         case .node(let rect, let text, let style, let iconSymbolName):
             return .node(rect: movedRect(rect), text: text, style: style, iconSymbolName: iconSymbolName)
         case .link(let points, let label):
@@ -191,6 +196,8 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return .table(rect: movedRect(rect), rows: rows)
         case .formula(let center, let text, let fontSize):
             return .formula(center: movedPoint(center), text: text, fontSize: fontSize)
+        case .stepList(let rowFrames, let items, let isRecap, let fontSize):
+            return .stepList(rowFrames: rowFrames.map(movedRect), items: items, isRecap: isRecap, fontSize: fontSize)
         case .tie(let from, let to, let ringRect, let label):
             return .tie(from: movedPoint(from), to: movedPoint(to), ringRect: movedRect(ringRect), label: label)
         }
@@ -228,7 +235,7 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return "drew a cross"
         case .spotlight:
             return "spotlighted an area"
-        case .board(_, let title):
+        case .board(_, let title, _):
             return title.map { "drew a whiteboard \"\($0)\"" } ?? "drew a whiteboard"
         case .node(_, let text, _, _):
             return "box \"\(text.prefix(40))\""
@@ -247,6 +254,8 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return "drew a table of \(rows.first?.joined(separator: " / ") ?? "rows")"
         case .formula(_, let text, _):
             return "wrote \"\(text.prefix(60))\""
+        case .stepList(_, let items, let isRecap, _):
+            return (isRecap ? "recapped: " : "listed steps: ") + items.joined(separator: "; ")
         case .tie(_, _, _, let label):
             return label.map { "tied a box to \"\($0)\" on screen" } ?? "tied a box to something on screen"
         }
@@ -292,8 +301,11 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
         case .spotlight:
             // The dimming covers every display, so it is never skipped.
             return CGRect(x: -1_000_000, y: -1_000_000, width: 2_000_000, height: 2_000_000)
-        case .board(let rect, _):
+        case .board(let rect, _, _):
             return rect.insetBy(dx: -24, dy: -24)
+        case .stepList(let rowFrames, _, _, _):
+            guard let firstRowFrame = rowFrames.first else { return .zero }
+            return rowFrames.dropFirst().reduce(firstRowFrame) { $0.union($1) }.insetBy(dx: -8, dy: -8)
         case .node(let rect, _, _, _), .boxGlow(let rect), .chart(_, let rect, _, _), .table(let rect, _):
             return rect.insetBy(dx: -8, dy: -8)
         case .formula(let center, let text, let fontSize):
@@ -664,7 +676,7 @@ nonisolated enum ScreenDrawingMarkPathBuilder {
             var path = straightArrowPath(from: from, to: to)
             path.addPath(ringLoopPath(hugging: ringRect, randomNumbers: &randomNumbers))
             return path
-        case .label, .stepNumber, .write, .sticky, .spotlight, .board, .flowDot, .boxGlow, .chart, .table, .formula:
+        case .label, .stepNumber, .write, .sticky, .spotlight, .board, .flowDot, .boxGlow, .chart, .table, .formula, .stepList:
             return nil
         }
     }
@@ -1342,8 +1354,8 @@ struct ScreenDrawingMarksView: View {
                 anchor: .center
             )
 
-        case .board(let rect, let title):
-            drawBoardCard(rect: rect, title: title, revealProgress: revealProgress, in: graphicsContext)
+        case .board(let rect, let title, let pageLabel):
+            drawBoardCard(rect: rect, title: title, pageLabel: pageLabel, revealProgress: revealProgress, in: graphicsContext)
 
         case .node(let rect, let text, let style, let iconSymbolName):
             // A pale wash of the ink inside the box's shape, then a small
@@ -1529,6 +1541,9 @@ struct ScreenDrawingMarksView: View {
 
         case .formula(let center, let text, let fontSize):
             drawFormula(text, centeredOn: center, fontSize: fontSize, revealProgress: revealProgress, in: graphicsContext)
+
+        case .stepList(let rowFrames, let items, let isRecap, let fontSize):
+            drawStepList(rowFrames: rowFrames, items: items, isRecap: isRecap, fontSize: fontSize, inkColor: penColor, revealProgress: revealProgress, in: graphicsContext)
 
         case .pointRing, .highlight, .underline, .check, .cross:
             return
@@ -1785,6 +1800,72 @@ struct ScreenDrawingMarksView: View {
         }
     }
 
+    /// A step list: rows written one after another, each with a number
+    /// badge (a pale wash of the ink with the number) or, in a recap, a
+    /// green check; the words are written in from left to right.
+    private func drawStepList(
+        rowFrames: [CGRect],
+        items: [String],
+        isRecap: Bool,
+        fontSize: CGFloat,
+        inkColor: Color,
+        revealProgress: Double,
+        in graphicsContext: GraphicsContext
+    ) {
+        for (rowIndex, rowFrame) in rowFrames.enumerated() where rowIndex < items.count {
+            let rowProgress = ScreenDrawingChartLayout.pieceProgress(index: rowIndex, count: rowFrames.count, revealProgress: revealProgress)
+            guard rowProgress > 0 else { continue }
+            let badgeCenter = ScreenDrawingLessonLayout.badgeCenter(inStepRow: rowFrame)
+            let badgeRadius = ScreenDrawingLessonLayout.badgeRadius(inStepRow: rowFrame) * CGFloat(min(1, rowProgress * 3))
+            let badgeRect = CGRect(x: badgeCenter.x - badgeRadius, y: badgeCenter.y - badgeRadius, width: badgeRadius * 2, height: badgeRadius * 2)
+            if isRecap {
+                let recapGreen = Color(hex: "#008a17")
+                graphicsContext.fill(Path(ellipseIn: badgeRect), with: .color(recapGreen.opacity(0.14)))
+                var checkPath = Path()
+                checkPath.move(to: CGPoint(x: badgeCenter.x - badgeRadius * 0.45, y: badgeCenter.y))
+                checkPath.addLine(to: CGPoint(x: badgeCenter.x - badgeRadius * 0.1, y: badgeCenter.y + badgeRadius * 0.38))
+                checkPath.addLine(to: CGPoint(x: badgeCenter.x + badgeRadius * 0.5, y: badgeCenter.y - badgeRadius * 0.4))
+                graphicsContext.stroke(
+                    checkPath.trimmedPath(from: 0, to: min(1, rowProgress * 2)),
+                    with: .color(recapGreen),
+                    style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round)
+                )
+            } else {
+                graphicsContext.fill(Path(ellipseIn: badgeRect), with: .color(inkColor.opacity(0.14)))
+                var numberContext = graphicsContext
+                numberContext.opacity *= min(1, rowProgress * 2)
+                numberContext.draw(
+                    Text("\(rowIndex + 1)")
+                        .font(.system(size: max(10, fontSize * 0.85), weight: .bold, design: .rounded))
+                        .foregroundColor(Self.boardInkColor),
+                    at: badgeCenter,
+                    anchor: .center
+                )
+            }
+            let textRect = ScreenDrawingLessonLayout.textRect(inStepRow: rowFrame)
+            let resolvedStepText = graphicsContext.resolve(
+                Text(items[rowIndex])
+                    .font(ClickyFonts.spoken(size: fontSize))
+                    .foregroundColor(Self.boardInkColor)
+            )
+            let measuredStepTextSize = resolvedStepText.measure(in: textRect.size)
+            let stepTextRect = CGRect(
+                x: textRect.minX,
+                y: textRect.midY - measuredStepTextSize.height / 2,
+                width: measuredStepTextSize.width,
+                height: min(textRect.height, measuredStepTextSize.height)
+            )
+            var stepTextContext = graphicsContext
+            stepTextContext.clip(to: Path(CGRect(
+                x: stepTextRect.minX - 2,
+                y: stepTextRect.minY - 4,
+                width: (stepTextRect.width + 4) * CGFloat(rowProgress),
+                height: stepTextRect.height + 8
+            )))
+            stepTextContext.draw(resolvedStepText, in: stepTextRect)
+        }
+    }
+
     /// A formula in a serif face, superscripts and subscripts raised and
     /// lowered, written in from left to right.
     private func drawFormula(_ formulaText: String, centeredOn center: CGPoint, fontSize: CGFloat, revealProgress: Double, in graphicsContext: GraphicsContext) {
@@ -1854,7 +1935,7 @@ struct ScreenDrawingMarksView: View {
     /// A white card that settles in from slightly smaller, with its title in
     /// Clicky's hand over a blue highlighter stroke (like the panel's group
     /// titles). The model's diagram is drawn on top of it.
-    private func drawBoardCard(rect: CGRect, title: String?, revealProgress: Double, in graphicsContext: GraphicsContext) {
+    private func drawBoardCard(rect: CGRect, title: String?, pageLabel: String?, revealProgress: Double, in graphicsContext: GraphicsContext) {
         let settleScale = CGFloat(0.97 + 0.03 * min(1, revealProgress))
         var cardContext = graphicsContext
         cardContext.opacity *= min(1, revealProgress * 2)
@@ -1868,6 +1949,15 @@ struct ScreenDrawingMarksView: View {
             shadowContext.fill(cardPath, with: .color(.white))
         }
         cardContext.stroke(cardPath, with: .color(Self.boardInkColor.opacity(0.08)), lineWidth: 1)
+
+        if let pageLabel {
+            // "2 of 3", quiet in the top-right corner.
+            cardContext.draw(
+                chartText(pageLabel),
+                at: CGPoint(x: rect.maxX - ScreenDrawingBoard.cardPaddingInPoints - 2, y: rect.minY + 16),
+                anchor: .topTrailing
+            )
+        }
 
         guard let title, !title.isEmpty else { return }
         let resolvedTitle = cardContext.resolve(

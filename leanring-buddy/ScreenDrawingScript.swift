@@ -89,7 +89,20 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
     /// without a screenshot, for explaining an idea.
     /// `columnCount` x `rowCount` is the grid that named boxes
     /// (`boardBox`) are laid out on; Clicky picks a grid when left out.
-    case board(title: String?, columnCount: Int? = nil, rowCount: Int? = nil)
+    /// `pageCount` is how many pages the lesson will have, for the "1 of 3"
+    /// note in the corner.
+    case board(title: String?, columnCount: Int? = nil, rowCount: Int? = nil, pageCount: Int? = nil)
+    /// Whiteboard: the next page of a lesson. The current board's marks
+    /// fade and a fresh card with this title takes its place, in the same
+    /// spot. Opens a board when none is open.
+    case boardPage(title: String?, columnCount: Int?, rowCount: Int?)
+    /// Whiteboard: a numbered list of steps, written one after another.
+    case boardSteps(items: [String], column: Int?, row: Int?)
+    /// Whiteboard: ticks off step `stepNumber` (from 1) of the step list.
+    case boardTick(stepNumber: Int)
+    /// Whiteboard: a last page titled "recap" listing the key points, each
+    /// with a check.
+    case boardRecap(items: [String])
     /// Whiteboard: a rounded box with words in it, like a node in a
     /// diagram (x, y = its top-left corner, in board units).
     case boardNode(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat, text: String)
@@ -136,7 +149,7 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
         case .point, .ring, .highlight, .underline, .arrow, .label, .stepNumber,
              .frame, .trace, .write, .sticky, .check, .cross, .spotlight, .clickTarget,
              .board, .boardNode, .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardTie,
-             .boardChart, .boardTable, .boardFormula:
+             .boardChart, .boardTable, .boardFormula, .boardPage, .boardSteps, .boardTick, .boardRecap:
             return true
         }
     }
@@ -190,7 +203,7 @@ nonisolated struct ScreenDrawingMarkOptions: Equatable, Sendable {
     static let optionArgumentNames: Set<String> = ["id", "name", "color", "colour", "screen"]
     /// Whiteboard grid arguments (`board("…", cols: 3, rows: 2)`,
     /// `node("dns", "DNS", col: 2, row: 1)`), read by name.
-    static let boardGridArgumentNames: Set<String> = ["cols", "columns", "rows", "col", "column", "row"]
+    static let boardGridArgumentNames: Set<String> = ["cols", "columns", "rows", "col", "column", "row", "pages"]
     /// Whiteboard box words read by name (`node("db", "Orders", shape:
     /// "database", icon: "lock")`).
     static let boardTextArgumentNames: Set<String> = ["shape", "kind", "style", "icon", "unit", "units"]
@@ -292,6 +305,7 @@ nonisolated enum ScreenDrawingLineParser {
                     switch argumentName {
                     case "cols", "columns": boardGridNumbers["columns"] = Int(gridNumber)
                     case "rows": boardGridNumbers["rows"] = Int(gridNumber)
+                    case "pages": boardGridNumbers["pages"] = Int(gridNumber)
                     case "col", "column": boardGridNumbers["column"] = Int(gridNumber)
                     default: boardGridNumbers["row"] = Int(gridNumber)
                     }
@@ -728,8 +742,26 @@ nonisolated enum ScreenDrawingLineParser {
             return .board(
                 title: label(from: 0),
                 columnCount: boardGridNumbers["columns"],
-                rowCount: boardGridNumbers["rows"]
+                rowCount: boardGridNumbers["rows"],
+                pageCount: boardGridNumbers["pages"]
             )
+
+        case "page", "nextpage", "newpage", "slide":
+            return .boardPage(title: label(from: 0), columnCount: boardGridNumbers["columns"], rowCount: boardGridNumbers["rows"])
+
+        case "steps", "checklist", "todo", "plan":
+            let stepTexts = ScreenDrawingLessonLayout.stepTexts(from: arguments)
+            guard !stepTexts.isEmpty else { return nil }
+            return .boardSteps(items: stepTexts, column: boardGridNumbers["column"], row: boardGridNumbers["row"])
+
+        case "tick", "checkoff", "stepdone", "tickoff":
+            guard let stepNumber = number(at: 0), stepNumber >= 1, stepNumber < 100 else { return nil }
+            return .boardTick(stepNumber: Int(stepNumber))
+
+        case "recap", "summary", "takeaways":
+            let recapTexts = ScreenDrawingLessonLayout.stepTexts(from: arguments)
+            guard !recapTexts.isEmpty else { return nil }
+            return .boardRecap(items: recapTexts)
 
         case "node", "bubble":
             if startsWithName {

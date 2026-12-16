@@ -2336,9 +2336,17 @@ final class CompanionManager: ObservableObject {
     - formula("a^2 + b^2 = c^2")  a formula set neatly: ^ raises (x^{n+1} for more than one character), _ lowers (a_1), and sqrt, pi, theta, <=, >=, !=, ->, * become real symbols.
     - each of these fills the whole board, or one grid cell with col: and row:, so one chart can sit beside a few boxes. formula can also take board coordinates first: formula(300, 300, "...").
     - you can also put label, write, check, cross and trace on the board in board coordinates (600 wide, 360 tall, (0, 0) at the top-left).
+
+    longer lessons: when the user asks to be taught something, wants it explained in detail or step by step, or it truly has several parts, teach it as a short lesson on the board instead of cramming one page:
+    - board("title", pages: 3)  says how many pages the lesson has, so each page shows "1 of 3" in its corner. two to four pages.
+    - page("title")  turns to the next page when your next say line starts: the old page fades and a fresh card takes its place. the grid resets (give cols: and rows: again if needed), and earlier box names are gone.
+    - steps("open settings", "click wi-fi", "pick your network")  a numbered list of up to seven short steps (two to six words each), written one by one. it fills the board, or one cell with col: and row:.
+    - tick(2)  ticks off step 2 with a green check. say each step, then tick it, so the list fills in as you talk.
+    - recap("point one", "point two", "point three")  ends the lesson on a last page titled recap with the key points, each with a check. two to four points.
+    - a lesson still keeps each say line short. use one idea per page: a diagram, a chart, a table, a formula or a step list.
     - endBoard()  marks after it go back on the screenshot (only needed if you then mark the real screen).
     - links bend around boxes in the way, but a tidy diagram links boxes in neighbouring cells.
-    - one board per answer, three to six boxes, in reading order. put each say line right before the boxes, flows and focus it talks about, so the diagram builds up and moves as you speak.
+    - one board per answer (a lesson turns its pages instead), three to six boxes a page, in reading order. put each say line right before the boxes, flows and focus it talks about, so the diagram builds up and moves as you speak.
 
     example, user asks how a website loads:
     ```draw
