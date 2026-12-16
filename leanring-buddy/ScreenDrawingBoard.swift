@@ -739,6 +739,36 @@ enum ScreenDrawingBoardPlacer {
         let displaySize = displayFrame.size
         let pointsPerUnit = ScreenDrawingBoard.pointsPerUnit(forDisplaySize: displaySize)
         let cardSize = ScreenDrawingBoard.cardSize(pointsPerUnit: pointsPerUnit)
+        let calmestSpot = await calmestTopLeft(
+            cardSize: cardSize,
+            displayFrame: displayFrame,
+            screenCapture: screenCapture,
+            occupiedFramesInAppKit: occupiedFramesInAppKit,
+            preferredCenterInDisplayPoints: CGPoint(x: displaySize.width / 2, y: displaySize.height / 2)
+        )
+        let cardTopLeft = calmestSpot.topLeftInDisplayPoints
+        print("✏️ Screen drawing: board placed at \(Int(cardTopLeft.x)), \(Int(cardTopLeft.y)) on a \(Int(displaySize.width))x\(Int(displaySize.height)) display (\(calmestSpot.sawTheScreen ? "calmest space" : "no screenshot, centered"))")
+        return ScreenDrawingBoard.layout(
+            cardTopLeftInDisplayPoints: cardTopLeft,
+            pointsPerUnit: pointsPerUnit,
+            displayFrame: displayFrame
+        )
+    }
+
+    /// The top-left corner (display points, top-left origin) of the calmest
+    /// spot for a card of `cardSize` on `displayFrame`, away from
+    /// `occupiedFramesInAppKit`, gently pulled toward
+    /// `preferredCenterInDisplayPoints`. Without a screenshot of that
+    /// display, the spot nearest the preferred center that covers nothing.
+    /// Shared by whiteboards and the callouts' legend.
+    static func calmestTopLeft(
+        cardSize: CGSize,
+        displayFrame: CGRect,
+        screenCapture: CompanionScreenCapture?,
+        occupiedFramesInAppKit: [CGRect],
+        preferredCenterInDisplayPoints: CGPoint
+    ) async -> (topLeftInDisplayPoints: CGPoint, sawTheScreen: Bool) {
+        let displaySize = displayFrame.size
 
         func displayPointsRect(forAppKitRect appKitRect: CGRect) -> CGRect {
             CGRect(
@@ -779,13 +809,8 @@ enum ScreenDrawingBoardPlacer {
             displaySize: displaySize,
             busynessGrid: busynessGrid,
             occupiedAreas: occupiedAreas,
-            preferredCenter: CGPoint(x: displaySize.width / 2, y: displaySize.height / 2)
+            preferredCenter: preferredCenterInDisplayPoints
         )
-        print("✏️ Screen drawing: board placed at \(Int(cardTopLeft.x)), \(Int(cardTopLeft.y)) on a \(Int(displaySize.width))x\(Int(displaySize.height)) display (\(busynessGrid == nil ? "no screenshot, centered" : "calmest space"))")
-        return ScreenDrawingBoard.layout(
-            cardTopLeftInDisplayPoints: cardTopLeft,
-            pointsPerUnit: pointsPerUnit,
-            displayFrame: displayFrame
-        )
+        return (cardTopLeft, busynessGrid != nil)
     }
 }

@@ -64,6 +64,12 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
     case cross(x: CGFloat, y: CGFloat)
     /// Dims every screen except this box.
     case spotlight(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat)
+    /// An enlarged picture of a small box of the screen (a tiny icon, fine
+    /// print) in a lens card beside it, joined to it by a line.
+    case zoom(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat, label: String?)
+    /// A numbered badge on a box of the screen; its words go in a legend
+    /// card on calm space. Numbers count up through the reply.
+    case callout(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat, text: String)
     /// Erases one mark drawn earlier with `id: "name"`.
     case eraseMark(markIdentifier: String)
     /// Changes the color of one mark drawn earlier with `id: "name"`.
@@ -147,7 +153,7 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
              .waitForUser, .finishWalkthrough, .endBoard:
             return false
         case .point, .ring, .highlight, .underline, .arrow, .label, .stepNumber,
-             .frame, .trace, .write, .sticky, .check, .cross, .spotlight, .clickTarget,
+             .frame, .trace, .write, .sticky, .check, .cross, .spotlight, .zoom, .callout, .clickTarget,
              .board, .boardNode, .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardTie,
              .boardChart, .boardTable, .boardFormula, .boardPage, .boardSteps, .boardTick, .boardRecap:
             return true
@@ -560,6 +566,19 @@ nonisolated enum ScreenDrawingLineParser {
                   let width = number(at: 2), let height = number(at: 3),
                   width > 0, height > 0 else { return nil }
             return .highlight(x: x, y: y, width: width, height: height)
+
+        case "zoom", "zoomin", "magnify", "magnifier", "closeup", "lens":
+            guard let x = number(at: 0), let y = number(at: 1),
+                  let width = number(at: 2), let height = number(at: 3),
+                  width > 0, height > 0 else { return nil }
+            return .zoom(x: x, y: y, width: width, height: height, label: label(from: 4))
+
+        case "callout", "annotate", "numbered":
+            guard let x = number(at: 0), let y = number(at: 1),
+                  let width = number(at: 2), let height = number(at: 3),
+                  width > 0, height > 0,
+                  let calloutText = label(from: 4) else { return nil }
+            return .callout(x: x, y: y, width: width, height: height, text: calloutText)
 
         case "underline":
             guard let x = number(at: 0), let y = number(at: 1),

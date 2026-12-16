@@ -193,6 +193,12 @@ final class ScreenDrawingConductor {
     private var boardPageCount: Int?
     /// The open step list's badge centers (AppKit), for tick(n).
     private var stepListBadgeCenters: [CGPoint] = []
+    /// Callouts: how many were drawn (their numbers count up), and the
+    /// legend card's reserved column (AppKit) with how many rows are used.
+    private var calloutCount = 0
+    private var calloutLegendColumnFrame: CGRect?
+    private var calloutLegendDisplayFrame: CGRect?
+    private var calloutLegendRowsUsed = 0
     /// "from→to" for every link drawn on the open board, so flow(...)
     /// draws the link first only when there isn't one.
     private var linkedBoardBoxPairs: Set<String> = []
@@ -364,6 +370,7 @@ final class ScreenDrawingConductor {
             closeBoard()
             // The earlier part's marks fade, so they no longer take space.
             occupiedMarkFrames.removeAll()
+            resetCallouts()
             guard scrollPageToPosition != nil,
                   screenCaptures.indices.contains(screenNumber - 1),
                   let pageTourScrollPosition = screenCaptures[screenNumber - 1].pageTourScrollPosition else {
@@ -384,6 +391,7 @@ final class ScreenDrawingConductor {
         case .clearDrawing:
             screenDrawingCanvas.eraseAllMarks()
             occupiedMarkFrames.removeAll()
+            resetCallouts()
             closeBoard()
         case .waitForUser(let hint):
             hasWalkthroughManualStep = true
@@ -735,6 +743,10 @@ final class ScreenDrawingConductor {
             return min(4.5, 0.6 * Double(rows.count))
         case .formula(_, let text, _):
             return min(2.5, max(0.8, 0.05 * Double(text.count)))
+        case .zoom:
+            return 1.4
+        case .callout:
+            return 1.1
         case .stepList(_, let items, _, _):
             return min(4, 0.6 * Double(items.count))
         }
@@ -916,12 +928,125 @@ final class ScreenDrawingConductor {
         case .spotlight(let x, let y, let width, let height):
             return PlacedMark(shape: .spotlight(rect: mappedRect(x, y, width, height)), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
 
+        case .zoom(let x, let y, let width, let height, let label):
+            return placeZoom(
+                modelRect: mappedRect(x, y, width, height),
+                label: label,
+                screenCapture: screenCapture
+            )
+
+        case .callout(let x, let y, let width, let height, let text):
+            let calloutRect: CGRect
+            if isPageTourScreen {
+                calloutRect = mappedRect(x, y, width, height)
+            } else {
+                calloutRect = await snapRectToControl(mappedRect(x, y, width, height), text)
+            }
+            return await placeCallout(calloutRect: calloutRect, text: text, screenCapture: screenCapture)
+
         case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
              .waitForUser, .finishWalkthrough, .board, .boardNode, .endBoard,
              .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardTie,
              .boardChart, .boardTable, .boardFormula, .boardPage, .boardSteps, .boardTick, .boardRecap:
             return nil
         }
+    }
+
+    /// zoom(...): crops the sharp screenshot around the box and puts the
+    /// enlarged picture in a lens beside it, on the same display, clear of
+    /// what is already marked.
+    private func placeZoom(modelRect: CGRect, label: String?, screenCapture: CompanionScreenCapture) -> PlacedMark? {
+        let displayFrame = screenCapture.displayFrame
+        let sourceRect = ScreenDrawingZoomLayout.clampedSourceRect(modelRect)
+        guard let sharpestPicture = ScreenDrawingTextLineReader.sharpestPicture(of: screenCapture) else {
+            print("✏️ Screen drawing: zoom skipped (no picture of that screen)")
+            return nil
+        }
+        let sourceInDisplayPoints = CGRect(
+            x: sourceRect.minX - displayFrame.minX,
+            y: displayFrame.maxY - sourceRect.maxY,
+            width: sourceRect.width,
+            height: sourceRect.height
+        )
+        guard let cropInPixels = ScreenDrawingZoomLayout.pixelRect(
+            forDisplayPointsRect: sourceInDisplayPoints,
+            pictureRegion: sharpestPicture.regionInDisplayPoints,
+            pictureSize: CGSize(width: sharpestPicture.picture.width, height: sharpestPicture.picture.height)
+        ), let zoomedPicture = sharpestPicture.picture.cropping(to: cropInPixels) else {
+            print("✏️ Screen drawing: zoom skipped (the box is outside the screenshot)")
+            return nil
+        }
+        let lensSize = ScreenDrawingZoomLayout.lensSize(forSourceSize: sourceRect.size)
+        let lensFrame = ScreenDrawingZoomLayout.lensFrame(
+            sourceRect: sourceRect,
+            lensSize: lensSize,
+            displayFrame: displayFrame,
+            occupiedFrames: occupiedMarkFrames
+        )
+        let pictureIdentifier = ScreenDrawingZoomPictureStore.store(zoomedPicture)
+        occupiedMarkFrames.append(sourceRect)
+        occupiedMarkFrames.append(lensFrame)
+        print("✏️ Screen drawing: zoomed \(Int(sourceRect.width))x\(Int(sourceRect.height)) pt \(String(format: "%.1f", ScreenDrawingZoomLayout.magnification(forSourceSize: sourceRect.size)))x into a lens")
+        return PlacedMark(
+            shape: .zoom(sourceRect: sourceRect, lensRect: lensFrame, pictureIdentifier: pictureIdentifier, label: label),
+            displayFrame: displayFrame,
+            cursorTarget: nil,
+            cursorLabel: nil
+        )
+    }
+
+    /// callout(...): the next number on the box, and a row in the legend.
+    /// The legend's column is reserved on calm space of that display when
+    /// its first callout is drawn (near it), so later rows never land on
+    /// something.
+    private func placeCallout(calloutRect: CGRect, text: String, screenCapture: CompanionScreenCapture) async -> PlacedMark {
+        let displayFrame = screenCapture.displayFrame
+        calloutCount += 1
+        occupiedMarkFrames.append(calloutRect)
+        if calloutLegendColumnFrame == nil || calloutLegendDisplayFrame != displayFrame {
+            let legendColumnSize = ScreenDrawingZoomLayout.legendColumnSize
+            let calmestSpot = await ScreenDrawingBoardPlacer.calmestTopLeft(
+                cardSize: legendColumnSize,
+                displayFrame: displayFrame,
+                screenCapture: screenCapture,
+                occupiedFramesInAppKit: occupiedMarkFrames,
+                preferredCenterInDisplayPoints: CGPoint(
+                    x: calloutRect.midX - displayFrame.minX,
+                    y: displayFrame.maxY - calloutRect.midY
+                )
+            )
+            let legendColumnFrame = CGRect(
+                x: displayFrame.minX + calmestSpot.topLeftInDisplayPoints.x,
+                y: displayFrame.maxY - calmestSpot.topLeftInDisplayPoints.y - legendColumnSize.height,
+                width: legendColumnSize.width,
+                height: legendColumnSize.height
+            )
+            calloutLegendColumnFrame = legendColumnFrame
+            calloutLegendDisplayFrame = displayFrame
+            calloutLegendRowsUsed = 0
+            occupiedMarkFrames.append(legendColumnFrame)
+            print("✏️ Screen drawing: callout legend placed at \(Int(calmestSpot.topLeftInDisplayPoints.x)), \(Int(calmestSpot.topLeftInDisplayPoints.y))")
+        }
+        var legendRowRect: CGRect?
+        if let calloutLegendColumnFrame, calloutLegendRowsUsed < ScreenDrawingZoomLayout.maximumLegendRowCount {
+            legendRowRect = ScreenDrawingZoomLayout.legendRowFrame(index: calloutLegendRowsUsed, columnFrame: calloutLegendColumnFrame)
+            calloutLegendRowsUsed += 1
+        } else {
+            print("✏️ Screen drawing: callout \(calloutCount) has no room in the legend (badge only)")
+        }
+        return PlacedMark(
+            shape: .callout(rect: calloutRect, number: calloutCount, text: text, legendRowRect: legendRowRect),
+            displayFrame: displayFrame,
+            cursorTarget: nil,
+            cursorLabel: nil
+        )
+    }
+
+    private func resetCallouts() {
+        calloutCount = 0
+        calloutLegendColumnFrame = nil
+        calloutLegendDisplayFrame = nil
+        calloutLegendRowsUsed = 0
     }
 
     /// tie("name", x, y, w, h, "label"): rings the real thing on screen
@@ -1198,6 +1323,10 @@ final class ScreenDrawingConductor {
         case .clickTarget:
             // Nothing on a board can be clicked.
             print("✏️ Screen drawing: target(...) on a board was skipped")
+            return nil
+        case .zoom, .callout:
+            // They are about the real screen; the board is Clicky's own.
+            print("✏️ Screen drawing: zoom or callout on a board was skipped (use endBoard() first)")
             return nil
         case .board, .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
              .waitForUser, .finishWalkthrough, .endBoard, .boardTie, .boardPage:

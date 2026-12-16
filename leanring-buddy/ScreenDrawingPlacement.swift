@@ -387,6 +387,8 @@ nonisolated enum ScreenDrawingScreenChangeRules {
             return CGRect(x: center.x - 14, y: center.y - 14, width: 28, height: 28)
         case .tie(_, _, let ringRect, _):
             return ringRect
+        case .zoom(let sourceRect, _, _, _), .callout(let sourceRect, _, _, _):
+            return sourceRect
         case .arrow, .label, .trace, .write, .sticky, .spotlight, .board, .node, .group, .link, .flowDot, .boxGlow, .chart, .table, .formula, .stepList:
             return nil
         }

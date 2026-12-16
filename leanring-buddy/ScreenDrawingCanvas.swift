@@ -70,6 +70,14 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
     /// Whiteboard to screen: an arrow from a box on the board to a real
     /// thing on screen (`to` is on the ring's edge), which is ringed.
     case tie(from: CGPoint, to: CGPoint, ringRect: CGRect, label: String?)
+    /// Zoom: an outline around `sourceRect` (the small thing on screen), a
+    /// line to `lensRect`, and there an enlarged picture of it (kept in
+    /// `ScreenDrawingZoomPictureStore` under `pictureIdentifier`).
+    case zoom(sourceRect: CGRect, lensRect: CGRect, pictureIdentifier: Int, label: String?)
+    /// Callout: an outline around `rect` with a numbered badge on its
+    /// corner, and (when there is room in the legend) a row in the legend
+    /// card at `legendRowRect` with the same number and `text`.
+    case callout(rect: CGRect, number: Int, text: String, legendRowRect: CGRect?)
 
     /// The same shape in a display overlay's view coordinates (top-left
     /// origin of that display).
@@ -136,6 +144,10 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return .stepList(rowFrames: rowFrames.map(viewRect), items: items, isRecap: isRecap, fontSize: fontSize)
         case .tie(let from, let to, let ringRect, let label):
             return .tie(from: viewPoint(from), to: viewPoint(to), ringRect: viewRect(ringRect), label: label)
+        case .zoom(let sourceRect, let lensRect, let pictureIdentifier, let label):
+            return .zoom(sourceRect: viewRect(sourceRect), lensRect: viewRect(lensRect), pictureIdentifier: pictureIdentifier, label: label)
+        case .callout(let rect, let number, let text, let legendRowRect):
+            return .callout(rect: viewRect(rect), number: number, text: text, legendRowRect: legendRowRect.map(viewRect))
         }
     }
 
@@ -200,6 +212,12 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return .stepList(rowFrames: rowFrames.map(movedRect), items: items, isRecap: isRecap, fontSize: fontSize)
         case .tie(let from, let to, let ringRect, let label):
             return .tie(from: movedPoint(from), to: movedPoint(to), ringRect: movedRect(ringRect), label: label)
+        case .zoom(let sourceRect, let lensRect, let pictureIdentifier, let label):
+            // The lens is placed on calm space, not on the page, so only the
+            // outline moves with the page.
+            return .zoom(sourceRect: movedRect(sourceRect), lensRect: lensRect, pictureIdentifier: pictureIdentifier, label: label)
+        case .callout(let rect, let number, let text, let legendRowRect):
+            return .callout(rect: movedRect(rect), number: number, text: text, legendRowRect: legendRowRect)
         }
     }
 
@@ -258,6 +276,10 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return (isRecap ? "recapped: " : "listed steps: ") + items.joined(separator: "; ")
         case .tie(_, _, _, let label):
             return label.map { "tied a box to \"\($0)\" on screen" } ?? "tied a box to something on screen"
+        case .zoom(_, _, _, let label):
+            return label.map { "zoomed in on \"\($0)\"" } ?? "zoomed in on something small"
+        case .callout(_, let number, let text, _):
+            return "callout \(number): \"\(text.prefix(40))\""
         }
     }
 
@@ -320,6 +342,12 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return destinationRect.map { travelBounds.union($0.insetBy(dx: -8, dy: -8)) } ?? travelBounds
         case .tie(let from, _, let ringRect, _):
             return CGRect(origin: from, size: .zero).union(ringRect).insetBy(dx: -24, dy: -24)
+        case .zoom(let sourceRect, let lensRect, _, _):
+            // Room for the label pill under the lens.
+            return sourceRect.union(lensRect).insetBy(dx: -24, dy: -48)
+        case .callout(let rect, _, _, let legendRowRect):
+            let calloutBounds = rect.insetBy(dx: -20, dy: -20)
+            return legendRowRect.map { calloutBounds.union($0.insetBy(dx: -8, dy: -8)) } ?? calloutBounds
         }
     }
 
@@ -676,6 +704,17 @@ nonisolated enum ScreenDrawingMarkPathBuilder {
             var path = straightArrowPath(from: from, to: to)
             path.addPath(ringLoopPath(hugging: ringRect, randomNumbers: &randomNumbers))
             return path
+        case .zoom(let sourceRect, let lensRect, _, _):
+            // A neat outline around the small thing, then a line from it to
+            // the lens, drawn in that order.
+            let outlinedRect = sourceRect.insetBy(dx: -4, dy: -4)
+            var path = Path(roundedRect: outlinedRect, cornerRadius: 6, style: .continuous)
+            let lineEnds = ScreenDrawingBoardDiagramLayout.linkEndpoints(from: outlinedRect, to: lensRect, gap: 4)
+            path.move(to: lineEnds.start)
+            path.addLine(to: lineEnds.end)
+            return path
+        case .callout(let rect, _, _, _):
+            return Path(roundedRect: rect.insetBy(dx: -4, dy: -4), cornerRadius: 8, style: .continuous)
         case .label, .stepNumber, .write, .sticky, .spotlight, .board, .flowDot, .boxGlow, .chart, .table, .formula, .stepList:
             return nil
         }
@@ -1545,10 +1584,180 @@ struct ScreenDrawingMarksView: View {
         case .stepList(let rowFrames, let items, let isRecap, let fontSize):
             drawStepList(rowFrames: rowFrames, items: items, isRecap: isRecap, fontSize: fontSize, inkColor: penColor, revealProgress: revealProgress, in: graphicsContext)
 
+        case .zoom(_, let lensRect, let pictureIdentifier, let label):
+            drawZoomLens(
+                lensRect: lensRect,
+                pictureIdentifier: pictureIdentifier,
+                label: label,
+                inkColor: penColor,
+                revealProgress: revealProgress,
+                canvasSize: canvasSize,
+                in: graphicsContext
+            )
+
+        case .callout(let rect, let number, let text, let legendRowRect):
+            // The badge pops in on the outline's top-left corner.
+            let outlinedRect = rect.insetBy(dx: -4, dy: -4)
+            drawNumberBadge(
+                number,
+                center: CGPoint(x: outlinedRect.minX, y: outlinedRect.minY),
+                radius: 12,
+                inkColor: penColor,
+                revealProgress: min(1, revealProgress * 2.5),
+                in: graphicsContext
+            )
+            if let legendRowRect {
+                drawLegendRow(
+                    number: number,
+                    text: text,
+                    rowRect: legendRowRect,
+                    inkColor: penColor,
+                    revealProgress: max(0, min(1, (revealProgress - 0.4) / 0.6)),
+                    in: graphicsContext
+                )
+            }
+
         case .pointRing, .highlight, .underline, .check, .cross:
             return
         }
     }
+
+    // MARK: - Zoom And Callouts
+
+    /// The lens: a white card that grows out of the line's end, showing the
+    /// zoomed picture with an ink edge, and the label under it.
+    private func drawZoomLens(
+        lensRect: CGRect,
+        pictureIdentifier: Int,
+        label: String?,
+        inkColor lensColor: Color,
+        revealProgress: Double,
+        canvasSize: CGSize,
+        in graphicsContext: GraphicsContext
+    ) {
+        // The outline and line draw first; the lens opens as the line
+        // reaches it.
+        let lensProgress = max(0, min(1, (revealProgress - 0.45) / 0.55))
+        guard lensProgress > 0 else { return }
+        let growScale = CGFloat(0.85 + 0.15 * lensProgress)
+        var lensContext = graphicsContext
+        lensContext.opacity *= min(1, lensProgress * 2)
+        lensContext.translateBy(x: lensRect.midX, y: lensRect.midY)
+        lensContext.scaleBy(x: growScale, y: growScale)
+        lensContext.translateBy(x: -lensRect.midX, y: -lensRect.midY)
+
+        let cardRect = lensRect.insetBy(dx: -5, dy: -5)
+        let cardPath = Path(roundedRect: cardRect, cornerRadius: 14, style: .continuous)
+        lensContext.drawLayer { shadowContext in
+            shadowContext.addFilter(.shadow(color: .black.opacity(0.25), radius: 14, x: 0, y: 5))
+            shadowContext.fill(cardPath, with: .color(.white))
+        }
+        let picturePath = Path(roundedRect: lensRect, cornerRadius: 10, style: .continuous)
+        if let zoomedPicture = ScreenDrawingZoomPictureStore.picture(forIdentifier: pictureIdentifier) {
+            var pictureContext = lensContext
+            pictureContext.clip(to: picturePath)
+            pictureContext.draw(
+                Image(decorative: zoomedPicture, scale: 1).interpolation(.high),
+                in: lensRect
+            )
+        }
+        lensContext.stroke(cardPath, with: .color(lensColor), lineWidth: 2.5)
+
+        guard let label, revealProgress > 0.85 else { return }
+        // Under the lens, or above it when the lens sits at the screen's
+        // bottom.
+        let labelFitsBelow = lensRect.maxY + 48 < canvasSize.height
+        drawLabelPill(
+            label,
+            at: CGPoint(x: lensRect.midX, y: labelFitsBelow ? cardRect.maxY + 8 : cardRect.minY - 8),
+            anchor: labelFitsBelow ? .top : .bottom,
+            color: lensColor,
+            opacity: min(1, (revealProgress - 0.85) / 0.15),
+            canvasSize: canvasSize,
+            in: graphicsContext
+        )
+    }
+
+    /// A round badge in a deeper step of the ink with a white number,
+    /// growing in with `revealProgress`.
+    private func drawNumberBadge(
+        _ number: Int,
+        center: CGPoint,
+        radius: CGFloat,
+        inkColor badgeColor: Color,
+        revealProgress: Double,
+        in graphicsContext: GraphicsContext
+    ) {
+        guard revealProgress > 0 else { return }
+        let grownRadius = radius * CGFloat(min(1, revealProgress * 1.15))
+        let badgeRect = CGRect(x: center.x - grownRadius, y: center.y - grownRadius, width: grownRadius * 2, height: grownRadius * 2)
+        graphicsContext.fill(Path(ellipseIn: badgeRect.insetBy(dx: -1.5, dy: -1.5)), with: .color(.white.opacity(0.9)))
+        graphicsContext.fill(Path(ellipseIn: badgeRect), with: .color(Self.cardFillColor(forInkColor: badgeColor)))
+        var numberContext = graphicsContext
+        numberContext.opacity *= revealProgress
+        numberContext.draw(
+            Text("\(number)").font(.system(size: radius * 1.05, weight: .bold, design: .rounded)).foregroundColor(.white),
+            at: center,
+            anchor: .center
+        )
+    }
+
+    /// One row of the callouts' legend: a small white card with the
+    /// callout's badge and its words, written in from left to right. The
+    /// card is only as wide as its words need.
+    private func drawLegendRow(
+        number: Int,
+        text: String,
+        rowRect: CGRect,
+        inkColor badgeColor: Color,
+        revealProgress: Double,
+        in graphicsContext: GraphicsContext
+    ) {
+        guard revealProgress > 0 else { return }
+        let badgeCenter = CGPoint(x: rowRect.minX + 18, y: rowRect.midY)
+        let textLeft = rowRect.minX + 36
+        let rightPadding: CGFloat = 14
+        let resolvedRowText = graphicsContext.resolve(
+            Text(text)
+                .font(ClickyFonts.spoken(size: Self.legendRowFontSize))
+                .foregroundColor(Self.boardInkColor)
+        )
+        let availableTextWidth = max(20, rowRect.maxX - rightPadding - textLeft)
+        let measuredTextSize = resolvedRowText.measure(in: CGSize(width: availableTextWidth, height: rowRect.height))
+        let cardRect = CGRect(
+            x: rowRect.minX,
+            y: rowRect.minY,
+            width: min(rowRect.width, textLeft - rowRect.minX + measuredTextSize.width + rightPadding),
+            height: rowRect.height
+        )
+        let cardPath = Path(roundedRect: cardRect, cornerRadius: 10, style: .continuous)
+
+        var rowContext = graphicsContext
+        rowContext.opacity *= min(1, revealProgress * 3)
+        rowContext.drawLayer { shadowContext in
+            shadowContext.addFilter(.shadow(color: .black.opacity(0.2), radius: 6, x: 0, y: 2))
+            shadowContext.fill(cardPath, with: .color(.white))
+        }
+        rowContext.stroke(cardPath, with: .color(Self.boardInkColor.opacity(0.08)), lineWidth: 1)
+        drawNumberBadge(number, center: badgeCenter, radius: 11, inkColor: badgeColor, revealProgress: 1, in: rowContext)
+
+        let textRect = CGRect(
+            x: textLeft,
+            y: rowRect.midY - measuredTextSize.height / 2,
+            width: measuredTextSize.width,
+            height: measuredTextSize.height
+        )
+        var textContext = rowContext
+        textContext.clip(to: Path(CGRect(
+            x: textRect.minX - 2,
+            y: textRect.minY - 4,
+            width: (textRect.width + 4) * CGFloat(revealProgress),
+            height: textRect.height + 8
+        )))
+        textContext.draw(resolvedRowText, in: textRect)
+    }
+
+    private static let legendRowFontSize: CGFloat = 14
 
     /// A box on the board lit up: a soft wash of ink and a bright edge,
     /// at `strength` (0 = not lit, 1 = fully lit).

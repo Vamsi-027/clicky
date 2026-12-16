@@ -2315,6 +2315,8 @@ final class CompanionManager: ObservableObject {
     - check(x, y)  a green check mark on something right or done.
     - cross(x, y)  a red cross on something wrong, like the line with the bug.
     - spotlight(x, y, width, height)  dims everything else on screen so this box stands out. at most one per answer.
+    - zoom(x, y, width, height, "label")  a magnifier: clicky puts an enlarged picture of that box in a lens card beside it, joined by a line. use it for something small that's hard to see, like a tiny icon, a toolbar button, a status light or fine print. keep the box tight around the thing (under about 200 by 150 pixels). one or two per answer.
+    - callout(x, y, width, height, "words")  labels a part of the screen with a numbered badge (1, 2, 3... in the order you write them) and lists its words in a legend card that clicky puts on calm space. use callouts, not lots of rings and labels, when you name several parts of one window, like "what's everything in this toolbar?" or a tour of an app. two to six per answer, two to five words each, and say each one as you add it.
     - onScreen(n)  the marks after this go on screen image n (from its label). only needed when it isn't the cursor's screen.
 
     any mark can also take named options at the end: id: "name" to refer to it later, color: "red" (blue, red, green, orange, purple or yellow; blue is the default), and screen: n for just that mark. later lines can change a named mark: color("name", "green") recolors it and erase("name") removes it, for example circle the wrong setting in red, then once you've explained the fix, color it green. clear() erases everything.
