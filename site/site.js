@@ -405,6 +405,28 @@ const pageShows = [
     await writeNote(runNumber, box.left + box.width - 150, box.top - 30, 'move it up');
     await pause(runNumber, 1200);
   } },
+  { part: byId('.tile--board'), async show(runNumber) {
+    const boardTile = byId('.tile--board');
+    const clickyBox = byId('[data-show="board"]');
+    await flyTo(runNumber, clickyBox, 'Here’s how I work, on a whiteboard.');
+    ring(clickyBox);
+    boardTile.setAttribute('data-playing', '');
+    await say(runNumber, 'The dots show what goes where.', 2400);
+    boardTile.removeAttribute('data-playing');
+  } },
+  { part: byId('.tile--doit'), async show(runNumber) {
+    const playStep = byId('[data-show="play"]');
+    await flyTo(runNumber, playStep, 'Clicking play for you.');
+    const box = pageBox(playStep);
+    check(box.left + box.width - 44, box.top + 4);
+    await say(runNumber, 'Sending or buying? I ask you first.', 2000);
+  } },
+  { part: byId('.tile--dictate'), async show(runNumber) {
+    const typedText = byId('[data-show="typed"]');
+    await flyTo(runNumber, typedText, 'You talked. I typed.');
+    underline(typedText);
+    await pause(runNumber, 1600);
+  } },
   { part: byId('.privacy'), async show(runNumber) {
     await flyTo(runNumber, byId('.sent__cover'), 'Your password? I didn’t see a thing.');
     const rows = [...document.querySelectorAll('.refusals li strong')];

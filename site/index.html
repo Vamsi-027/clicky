@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Clicky for Mac: your Mac’s tiny blue know-it-all</title>
-<meta name="description" content="Clicky is a free Mac menu bar helper. Hold control and option, ask out loud, and a small blue cursor points, draws and talks you to the answer.">
+<meta name="description" content="Clicky is a free Mac menu bar helper. Hold control and option, ask out loud, and a small blue cursor points, draws and talks you to the answer. It can type for you, draw whiteboards and do tasks in your apps.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <meta name="theme-color" content="#fbfdff">
 <meta property="og:type" content="website">
@@ -35,6 +35,7 @@
       <ul class="bar__links" data-nav-links>
         <li><a href="#what">Tricks</a></li>
         <li><a href="#teach">Teach it</a></li>
+        <li><a href="#doit">Does it</a></li>
         <li><a href="#privacy">Privacy</a></li>
         <li><a href="https://github.com/Vamsi-027/clicky">GitHub</a></li>
       </ul>
@@ -110,6 +111,9 @@
         <li data-show="scam">“Is this email a scam?”</li>
         <li>“Who is this guy?” <span class="asks__how">circled a face</span></li>
         <li>“How do I turn off previews?”</li>
+        <li>“Open Spotify.”</li>
+        <li>“Who won the game last night?”</li>
+        <li>“Write a reply to this.”</li>
         <li>“Replay send invoice.”</li>
         <li>“What should I fix on my portfolio?”</li>
       </ul>
@@ -119,7 +123,7 @@
   <section class="tricks" id="what" aria-labelledby="tricks-title">
     <div class="container">
       <div class="head">
-        <h2 id="tricks-title">Five tricks, <span data-show="zero">zero tutorials</span></h2>
+        <h2 id="tricks-title">Ten tricks, <span data-show="zero">zero tutorials</span></h2>
         <p class="lead">It looks at your screen when it needs to, then answers with a voice and a pen.</p>
       </div>
       <div class="bento">
@@ -128,7 +132,8 @@
           <span class="tile__new" aria-hidden="true">new trick</span>
           <div class="tile__text">
             <h3 id="t-teach">Show it once, it remembers</h3>
-            <p>Do a task while Clicky watches. Next time, say “replay send invoice” and it walks you there, one click at a time. It never clicks for you.</p>
+            <p>Do a task in any app while Clicky watches. Next time, say “replay send invoice” and it walks you there, one click at a time. It never clicks for you.</p>
+            <p>Everything you teach it waits in Your tasks.</p>
           </div>
           <ol class="replay" data-replay>
             <li data-step><span class="replay__n">1</span>Open Invoices</li>
@@ -153,7 +158,7 @@
 
         <article class="tile tile--draw" aria-labelledby="t-draw">
           <h3 id="t-draw">Draws while it talks</h3>
-          <p>Rings, arrows, notes and checks, in step with each sentence.</p>
+          <p>Rings, arrows, notes, close-ups and checks, in step with each sentence.</p>
           <div class="mini mini--draw">
             <span class="mini__setting">Show previews <b>Always</b><svg class="mini__ring" viewBox="0 0 200 60" preserveAspectRatio="none" aria-hidden="true"><path d="M16 36 C 8 16, 70 4, 122 6 C 172 8, 197 22, 190 39 C 183 55, 118 58, 68 55 C 28 52, 4 43, 12 28 C 18 18, 44 10, 70 9"/></svg></span>
             <span class="mini__sticky">turn this off</span>
@@ -178,8 +183,60 @@
           </div>
         </article>
 
+        <article class="tile tile--board" aria-labelledby="t-board">
+          <h3 id="t-board">Grabs a whiteboard</h3>
+          <p>Ask how something works and it draws a living diagram, with dots that travel along the arrows. Charts, tables and math too, page by page.</p>
+          <div class="mini mini--board" aria-hidden="true">
+            <span class="board__box">You ask</span>
+            <span class="board__wire"><span class="board__dot"></span></span>
+            <span class="board__box board__box--main" data-show="board">Clicky</span>
+            <span class="board__wire"><span class="board__dot"></span></span>
+            <span class="board__box">Your AI</span>
+            <span class="board__math">a² + b² = c²</span>
+          </div>
+        </article>
+
+        <article class="tile tile--doit" id="doit" aria-labelledby="t-doit">
+          <h3 id="t-doit">Does it for you, if you ask</h3>
+          <p class="mini__ask">“Play the Dune trailer on YouTube.”</p>
+          <ol class="doit">
+            <li data-state="done">Open YouTube</li>
+            <li data-state="done">Search “Dune trailer”</li>
+            <li data-state="now" data-show="play">Play the first result</li>
+          </ol>
+          <p class="doit__note">Asks first before sending, buying or deleting. Say “stop” anytime.</p>
+        </article>
+
+        <article class="tile tile--dictate" aria-labelledby="t-dictate">
+          <h3 id="t-dictate">Types what you say</h3>
+          <p>Hold right Option and talk. Your words land in whatever box you’re in. Or say “write a reply to this”.</p>
+          <div class="mini mini--field" aria-hidden="true">
+            <kbd class="mini__cap">right ⌥</kbd>
+            <span class="mini__input" data-show="typed">sounds good, see you at 3!</span>
+          </div>
+        </article>
+
+        <article class="tile tile--type" aria-labelledby="t-type">
+          <h3 id="t-type">Or just type it</h3>
+          <p>In a meeting? Tap Control twice and type. Answers stay quiet, and your chats stay in a history.</p>
+          <div class="mini mini--field" aria-hidden="true">
+            <kbd class="mini__cap">⌃</kbd><kbd class="mini__cap">⌃</kbd>
+            <span class="mini__input mini__input--ask">what does ROI mean?</span>
+          </div>
+        </article>
+
+        <article class="tile tile--news" aria-labelledby="t-news">
+          <h3 id="t-news">Knows what’s new</h3>
+          <p>News, scores, prices, weather. When it needs fresh facts, it searches the web first.</p>
+          <p class="mini__ask">“Who won the game last night?”</p>
+        </article>
 
       </div>
+      <ul class="quick">
+        <li><strong>Talks before it’s done thinking</strong><span>The first sentence starts while the rest is still coming.</span></li>
+        <li><strong>Easy stuff is instant</strong><span>“Scroll down”, “next tab”, “open Safari” run right away, nothing uploaded.</span></li>
+        <li><strong>Your voice stays home</strong><span>Speech is heard and spoken on your Mac. Pick an American or British voice.</span></li>
+      </ul>
     </div>
   </section>
 
