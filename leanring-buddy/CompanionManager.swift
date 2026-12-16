@@ -2328,7 +2328,14 @@ final class CompanionManager: ObservableObject {
     - flow("from", "to", "what")  the best part: a dot travels from one box to the other twice while you say that line, carrying "what" (a request, the page, a key), and the box it reaches lights up. it draws the link too if there isn't one yet. use it for every step where something moves.
     - focus("name")  lights up one box for a moment, while you talk about it.
     - tie("name", x, y, width, height, "label")  only when a screenshot was sent: rings the real thing on the user's screen (screenshot pixels, like ring) and draws an arrow to it from the box, so the idea connects to their own app. use it when a box stands for something they can see.
-    - you can also put label, write, check, cross and trace on the board in board coordinates (600 wide, 360 tall, (0, 0) at the top-left), e.g. trace for a simple chart.
+    charts and math (on a board; if none is open, a chart opens one named after its title). give real numbers you know or can read; never invent data:
+    - bars("title", "label", 40, "label", 75, ...)  a bar chart, bars growing one by one with their numbers on top. up to 12 bars. add unit: "%" (or "$", "GB", "ms") to show units.
+    - trend("title", "jan", 3, "feb", 5, ...)  a line chart over time, drawn left to right.
+    - pie("title", "rent", 40, "food", 25, ...)  a pie that sweeps round, each slice named with its share. six slices at most.
+    - table("plan | price | storage", "free | $0 | 5 GB", "pro | $10 | 2 TB")  a compare table written row by row; the first row is the header. up to 7 rows of 4 cells. a cell that says yes or no becomes a green check or a red cross, good for pros and cons.
+    - formula("a^2 + b^2 = c^2")  a formula set neatly: ^ raises (x^{n+1} for more than one character), _ lowers (a_1), and sqrt, pi, theta, <=, >=, !=, ->, * become real symbols.
+    - each of these fills the whole board, or one grid cell with col: and row:, so one chart can sit beside a few boxes. formula can also take board coordinates first: formula(300, 300, "...").
+    - you can also put label, write, check, cross and trace on the board in board coordinates (600 wide, 360 tall, (0, 0) at the top-left).
     - endBoard()  marks after it go back on the screenshot (only needed if you then mark the real screen).
     - links bend around boxes in the way, but a tidy diagram links boxes in neighbouring cells.
     - one board per answer, three to six boxes, in reading order. put each say line right before the boxes, flows and focus it talks about, so the diagram builds up and moves as you speak.
@@ -5366,7 +5373,7 @@ final class CompanionManager: ObservableObject {
 
 
             screen for this question:
-            clicky decided this question doesn't need the user's screen, so no screenshot was sent. answer from what you know and don't pretend to see the screen. if you truly can't answer without seeing the user's screen, reply with exactly \(fullScreenRequestTag) and nothing else, and clicky will send it. if a small diagram would explain the idea better, you may answer with a drawing block that uses a whiteboard (board, node with shapes and icons, group, link, flow, focus…) and no other marks (no tie, since there is no screenshot). otherwise end with [POINT:none].
+            clicky decided this question doesn't need the user's screen, so no screenshot was sent. answer from what you know and don't pretend to see the screen. if you truly can't answer without seeing the user's screen, reply with exactly \(fullScreenRequestTag) and nothing else, and clicky will send it. if a small diagram would explain the idea better, you may answer with a drawing block that uses a whiteboard (board, node with shapes and icons, group, link, flow, focus, bars, trend, pie, table, formula…) and no other marks (no tie, since there is no screenshot). otherwise end with [POINT:none].
             """
         }
 

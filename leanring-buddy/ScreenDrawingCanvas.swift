@@ -57,6 +57,13 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
     case group(rect: CGRect, label: String?)
     /// Whiteboard: a box lights up for a moment (`rect` is the box).
     case boxGlow(rect: CGRect)
+    /// Whiteboard: a bar, line or pie chart filling `rect`, drawn piece by
+    /// piece (`ScreenDrawingChartLayout` does the geometry).
+    case chart(kind: ScreenDrawingChartKind, rect: CGRect, items: [ScreenDrawingChartItem], unit: String?)
+    /// Whiteboard: a table in `rect`, written row by row (first row = header).
+    case table(rect: CGRect, rows: [[String]])
+    /// Whiteboard: a formula set neatly, centered on `center`.
+    case formula(center: CGPoint, text: String, fontSize: CGFloat)
     /// Whiteboard to screen: an arrow from a box on the board to a real
     /// thing on screen (`to` is on the ring's edge), which is ringed.
     case tie(from: CGPoint, to: CGPoint, ringRect: CGRect, label: String?)
@@ -116,6 +123,12 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return .group(rect: viewRect(rect), label: label)
         case .boxGlow(let rect):
             return .boxGlow(rect: viewRect(rect))
+        case .chart(let kind, let rect, let items, let unit):
+            return .chart(kind: kind, rect: viewRect(rect), items: items, unit: unit)
+        case .table(let rect, let rows):
+            return .table(rect: viewRect(rect), rows: rows)
+        case .formula(let center, let text, let fontSize):
+            return .formula(center: viewPoint(center), text: text, fontSize: fontSize)
         case .tie(let from, let to, let ringRect, let label):
             return .tie(from: viewPoint(from), to: viewPoint(to), ringRect: viewRect(ringRect), label: label)
         }
@@ -172,6 +185,12 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return .group(rect: movedRect(rect), label: label)
         case .boxGlow(let rect):
             return .boxGlow(rect: movedRect(rect))
+        case .chart(let kind, let rect, let items, let unit):
+            return .chart(kind: kind, rect: movedRect(rect), items: items, unit: unit)
+        case .table(let rect, let rows):
+            return .table(rect: movedRect(rect), rows: rows)
+        case .formula(let center, let text, let fontSize):
+            return .formula(center: movedPoint(center), text: text, fontSize: fontSize)
         case .tie(let from, let to, let ringRect, let label):
             return .tie(from: movedPoint(from), to: movedPoint(to), ringRect: movedRect(ringRect), label: label)
         }
@@ -221,6 +240,13 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return label.map { "showed \"\($0)\" flowing between boxes" } ?? "showed something flowing between boxes"
         case .boxGlow:
             return "lit up a box"
+        case .chart(let kind, _, let items, _):
+            let itemNames = items.prefix(6).map(\.label).joined(separator: ", ")
+            return "drew a \(kind.rawValue) chart of \(itemNames)"
+        case .table(_, let rows):
+            return "drew a table of \(rows.first?.joined(separator: " / ") ?? "rows")"
+        case .formula(_, let text, _):
+            return "wrote \"\(text.prefix(60))\""
         case .tie(_, _, _, let label):
             return label.map { "tied a box to \"\($0)\" on screen" } ?? "tied a box to something on screen"
         }
@@ -268,8 +294,11 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return CGRect(x: -1_000_000, y: -1_000_000, width: 2_000_000, height: 2_000_000)
         case .board(let rect, _):
             return rect.insetBy(dx: -24, dy: -24)
-        case .node(let rect, _, _, _), .boxGlow(let rect):
+        case .node(let rect, _, _, _), .boxGlow(let rect), .chart(_, let rect, _, _), .table(let rect, _):
             return rect.insetBy(dx: -8, dy: -8)
+        case .formula(let center, let text, let fontSize):
+            let roughWidth = CGFloat(text.count) * fontSize * 0.6 + 40
+            return CGRect(x: center.x - roughWidth / 2, y: center.y - fontSize * 1.5, width: roughWidth, height: fontSize * 3)
         case .group(let rect, _):
             return rect.insetBy(dx: -8, dy: -8)
         case .link(let points, _):
@@ -635,7 +664,7 @@ nonisolated enum ScreenDrawingMarkPathBuilder {
             var path = straightArrowPath(from: from, to: to)
             path.addPath(ringLoopPath(hugging: ringRect, randomNumbers: &randomNumbers))
             return path
-        case .label, .stepNumber, .write, .sticky, .spotlight, .board, .flowDot, .boxGlow:
+        case .label, .stepNumber, .write, .sticky, .spotlight, .board, .flowDot, .boxGlow, .chart, .table, .formula:
             return nil
         }
     }
@@ -1492,6 +1521,15 @@ struct ScreenDrawingMarksView: View {
                 in: graphicsContext
             )
 
+        case .chart(let kind, let rect, let items, let unit):
+            drawChart(kind: kind, rect: rect, items: items, unit: unit, inkColor: penColor, revealProgress: revealProgress, in: graphicsContext)
+
+        case .table(let rect, let rows):
+            drawTable(rect: rect, rows: rows, inkColor: penColor, revealProgress: revealProgress, in: graphicsContext)
+
+        case .formula(let center, let text, let fontSize):
+            drawFormula(text, centeredOn: center, fontSize: fontSize, revealProgress: revealProgress, in: graphicsContext)
+
         case .pointRing, .highlight, .underline, .check, .cross:
             return
         }
@@ -1505,6 +1543,283 @@ struct ScreenDrawingMarksView: View {
         let glowPath = Path(roundedRect: glowRect, cornerRadius: min(15, glowRect.height / 2), style: .continuous)
         graphicsContext.fill(glowPath, with: .color(glowColor.opacity(0.2 * strength)))
         graphicsContext.stroke(glowPath, with: .color(glowColor.opacity(0.9 * strength)), lineWidth: 3)
+    }
+
+    // MARK: - Charts, Tables And Formulas
+
+    /// Pie slice colors, in a fixed order (never cycled): the validated
+    /// categorical palette for a white surface, blue first.
+    private static let chartSliceColors: [Color] = [
+        Color(hex: "#257de0"), Color(hex: "#f47230"), Color(hex: "#00b894"),
+        Color(hex: "#f2a600"), Color(hex: "#ee7fac"), Color(hex: "#008a17"),
+    ]
+    /// Axis lines stay quiet so the data stands out.
+    private static let chartAxisColor = Color(hex: "#C9CED8")
+    private static let chartSecondaryTextColor = Color(hex: "#56647A")
+    private static let chartLabelFontSize: CGFloat = 12
+
+    private func chartText(_ words: String, isStrong: Bool = false) -> Text {
+        Text(words)
+            .font(.system(size: Self.chartLabelFontSize, weight: isStrong ? .semibold : .regular, design: .rounded))
+            .foregroundColor(isStrong ? Self.boardInkColor : Self.chartSecondaryTextColor)
+    }
+
+    private func drawChart(
+        kind: ScreenDrawingChartKind,
+        rect: CGRect,
+        items: [ScreenDrawingChartItem],
+        unit: String?,
+        inkColor: Color,
+        revealProgress: Double,
+        in graphicsContext: GraphicsContext
+    ) {
+        switch kind {
+        case .bar:
+            drawBarChart(rect: rect, items: items, unit: unit, inkColor: inkColor, revealProgress: revealProgress, in: graphicsContext)
+        case .line:
+            drawLineChart(rect: rect, items: items, unit: unit, inkColor: inkColor, revealProgress: revealProgress, in: graphicsContext)
+        case .pie:
+            drawPieChart(rect: rect, items: items, revealProgress: revealProgress, in: graphicsContext)
+        }
+    }
+
+    private func drawChartBaseline(under plotRect: CGRect, revealProgress: Double, in graphicsContext: GraphicsContext) {
+        var baselinePath = Path()
+        baselinePath.move(to: CGPoint(x: plotRect.minX, y: plotRect.maxY))
+        baselinePath.addLine(to: CGPoint(x: plotRect.minX + plotRect.width * CGFloat(min(1, revealProgress * 4)), y: plotRect.maxY))
+        graphicsContext.stroke(baselinePath, with: .color(Self.chartAxisColor), lineWidth: 1)
+    }
+
+    /// Bars grow from the baseline one after another; each gets its number
+    /// on top once it's full height, and its name underneath.
+    private func drawBarChart(
+        rect: CGRect,
+        items: [ScreenDrawingChartItem],
+        unit: String?,
+        inkColor: Color,
+        revealProgress: Double,
+        in graphicsContext: GraphicsContext
+    ) {
+        let plotRect = ScreenDrawingChartLayout.plotRect(in: rect)
+        drawChartBaseline(under: plotRect, revealProgress: revealProgress, in: graphicsContext)
+        let barFrames = ScreenDrawingChartLayout.barFrames(for: items.map(\.value), in: rect)
+        for (barIndex, barFrame) in barFrames.enumerated() {
+            let barProgress = ScreenDrawingChartLayout.pieceProgress(index: barIndex, count: barFrames.count, revealProgress: revealProgress)
+            guard barProgress > 0 else { continue }
+            // Ease out, so each bar slows as it reaches its height.
+            let easedBarProgress = 1 - pow(1 - barProgress, 3)
+            let grownHeight = barFrame.height * CGFloat(easedBarProgress)
+            let grownBarFrame = CGRect(x: barFrame.minX, y: barFrame.maxY - grownHeight, width: barFrame.width, height: grownHeight)
+            if grownHeight > 0.5 {
+                // Rounded only at the top: the bottom sits on the baseline.
+                let cornerRadius = min(4, grownHeight / 2, barFrame.width / 2)
+                graphicsContext.fill(
+                    Path(roundedRect: grownBarFrame, cornerRadii: RectangleCornerRadii(
+                        topLeading: cornerRadius, bottomLeading: 0, bottomTrailing: 0, topTrailing: cornerRadius
+                    )),
+                    with: .color(inkColor)
+                )
+            }
+            var labelContext = graphicsContext
+            labelContext.opacity *= min(1, barProgress * 2)
+            labelContext.draw(
+                chartText(items[barIndex].label),
+                at: CGPoint(x: barFrame.midX, y: plotRect.maxY + 5),
+                anchor: .top
+            )
+            if barProgress >= 1 {
+                graphicsContext.draw(
+                    chartText(ScreenDrawingChartLayout.valueText(items[barIndex].value, unit: unit), isStrong: true),
+                    at: CGPoint(x: barFrame.midX, y: barFrame.minY - 4),
+                    anchor: .bottom
+                )
+            }
+        }
+    }
+
+    /// The line is drawn left to right; dots appear as the pen passes
+    /// them. Only the first and last values are written, to keep it calm.
+    private func drawLineChart(
+        rect: CGRect,
+        items: [ScreenDrawingChartItem],
+        unit: String?,
+        inkColor: Color,
+        revealProgress: Double,
+        in graphicsContext: GraphicsContext
+    ) {
+        let plotRect = ScreenDrawingChartLayout.plotRect(in: rect)
+        drawChartBaseline(under: plotRect, revealProgress: revealProgress, in: graphicsContext)
+        let linePoints = ScreenDrawingChartLayout.linePoints(for: items.map(\.value), in: rect)
+        guard let firstPoint = linePoints.first else { return }
+        var linePath = Path()
+        linePath.move(to: firstPoint)
+        for linePoint in linePoints.dropFirst() {
+            linePath.addLine(to: linePoint)
+        }
+        graphicsContext.stroke(
+            linePath.trimmedPath(from: 0, to: revealProgress),
+            with: .color(inkColor),
+            style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round)
+        )
+        let showsEveryName = linePoints.count <= 8
+        for (pointIndex, linePoint) in linePoints.enumerated() {
+            let pointFraction = linePoints.count == 1 ? 0 : Double(pointIndex) / Double(linePoints.count - 1)
+            guard revealProgress >= pointFraction else { continue }
+            let markerRadius: CGFloat = 4.5
+            let markerRect = CGRect(x: linePoint.x - markerRadius, y: linePoint.y - markerRadius, width: markerRadius * 2, height: markerRadius * 2)
+            graphicsContext.fill(Path(ellipseIn: markerRect.insetBy(dx: -2, dy: -2)), with: .color(.white))
+            graphicsContext.fill(Path(ellipseIn: markerRect), with: .color(inkColor))
+            let isFirstOrLast = pointIndex == 0 || pointIndex == linePoints.count - 1
+            if showsEveryName || isFirstOrLast {
+                graphicsContext.draw(chartText(items[pointIndex].label), at: CGPoint(x: linePoint.x, y: plotRect.maxY + 5), anchor: .top)
+            }
+            if isFirstOrLast {
+                graphicsContext.draw(
+                    chartText(ScreenDrawingChartLayout.valueText(items[pointIndex].value, unit: unit), isStrong: true),
+                    at: CGPoint(x: linePoint.x, y: linePoint.y - 9),
+                    anchor: .bottom
+                )
+            }
+        }
+    }
+
+    /// The pie sweeps round clockwise from 12 o'clock; each slice gets its
+    /// name and share once it is complete. A thin white gap parts slices.
+    private func drawPieChart(
+        rect: CGRect,
+        items: [ScreenDrawingChartItem],
+        revealProgress: Double,
+        in graphicsContext: GraphicsContext
+    ) {
+        let pieItems = ScreenDrawingChartLayout.foldedPieItems(items)
+        let sliceAngles = ScreenDrawingChartLayout.pieSliceAngles(for: pieItems.map(\.value))
+        let pieCircle = ScreenDrawingChartLayout.pieCircle(in: rect)
+        let sweptAngle = -Double.pi / 2 + revealProgress * 2 * Double.pi
+        let pieTotal = pieItems.reduce(0) { $0 + max(0, $1.value) }
+        for (sliceIndex, sliceAngle) in sliceAngles.enumerated() {
+            let visibleEnd = min(sliceAngle.end, sweptAngle)
+            guard visibleEnd > sliceAngle.start else { continue }
+            var slicePath = Path()
+            slicePath.move(to: pieCircle.center)
+            slicePath.addArc(
+                center: pieCircle.center,
+                radius: pieCircle.radius,
+                startAngle: .radians(sliceAngle.start),
+                endAngle: .radians(visibleEnd),
+                clockwise: false
+            )
+            slicePath.closeSubpath()
+            let sliceColor = Self.chartSliceColors[sliceIndex % Self.chartSliceColors.count]
+            graphicsContext.fill(slicePath, with: .color(sliceColor))
+            graphicsContext.stroke(slicePath, with: .color(.white), lineWidth: 2)
+
+            guard sweptAngle >= sliceAngle.end, pieTotal > 0 else { continue }
+            let middleAngle = (sliceAngle.start + sliceAngle.end) / 2
+            let labelPoint = CGPoint(
+                x: pieCircle.center.x + CGFloat(cos(middleAngle)) * (pieCircle.radius + 10),
+                y: pieCircle.center.y + CGFloat(sin(middleAngle)) * (pieCircle.radius + 10)
+            )
+            let sharePercent = (max(0, pieItems[sliceIndex].value) / pieTotal * 100).rounded()
+            graphicsContext.draw(
+                chartText("\(pieItems[sliceIndex].label) \(Int(sharePercent))%", isStrong: true),
+                at: labelPoint,
+                anchor: cos(middleAngle) >= 0 ? .leading : .trailing
+            )
+        }
+    }
+
+    /// A compare table: a header row on a pale wash of the ink, then rows
+    /// written in one after another with quiet rules between them. Cells
+    /// that say yes or no become a green check or a red cross.
+    private func drawTable(rect: CGRect, rows: [[String]], inkColor: Color, revealProgress: Double, in graphicsContext: GraphicsContext) {
+        let rowFrames = ScreenDrawingChartLayout.tableRowFrames(rowCount: rows.count, in: rect)
+        let columnCount = max(1, rows.map(\.count).max() ?? 1)
+        let columnWidth = rect.width / CGFloat(columnCount)
+        for (rowIndex, rowFrame) in rowFrames.enumerated() {
+            let rowProgress = ScreenDrawingChartLayout.pieceProgress(index: rowIndex, count: rowFrames.count, revealProgress: revealProgress)
+            guard rowProgress > 0 else { continue }
+            let isHeaderRow = rowIndex == 0 && rows.count > 1
+            if isHeaderRow {
+                graphicsContext.fill(
+                    Path(roundedRect: rowFrame.insetBy(dx: 0, dy: 3), cornerRadius: 8, style: .continuous),
+                    with: .color(inkColor.opacity(0.12 * rowProgress))
+                )
+            } else if rowIndex < rowFrames.count - 1 {
+                var rulePath = Path()
+                rulePath.move(to: CGPoint(x: rowFrame.minX, y: rowFrame.maxY))
+                rulePath.addLine(to: CGPoint(x: rowFrame.minX + rowFrame.width * CGFloat(rowProgress), y: rowFrame.maxY))
+                graphicsContext.stroke(rulePath, with: .color(Self.chartAxisColor), lineWidth: 1)
+            }
+            var rowContext = graphicsContext
+            rowContext.opacity *= rowProgress
+            for (columnIndex, cellText) in rows[rowIndex].enumerated() {
+                let cellFrame = CGRect(
+                    x: rowFrame.minX + columnWidth * CGFloat(columnIndex),
+                    y: rowFrame.minY,
+                    width: columnWidth,
+                    height: rowFrame.height
+                ).insetBy(dx: 10, dy: 2)
+                let cellAnswer = ScreenDrawingChartLayout.yesOrNoAnswer(in: cellText)
+                let cellWords: Text
+                if let cellAnswer {
+                    cellWords = Text(cellAnswer ? "✓" : "✗")
+                        .font(.system(size: 17, weight: .bold, design: .rounded))
+                        .foregroundColor(cellAnswer ? Color(hex: "#008a17") : Color(hex: "#dc3c3d"))
+                } else {
+                    cellWords = Text(cellText)
+                        .font(.system(size: 14, weight: isHeaderRow ? .semibold : .regular, design: .rounded))
+                        .foregroundColor(Self.boardInkColor)
+                }
+                let resolvedCellWords = rowContext.resolve(cellWords)
+                let measuredCellSize = resolvedCellWords.measure(in: cellFrame.size)
+                rowContext.draw(
+                    resolvedCellWords,
+                    in: CGRect(
+                        x: cellFrame.minX,
+                        y: cellFrame.midY - measuredCellSize.height / 2,
+                        width: cellFrame.width,
+                        height: min(cellFrame.height, measuredCellSize.height)
+                    )
+                )
+            }
+        }
+    }
+
+    /// A formula in a serif face, superscripts and subscripts raised and
+    /// lowered, written in from left to right.
+    private func drawFormula(_ formulaText: String, centeredOn center: CGPoint, fontSize: CGFloat, revealProgress: Double, in graphicsContext: GraphicsContext) {
+        let formulaPieces = ScreenDrawingFormulaText.pieces(from: formulaText)
+        var formulaWords = Text("")
+        for formulaPiece in formulaPieces {
+            switch formulaPiece.position {
+            case .normal:
+                formulaWords = formulaWords + Text(formulaPiece.text).font(.system(size: fontSize, design: .serif))
+            case .superscript:
+                formulaWords = formulaWords + Text(formulaPiece.text)
+                    .font(.system(size: fontSize * 0.62, design: .serif))
+                    .baselineOffset(fontSize * 0.42)
+            case .subscript:
+                formulaWords = formulaWords + Text(formulaPiece.text)
+                    .font(.system(size: fontSize * 0.62, design: .serif))
+                    .baselineOffset(-fontSize * 0.18)
+            }
+        }
+        let resolvedFormula = graphicsContext.resolve(formulaWords.foregroundColor(Self.boardInkColor))
+        let measuredFormulaSize = resolvedFormula.measure(in: CGSize(width: 2_000, height: 400))
+        let formulaRect = CGRect(
+            x: center.x - measuredFormulaSize.width / 2,
+            y: center.y - measuredFormulaSize.height / 2,
+            width: measuredFormulaSize.width,
+            height: measuredFormulaSize.height
+        )
+        var formulaContext = graphicsContext
+        formulaContext.clip(to: Path(CGRect(
+            x: formulaRect.minX - 4,
+            y: formulaRect.minY - fontSize,
+            width: (formulaRect.width + 8) * CGFloat(revealProgress),
+            height: formulaRect.height + fontSize * 2
+        )))
+        formulaContext.draw(resolvedFormula, in: formulaRect)
     }
 
     private static let boardNodeFontSize: CGFloat = 16

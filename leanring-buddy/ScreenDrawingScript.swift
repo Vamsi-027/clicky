@@ -116,6 +116,15 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
     /// (screenshot pixels, like ring), which is ringed. Ties the idea to
     /// the user's own app.
     case boardTie(name: String, x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat, label: String?)
+    /// Whiteboard: a bar, line or pie chart of labeled numbers, drawn piece
+    /// by piece, in a grid cell or across the whole board. Opens a board
+    /// (titled `title`) when none is open.
+    case boardChart(kind: ScreenDrawingChartKind, title: String?, items: [ScreenDrawingChartItem], unit: String?, column: Int?, row: Int?)
+    /// Whiteboard: a table written row by row; the first row is the header.
+    case boardTable(rows: [[String]], column: Int?, row: Int?)
+    /// Whiteboard: a formula set neatly ("a^2 + b^2 = c^2"), centered on
+    /// `x`, `y` (board units) or its cell, else the board's middle.
+    case boardFormula(text: String, x: CGFloat?, y: CGFloat?, column: Int?, row: Int?)
     /// Whiteboard: marks after this go back on the screenshot.
     case endBoard
 
@@ -126,7 +135,8 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
             return false
         case .point, .ring, .highlight, .underline, .arrow, .label, .stepNumber,
              .frame, .trace, .write, .sticky, .check, .cross, .spotlight, .clickTarget,
-             .board, .boardNode, .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardTie:
+             .board, .boardNode, .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardTie,
+             .boardChart, .boardTable, .boardFormula:
             return true
         }
     }
@@ -183,7 +193,7 @@ nonisolated struct ScreenDrawingMarkOptions: Equatable, Sendable {
     static let boardGridArgumentNames: Set<String> = ["cols", "columns", "rows", "col", "column", "row"]
     /// Whiteboard box words read by name (`node("db", "Orders", shape:
     /// "database", icon: "lock")`).
-    static let boardTextArgumentNames: Set<String> = ["shape", "kind", "style", "icon"]
+    static let boardTextArgumentNames: Set<String> = ["shape", "kind", "style", "icon", "unit", "units"]
 }
 
 /// One argument of a call line: a number, or text (quoted or a bare word).
@@ -266,7 +276,12 @@ nonisolated enum ScreenDrawingLineParser {
                 let optionText = namedArgument.argument.textValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !optionText.isEmpty {
                     // "shape", "kind" and "style" all mean the box's shape.
-                    boardTextOptions[argumentName == "icon" ? "icon" : "shape"] = optionText
+                    // A chart's unit ("%", "$", "GB") is read the same way.
+                    switch argumentName {
+                    case "icon": boardTextOptions["icon"] = optionText
+                    case "unit", "units": boardTextOptions["unit"] = optionText
+                    default: boardTextOptions["shape"] = optionText
+                    }
                 }
                 continue
             }
@@ -536,6 +551,48 @@ nonisolated enum ScreenDrawingLineParser {
             guard let x = number(at: 0), let y = number(at: 1),
                   let width = number(at: 2), width > 0 else { return nil }
             return .underline(x: x, y: y, width: width)
+
+        case "bars", "bar", "barchart", "columns", "trend", "linechart", "plot", "graph", "pie", "piechart", "donut":
+            let chartKind: ScreenDrawingChartKind
+            switch functionName.lowercased() {
+            case "trend", "linechart", "plot", "graph": chartKind = .line
+            case "pie", "piechart", "donut": chartKind = .pie
+            default: chartKind = .bar
+            }
+            let titleAndItems = ScreenDrawingChartArguments.titleAndItems(from: arguments)
+            guard !titleAndItems.items.isEmpty else { return nil }
+            return .boardChart(
+                kind: chartKind,
+                title: titleAndItems.title,
+                items: titleAndItems.items,
+                unit: boardTextOptions["unit"],
+                column: boardGridNumbers["column"],
+                row: boardGridNumbers["row"]
+            )
+
+        case "table", "compare", "versus":
+            let tableRows = ScreenDrawingChartArguments.tableRows(from: arguments)
+            guard !tableRows.isEmpty else { return nil }
+            return .boardTable(rows: tableRows, column: boardGridNumbers["column"], row: boardGridNumbers["row"])
+
+        case "formula", "math", "equation":
+            // formula("E = mc^2") or formula(300, 120, "E = mc^2").
+            let formulaX = number(at: 0)
+            let formulaY = formulaX == nil ? nil : number(at: 1)
+            let formulaTextIndex = formulaY == nil ? 0 : 2
+            guard formulaTextIndex < arguments.count else { return nil }
+            let formulaText = arguments[formulaTextIndex...]
+                .map(\.textValue)
+                .joined(separator: ", ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !formulaText.isEmpty else { return nil }
+            return .boardFormula(
+                text: formulaText,
+                x: formulaY == nil ? nil : formulaX,
+                y: formulaY,
+                column: boardGridNumbers["column"],
+                row: boardGridNumbers["row"]
+            )
 
         case "group", "cluster", "area":
             // group("your Mac", "browser", "dns"): the area's name, then

@@ -405,6 +405,16 @@ final class ScreenDrawingConductor {
                     }
                 }
             ))
+        case .boardChart(_, let chartTitle, _, _, _, _) where activeBoardLayout == nil:
+            // A chart needs a board: open one named after the chart.
+            await placeAndAddMark(for: .board(title: chartTitle), markOptions: ScreenDrawingMarkOptions())
+            await placeAndAddMark(for: command, markOptions: markOptions)
+        case .boardTable where activeBoardLayout == nil:
+            await placeAndAddMark(for: .board(title: nil), markOptions: ScreenDrawingMarkOptions())
+            await placeAndAddMark(for: command, markOptions: markOptions)
+        case .boardFormula where activeBoardLayout == nil:
+            await placeAndAddMark(for: .board(title: nil), markOptions: ScreenDrawingMarkOptions())
+            await placeAndAddMark(for: command, markOptions: markOptions)
         case .boardFlow(let fromName, let toName, _) where activeBoardLayout != nil && !hasBoardLink(between: fromName, and: toName):
             // Something can only flow along a line: draw it first.
             await placeAndAddMark(for: .boardLink(fromName: fromName, toName: toName, label: nil), markOptions: markOptions)
@@ -700,6 +710,17 @@ final class ScreenDrawingConductor {
             return ScreenDrawingFlowTiming.boxGlowDurationInSeconds
         case .tie:
             return 1.1
+        case .chart(let kind, _, let items, _):
+            // Each bar or slice gets its own beat; a line is one stroke.
+            switch kind {
+            case .bar: return min(4, 0.4 + 0.35 * Double(items.count))
+            case .pie: return min(3.5, 0.4 + 0.4 * Double(min(items.count, 6)))
+            case .line: return min(3, 1 + 0.15 * Double(items.count))
+            }
+        case .table(_, let rows):
+            return min(4.5, 0.6 * Double(rows.count))
+        case .formula(_, let text, _):
+            return min(2.5, max(0.8, 0.05 * Double(text.count)))
         }
     }
 
@@ -744,7 +765,8 @@ final class ScreenDrawingConductor {
             return placeMarkOnBoard(for: command, boardLayout: activeBoardLayout)
         }
         switch command {
-        case .boardNode, .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardTie:
+        case .boardNode, .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardTie,
+             .boardChart, .boardTable, .boardFormula:
             print("✏️ Screen drawing: a whiteboard line outside a board was skipped")
             return nil
         default:
@@ -874,7 +896,8 @@ final class ScreenDrawingConductor {
 
         case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
              .waitForUser, .finishWalkthrough, .board, .boardNode, .endBoard,
-             .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardTie:
+             .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardTie,
+             .boardChart, .boardTable, .boardFormula:
             return nil
         }
     }
@@ -1059,6 +1082,31 @@ final class ScreenDrawingConductor {
         case .boardFocus(let name):
             guard let focusedBox = boardBoxFrame(named: name) else { return nil }
             return boardMark(.boxGlow(rect: focusedBox.frame))
+        case .boardChart(let kind, _, let items, let unit, let column, let row):
+            let chartArea = ScreenDrawingChartLayout.areaInBoardUnits(
+                column: column, row: row,
+                columnCount: activeBoardGrid.columnCount, rowCount: activeBoardGrid.rowCount
+            )
+            return boardMark(.chart(kind: kind, rect: boardLayout.appKitRect(forBoardUnitRect: chartArea), items: items, unit: unit))
+        case .boardTable(let rows, let column, let row):
+            let tableArea = ScreenDrawingChartLayout.areaInBoardUnits(
+                column: column, row: row,
+                columnCount: activeBoardGrid.columnCount, rowCount: activeBoardGrid.rowCount
+            )
+            return boardMark(.table(rect: boardLayout.appKitRect(forBoardUnitRect: tableArea), rows: rows))
+        case .boardFormula(let text, let x, let y, let column, let row):
+            let formulaCenter: CGPoint
+            if let x, let y {
+                formulaCenter = boardPoint(x, y)
+            } else {
+                let formulaArea = ScreenDrawingChartLayout.areaInBoardUnits(
+                    column: column, row: row,
+                    columnCount: activeBoardGrid.columnCount, rowCount: activeBoardGrid.rowCount
+                )
+                formulaCenter = boardPoint(formulaArea.midX, formulaArea.midY)
+            }
+            // The formula shrinks with the board on a small display.
+            return boardMark(.formula(center: formulaCenter, text: text, fontSize: 28 * boardLayout.pointsPerUnit))
         case .clickTarget:
             // Nothing on a board can be clicked.
             print("✏️ Screen drawing: target(...) on a board was skipped")
