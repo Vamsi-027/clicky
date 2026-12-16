@@ -214,19 +214,28 @@ struct TaskRecordingPanelView: View {
     }
 }
 
-/// "● Watching · 3 steps   Say "done" when you're finished   Cancel  Done"
+/// The teaching pill, in Clicky's own look: the eyed triangle glances up
+/// each time a step is recorded (once, no loop), a hand-lettered
+/// "Clicky is watching" with a steady red dot and the step count, and the
+/// last thing Clicky heard written in its own hand.
 private struct TaskRecordingPillView: View {
     @ObservedObject var panelState: TaskRecordingPanelState
-    @State private var isDotDimmed = false
+
+    @State private var isMascotGlancingUp = false
+    @State private var mascotGlanceResetTask: Task<Void, Never>?
 
     private var stepCountText: String {
-        panelState.recordedEventCount == 1 ? "1 step" : "\(panelState.recordedEventCount) steps"
+        switch panelState.recordedEventCount {
+        case 0:
+            return "no steps yet"
+        case 1:
+            return "1 step"
+        default:
+            return "\(panelState.recordedEventCount) steps"
+        }
     }
 
     private var pillHintText: String {
-        if let lastHeardNoteText = panelState.lastHeardNoteText {
-            return "Noted: \u{201C}\(lastHeardNoteText)\u{201D}"
-        }
         if panelState.isListeningForNarration {
             return "Talk me through it. Say \u{201C}done\u{201D} at the end"
         }
@@ -234,23 +243,45 @@ private struct TaskRecordingPillView: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(Color(hex: "#E5484D"))
-                .frame(width: 8, height: 8)
-                .opacity(isDotDimmed ? 0.35 : 1)
-                .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: isDotDimmed)
-                .onAppear { isDotDimmed = true }
+        HStack(spacing: 12) {
+            ClickyMascotFace(markSize: 26, isLookingUp: isMascotGlancingUp)
+                .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Clicky is watching · \(stepCountText)")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(ClickyPanelStyle.primaryText)
-                Text(pillHintText)
-                    .font(.system(size: 11))
-                    .foregroundColor(panelState.lastHeardNoteText == nil ? ClickyPanelStyle.tertiaryText : ClickyPanelStyle.secondaryText)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Clicky is watching")
+                        .font(ClickyFonts.display(size: 15))
+                        .foregroundColor(ClickyPanelStyle.primaryText)
+                        .lineLimit(1)
+                    HStack(alignment: .center, spacing: 5) {
+                        // A steady red dot, like macOS's own recording
+                        // indicator: the count changing is the sign of
+                        // life, not a pulse.
+                        Circle()
+                            .fill(ClickyPanelStyle.errorText)
+                            .frame(width: 7, height: 7)
+                            .accessibilityLabel("Recording")
+                        Text(stepCountText)
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundColor(ClickyPanelStyle.tertiaryText)
+                    }
+                }
+
+                if let lastHeardNoteText = panelState.lastHeardNoteText {
+                    // Clicky can't say "got it" out loud while it listens
+                    // (it would hear itself), so it writes it in its own hand.
+                    Text("Noted: \u{201C}\(lastHeardNoteText)\u{201D}")
+                        .font(ClickyFonts.spoken(size: 12))
+                        .foregroundColor(ClickyPanelStyle.brandBlueForText)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                } else {
+                    Text(pillHintText)
+                        .font(.system(size: 12))
+                        .foregroundColor(ClickyPanelStyle.tertiaryText)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
             }
 
             Spacer(minLength: 12)
@@ -262,10 +293,28 @@ private struct TaskRecordingPillView: View {
                 panelState.onStopRecordingPressed?()
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .frame(width: 400)
+        .padding(.leading, 14)
+        .padding(.trailing, 12)
+        .padding(.vertical, 11)
+        .frame(width: 440)
         .clickyLightSurface()
+        .onChange(of: panelState.recordedEventCount) { previousCount, newCount in
+            if newCount > previousCount {
+                glanceUpOnceForNewStep()
+            }
+        }
+    }
+
+    /// Clicky looks up at the screen for a moment when it notes a step,
+    /// then back. One glance per step, never a repeating animation.
+    private func glanceUpOnceForNewStep() {
+        isMascotGlancingUp = true
+        mascotGlanceResetTask?.cancel()
+        mascotGlanceResetTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard !Task.isCancelled else { return }
+            isMascotGlancingUp = false
+        }
     }
 }
 
@@ -275,9 +324,15 @@ private struct TaskRecordingReviewCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Save this task")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(ClickyPanelStyle.primaryText)
+                HStack(alignment: .center, spacing: 9) {
+                    // Looks up while it tidies the steps, back at you
+                    // once they're ready to check.
+                    ClickyMascotFace(markSize: 22, isLookingUp: panelState.isCleaningUpSteps)
+                        .accessibilityHidden(true)
+                    Text("Save this task")
+                        .font(ClickyFonts.display(size: 17))
+                        .foregroundColor(ClickyPanelStyle.primaryText)
+                }
 
                 TextField("Task name", text: $panelState.taskName)
                     .textFieldStyle(.plain)
@@ -339,10 +394,7 @@ private struct TaskRecordingReviewCardView: View {
 
             ClickyStripActionBar {
                 if panelState.isCleaningUpSteps {
-                    ProgressView()
-                        .controlSize(.small)
-                        .scaleEffect(0.7)
-                        .frame(width: 14, height: 14)
+                    ClickyPenLoopLoader(loaderDiameter: 16)
                     ClickyStripHintText(text: "Tidying up the steps…")
                 } else if let cleanUpProblemText = panelState.cleanUpProblemText {
                     ClickyStripHintText(text: cleanUpProblemText)

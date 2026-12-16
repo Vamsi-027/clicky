@@ -58,6 +58,9 @@ final class CompanionManager: ObservableObject {
     /// loading. Shown on the tour card while it downloads (about 330 MB).
     @Published private(set) var isVoiceReadyToSpeak = false
 
+    /// Where the voice download stands, for the tour's download bar.
+    @Published private(set) var voicePreparationState: BuddySpeechPreparationState = .notStarted
+
     let buddyDictationManager = BuddyDictationManager()
     let globalPushToTalkShortcutMonitor = GlobalPushToTalkShortcutMonitor()
     let overlayWindowManager = OverlayWindowManager()
@@ -108,7 +111,10 @@ final class CompanionManager: ObservableObject {
 
     private static func loadSelectedChatProviderKind() -> BuddyChatProviderKind {
         guard let savedRawValue = UserDefaults.standard.string(forKey: selectedChatProviderKindUserDefaultsKey),
-              let savedProviderKind = BuddyChatProviderKind(rawValue: savedRawValue) else {
+              let savedProviderKind = BuddyChatProviderKind(rawValue: savedRawValue),
+              // Someone who had picked the Clicky Worker before it left the
+              // menu moves to the default instead of a choice they can't see.
+              BuddyChatProviderKind.choicesShownInAnswersFromMenu.contains(savedProviderKind) else {
             return BuddyChatProviderKind.defaultProviderKind
         }
         return savedProviderKind
@@ -263,6 +269,18 @@ final class CompanionManager: ObservableObject {
     private var currentResponseTask: Task<Void, Never>?
 
     private var shortcutTransitionCancellable: AnyCancellable?
+    private var dictationKeyboardEventCancellable: AnyCancellable?
+    private lazy var dictationKeyStateMachine = DictationKeyStateMachine(keyOption: dictationKeyOption)
+    /// The field the text cursor was in when dictation started, read in
+    /// the background (Accessibility can be slow in some apps).
+    private var dictationFocusedFieldTask: Task<FocusedTextFieldInfo?, Never>?
+    /// Finding and pressing a Reply button before writing.
+    private var replyBoxOpeningTask: Task<Void, Never>?
+    private var pendingDictationStartTask: Task<Void, Never>?
+    /// Writing the text (AI polish or "write it for me").
+    private var dictationTextWritingTask: Task<Void, Never>?
+    /// Ends a forgotten hands-free dictation.
+    private var handsFreeDictationTimeLimitTask: Task<Void, Never>?
     private var voiceStateCancellable: AnyCancellable?
     private var audioPowerCancellable: AnyCancellable?
     private var accessibilityCheckTimer: Timer?
@@ -368,7 +386,16 @@ final class CompanionManager: ObservableObject {
     /// The recording pill and the review card.
     let taskRecordingPanelManager = TaskRecordingPanelManager()
     /// True while Clicky is watching; the panel's row shows Stop then.
-    @Published private(set) var isRecordingTask: Bool = false
+    @Published private(set) var isRecordingTask: Bool = false {
+        didSet {
+            // A replay would talk over the recording, so the "Your tasks"
+            // card greys out Replay while Clicky watches.
+            savedTasksListPanelManager.setReplayAvailable(!isRecordingTask)
+        }
+    }
+    /// The "Your tasks" card (Show me once, part 4). See SavedTasksList.swift.
+    let savedTasksListPanelManager = SavedTasksListPanelManager()
+    private var hasWiredSavedTasksListCallbacks = false
 
     private static let playDrawingSoundsUserDefaultsKey = "playDrawingSounds"
 
@@ -380,6 +407,91 @@ final class CompanionManager: ObservableObject {
         isPlayingDrawingSounds = isEnabled
         UserDefaults.standard.set(isEnabled, forKey: Self.playDrawingSoundsUserDefaultsKey)
     }
+
+    // MARK: Do it for me settings (ComputerActions.swift)
+
+    private static let allowActingInAppsUserDefaultsKey = "allowClickyToUseApps"
+
+    /// On by default: "search for the Dune trailer and play it" makes
+    /// Clicky click and type in the user's apps. Off: such requests are
+    /// answered out loud like any question.
+    @Published private(set) var isActingInAppsAllowed: Bool =
+        UserDefaults.standard.object(forKey: CompanionManager.allowActingInAppsUserDefaultsKey) as? Bool ?? true
+
+    func setActingInAppsAllowed(_ isEnabled: Bool) {
+        isActingInAppsAllowed = isEnabled
+        UserDefaults.standard.set(isEnabled, forKey: Self.allowActingInAppsUserDefaultsKey)
+        if !isEnabled {
+            stopComputerActionRun(reason: "turned off in the panel", spokenGoodbye: nil)
+        }
+    }
+
+    /// The request Clicky is carrying out in the user's apps, if any.
+    private var activeComputerActionRun: ComputerActionRun?
+    /// The pill at the top of the screen with Stop / Do it.
+    private let computerActionPanelManager = ComputerActionPanelManager()
+    /// Escape stops a run.
+    private var computerActionEscapeKeyMonitor: Any?
+
+    // MARK: Dictation settings (DictationAnywhere.swift)
+
+    /// Which key types what you say into any text field. Right Option by
+    /// default; Off turns dictation off.
+    @Published private(set) var dictationKeyOption: DictationKeyOption =
+        UserDefaults.standard.string(forKey: DictationKeyOption.userDefaultsKey)
+            .flatMap(DictationKeyOption.init(rawValue:)) ?? DictationKeyOption.defaultOption
+
+    func setDictationKeyOption(_ newDictationKeyOption: DictationKeyOption) {
+        cancelDictationIntoField(reasonForLogs: "dictation key changed")
+        dictationKeyOption = newDictationKeyOption
+        dictationKeyStateMachine = DictationKeyStateMachine(keyOption: newDictationKeyOption)
+        UserDefaults.standard.set(newDictationKeyOption.rawValue, forKey: DictationKeyOption.userDefaultsKey)
+    }
+
+    private static let polishDictationWithAIUserDefaultsKey = "polishDictationWithAI"
+
+    /// Off by default: plain dictation is cleaned up on the Mac only. On:
+    /// the words also go to the chosen model (text only) to fix grammar
+    /// and drop false starts before they are typed.
+    @Published private(set) var isPolishingDictationWithAI: Bool =
+        UserDefaults.standard.bool(forKey: CompanionManager.polishDictationWithAIUserDefaultsKey)
+
+    func setPolishingDictationWithAI(_ isEnabled: Bool) {
+        isPolishingDictationWithAI = isEnabled
+        UserDefaults.standard.set(isEnabled, forKey: Self.polishDictationWithAIUserDefaultsKey)
+    }
+
+    /// True from the moment the dictation key starts listening until the
+    /// text is typed (or the dictation is dropped).
+    @Published private(set) var isDictatingIntoField: Bool = false
+
+    // MARK: - Typed Questions And Chat History (state)
+
+    /// Every question and answer, spoken or typed, shown at the top of the
+    /// menu bar panel. Text only, kept on this Mac. See CompanionChatHistory.swift.
+    let companionChatHistory = CompanionChatHistoryStore()
+
+    /// Bumped to put the cursor in the panel's typing box (a double tap of
+    /// the left Control key). See TypedQuestionCard.swift.
+    @Published private(set) var typedQuestionFieldFocusRequestCount: Int = 0
+
+    private var leftControlDoubleTapCancellable: AnyCancellable?
+
+    private static let speakTypedAnswersUserDefaultsKey = "speakTypedAnswersAloud"
+
+    /// Off by default: typing usually means Clicky shouldn't talk (a
+    /// meeting, a call), so typed answers only show in the panel. Spoken
+    /// questions are always answered out loud.
+    @Published private(set) var isSpeakingTypedAnswers: Bool =
+        UserDefaults.standard.bool(forKey: CompanionManager.speakTypedAnswersUserDefaultsKey)
+
+    /// True from a typed question until the next push-to-talk press.
+    private var lastQuestionWasTyped: Bool = false
+
+    /// Which page the menu bar panel shows: the chat (always what opens
+    /// when the icon is clicked) or Settings, which slides in over it.
+    /// MenuBarPanelManager puts it back to the chat when the panel closes.
+    @Published var menuBarPanelPage: MenuBarPanelPage = .chat
 
     /// The highlight drawn during the last push-to-talk, waiting for its
     /// transcript. Nil when the mouse barely moved (a normal question).
@@ -494,6 +606,8 @@ final class CompanionManager: ObservableObject {
             // pointer in macOS, so they don't hide the blue cursor either.
             let shortcutModifiers: NSEvent.ModifierFlags = [.command, .control]
             guard keyDownEvent.modifierFlags.intersection(shortcutModifiers).isEmpty else { return }
+            // Keys Clicky presses itself while acting in an app don't count.
+            guard keyDownEvent.cgEvent?.getIntegerValueField(.eventSourceUserData) != ComputerActionPerformer.syntheticEventTag else { return }
             guard let self, !self.isSystemPointerHiddenWhileTyping else { return }
             self.isSystemPointerHiddenWhileTyping = true
         }) {
@@ -683,8 +797,10 @@ final class CompanionManager: ObservableObject {
         bindVoiceStateObservation()
         bindAudioPowerLevel()
         bindShortcutTransitions()
+        bindDictationKeyboardEvents()
         bindChatGPTSignInStateObservation()
         startFollowingSystemPointerHiding()
+        bindLeftControlDoubleTaps()
         // Eagerly touch the Worker client so its TLS warmup handshake
         // completes before the first question. Only needed when the Worker
         // is the selected provider.
@@ -694,6 +810,9 @@ final class CompanionManager: ObservableObject {
 
         // Start loading the on-device voice model now (downloading it on
         // first launch) so the first spoken reply doesn't wait on it.
+        speechSynthesisProvider.onPreparationStateChanged = { [weak self] in
+            self?.mirrorVoicePreparationState()
+        }
         speechSynthesisProvider.prepareInBackground()
 
         // Embed the screen decision example phrases now, right after launch,
@@ -795,11 +914,8 @@ final class CompanionManager: ObservableObject {
         let micAuthStatus = AVCaptureDevice.authorizationStatus(for: .audio)
         hasMicrophonePermission = micAuthStatus == .authorized
 
-        // Checked on the same timer, for the tour card's download note.
-        let voiceIsReadyNow = speechSynthesisProvider.isReadyToSpeak
-        if isVoiceReadyToSpeak != voiceIsReadyNow {
-            isVoiceReadyToSpeak = voiceIsReadyNow
-        }
+        // Also checked on the same timer, in case a change was missed.
+        mirrorVoicePreparationState()
 
         // Debug: log permission state on changes
         if previouslyHadAccessibility != hasAccessibilityPermission
@@ -976,6 +1092,8 @@ final class CompanionManager: ObservableObject {
 
             // Cancel any in-progress response and TTS from a previous utterance
             currentResponseTask?.cancel()
+            companionChatHistory.markUnfinishedAnswersStopped()
+            lastQuestionWasTyped = false
             sentScreenImagesPreviewPanelManager.hidePreviewNow()
             pendingScreenContextSnapshotTask?.cancel()
             pendingScreenContextSnapshotTask = nil
@@ -1012,7 +1130,7 @@ final class CompanionManager: ObservableObject {
                         self?.lastTranscript = finalTranscript
                         print("🗣️ Companion received transcript: \(finalTranscript)")
                         ClickyAnalytics.trackUserMessageSent(transcript: finalTranscript)
-                        self?.sendTranscriptToClaudeWithScreenshot(transcript: finalTranscript)
+                        self?.answerOrWriteIntoFocusedField(transcript: finalTranscript)
                     }
                 )
             }
@@ -1084,6 +1202,1076 @@ final class CompanionManager: ObservableObject {
         case .none:
             break
         }
+    }
+
+    // MARK: - Dictation Into Any Text Field (DictationAnywhere.swift)
+
+    private func bindDictationKeyboardEvents() {
+        dictationKeyboardEventCancellable = globalPushToTalkShortcutMonitor
+            .dictationKeyboardEventPublisher
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] dictationKeyboardEvent in
+                self?.handleDictationKeyboardEvent(dictationKeyboardEvent)
+            }
+    }
+
+    private func handleDictationKeyboardEvent(_ dictationKeyboardEvent: DictationKeyboardEvent) {
+        guard dictationKeyOption != .off else { return }
+
+        let dictationKeyAction = dictationKeyStateMachine.handle(dictationKeyboardEvent)
+        switch dictationKeyAction {
+        case .none:
+            break
+        case .startListening:
+            startDictationIntoField()
+        case .finishListening:
+            finishDictationIntoField(reasonForLogs: "key released")
+        case .cancelListening:
+            cancelDictationIntoField(reasonForLogs: "quick tap or shortcut")
+        case .startHandsFreeListening:
+            print("⌨️ Dictation: hands-free (tap \(dictationKeyOption.spokenOrWrittenName) again to type it)")
+            startDictationIntoField()
+            handsFreeDictationTimeLimitTask?.cancel()
+            handsFreeDictationTimeLimitTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(120))
+                guard !Task.isCancelled, let self, self.dictationKeyStateMachine.isListeningHandsFree else { return }
+                self.dictationKeyStateMachine.reset()
+                self.finishDictationIntoField(reasonForLogs: "hands-free time limit (2 min)")
+            }
+        case .finishHandsFreeListening:
+            handsFreeDictationTimeLimitTask?.cancel()
+            handsFreeDictationTimeLimitTask = nil
+            finishDictationIntoField(reasonForLogs: "hands-free tap")
+        }
+    }
+
+    private func startDictationIntoField() {
+        // Push-to-talk, a walkthrough's voice command or another dictation
+        // already has the microphone.
+        guard !buddyDictationManager.isDictationInProgress else { return }
+        guard !onboardingTour.isBlockingPushToTalk else { return }
+        guard !isRecordingTask else { return }
+
+        dictationTextWritingTask?.cancel()
+        dictationTextWritingTask = nil
+        isDictatingIntoField = true
+
+        // Clicky's voice would be heard and typed.
+        speechSynthesisProvider.stopPlayback()
+
+        // Show the blue cursor's waveform while listening, like push-to-talk.
+        transientHideTask?.cancel()
+        transientHideTask = nil
+        if !isClickyCursorEnabled && !isOverlayVisible {
+            overlayWindowManager.hasShownOverlayBefore = true
+            overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
+            isOverlayVisible = true
+        }
+        isSystemPointerHiddenWhileTyping = false
+
+        dictationFocusedFieldTask = Task.detached(priority: .userInitiated) {
+            FocusedTextFieldReader.readFocusedTextField()
+        }
+
+        pendingDictationStartTask?.cancel()
+        pendingDictationStartTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.buddyDictationManager.startPushToTalkFromKeyboardShortcut(
+                currentDraftText: "",
+                updateDraftText: { _ in },
+                submitDraftText: { [weak self] finalTranscript in
+                    self?.typeDictatedTranscript(finalTranscript)
+                }
+            )
+        }
+    }
+
+    private func finishDictationIntoField(reasonForLogs: String) {
+        guard isDictatingIntoField else { return }
+        pendingDictationStartTask = nil
+        print("⌨️ Dictation: listening ended (\(reasonForLogs))")
+        buddyDictationManager.stopPushToTalkFromKeyboardShortcut()
+        // Nothing heard means no transcript and no callback.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard let self, self.isDictatingIntoField,
+                  !self.buddyDictationManager.isDictationInProgress,
+                  self.dictationTextWritingTask == nil else { return }
+            self.isDictatingIntoField = false
+        }
+    }
+
+    private func cancelDictationIntoField(reasonForLogs: String) {
+        guard isDictatingIntoField else { return }
+        print("⌨️ Dictation: dropped (\(reasonForLogs))")
+        replyBoxOpeningTask?.cancel()
+        replyBoxOpeningTask = nil
+        pendingDictationStartTask?.cancel()
+        pendingDictationStartTask = nil
+        handsFreeDictationTimeLimitTask?.cancel()
+        handsFreeDictationTimeLimitTask = nil
+        dictationTextWritingTask?.cancel()
+        dictationTextWritingTask = nil
+        dictationFocusedFieldTask?.cancel()
+        dictationFocusedFieldTask = nil
+        buddyDictationManager.cancelCurrentDictation(preserveDraftText: false)
+        isDictatingIntoField = false
+    }
+
+    /// "Write a reply to this email" said with push-to-talk while a text
+    /// field has focus is written into that field, like the dictation key
+    /// does, instead of being answered out loud. Anything else, or no
+    /// text field in focus, is a normal question.
+    private func answerOrWriteIntoFocusedField(transcript: String) {
+        // While Clicky is acting in an app, what the user says belongs to
+        // that run: "yes", "stop", or a correction.
+        if let activeComputerActionRun {
+            discardPendingKeyReleaseCaptures()
+            handleSpeechDuringComputerActionRun(transcript, run: activeComputerActionRun)
+            return
+        }
+
+        let isNotBusyWithAnotherMode = activeTaskRecorder == nil
+            && activeClickAlongWalkthrough == nil
+            && activeTaskReplay == nil
+        let mightBeWriteRequest = isNotBusyWithAnotherMode
+            && DictationWriteRequestDetector.isPushToTalkWriteRequest(transcript)
+        // "Search for the Dune trailer and play it": do it in the apps.
+        // Never with a highlight (that's a question about the marked part).
+        let mightBeActionRequest = isNotBusyWithAnotherMode
+            && isActingInAppsAllowed
+            && pendingScreenHighlightGesture == nil
+            && !TaskRecordingVoiceCommand.isAskingToStartRecording(transcript)
+            && ComputerActionRequestDetector.isActionRequest(transcript)
+        guard mightBeWriteRequest || mightBeActionRequest else {
+            sendTranscriptToClaudeWithScreenshot(transcript: transcript)
+            return
+        }
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let focusedField = await Task.detached(priority: .userInitiated) {
+                FocusedTextFieldReader.readFocusedTextField()
+            }.value
+            let isWritingIntoFocusedField = mightBeWriteRequest
+                && focusedField?.acceptsText == true
+                && focusedField?.isSecureTextField != true
+            if !isWritingIntoFocusedField, mightBeActionRequest || ReplyRequestDetector.isReplyRequest(transcript) {
+                if self.isActingInAppsAllowed {
+                    // Do it like a person would: open the reply box, search
+                    // box or app, then type, one look at the screen at a time.
+                    self.startComputerActionRun(goal: transcript)
+                } else {
+                    // Acting in apps is off: only the reply shortcut.
+                    self.discardPendingKeyReleaseCaptures()
+                    self.currentResponseTask?.cancel()
+                    self.speechSynthesisProvider.stopPlayback()
+                    self.openReplyBoxThenWrite(instruction: transcript)
+                }
+                return
+            }
+            guard let focusedField, focusedField.acceptsText, !focusedField.isSecureTextField, mightBeWriteRequest else {
+                print("⌨️ Dictation: \"\(transcript)\" sounds like a writing request but no text field has focus (\(focusedField?.role ?? "no role")), answering out loud")
+                self.sendTranscriptToClaudeWithScreenshot(transcript: transcript)
+                return
+            }
+            print("⌨️ Dictation: push-to-talk writing request, writing into the \(focusedField.role ?? "field") in \(focusedField.applicationName ?? "unknown app")")
+            self.discardPendingKeyReleaseCaptures()
+            self.currentResponseTask?.cancel()
+            self.speechSynthesisProvider.stopPlayback()
+            self.isDictatingIntoField = true
+            self.dictationFocusedFieldTask = Task.detached { () -> FocusedTextFieldInfo? in focusedField }
+            self.typeDictatedTranscript(transcript)
+        }
+    }
+
+    /// "Write a reply to this email" with no reply box open: find the
+    /// Reply button, fly the cursor to it, press it, wait for the reply
+    /// box to take focus, then write into it. Never presses Send.
+    private func openReplyBoxThenWrite(instruction: String) {
+        replyBoxOpeningTask?.cancel()
+        replyBoxOpeningTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.replyBoxOpeningTask = nil }
+            let wantsReplyAll = ReplyRequestDetector.wantsReplyAll(instruction)
+            self.voiceState = .processing
+
+            let foundReplyButton = await Task.detached(priority: .userInitiated) {
+                ReplyButtonFinder.findReplyButton(wantsReplyAll: wantsReplyAll)
+            }.value
+            guard !Task.isCancelled else { return }
+            guard let foundReplyButton else {
+                self.voiceState = .idle
+                self.speakWalkthroughLine("i couldn't find a reply button here. open the reply box and ask me again.")
+                self.scheduleTransientHideIfNeeded()
+                return
+            }
+
+            // Show it first, like a person reaching for the button.
+            let primaryDisplayHeight = NSScreen.screens.first?.frame.height ?? 0
+            let buttonFrame = foundReplyButton.frameInCoreGraphicsCoordinates
+            let buttonCenterInAppKitCoordinates = CGPoint(x: buttonFrame.midX, y: primaryDisplayHeight - buttonFrame.midY)
+            let buttonScreen = NSScreen.screens.first(where: { $0.frame.contains(buttonCenterInAppKitCoordinates) }) ?? Self.screenUnderMouse()
+            if !self.isOverlayVisible {
+                self.overlayWindowManager.hasShownOverlayBefore = true
+                self.overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
+                self.isOverlayVisible = true
+            }
+            self.voiceState = .idle
+            self.detectedElementBubbleText = wantsReplyAll ? "reply all" : "reply"
+            self.detectedElementDisplayFrame = buttonScreen.frame
+            self.detectedElementScreenLocation = buttonCenterInAppKitCoordinates
+            try? await Task.sleep(for: .seconds(0.9))
+            guard !Task.isCancelled else { return }
+
+            let didPress = await Task.detached(priority: .userInitiated) {
+                ReplyButtonFinder.press(foundReplyButton)
+            }.value
+            print("⌨️ Dictation: pressed \"\(foundReplyButton.name)\" (\(didPress ? "ok" : "failed"))")
+            self.voiceState = .processing
+
+            // The reply box usually takes focus by itself; give it 4 s. If
+            // nothing opened after 1.2 s, the app ignored the Accessibility
+            // press (some web apps only listen for real mouse presses), so
+            // click it for real once.
+            var replyBoxField: FocusedTextFieldInfo?
+            for attemptIndex in 0..<20 {
+                try? await Task.sleep(for: .seconds(0.2))
+                guard !Task.isCancelled else { return }
+                if attemptIndex == 6, foundReplyButton.isInWebBrowser {
+                    let didClick = await Task.detached(priority: .userInitiated) {
+                        ReplyButtonFinder.clickCenter(of: foundReplyButton)
+                    }.value
+                    print("⌨️ Dictation: no reply box yet, clicked \"\(foundReplyButton.name)\" (\(didClick ? "ok" : "failed"))")
+                }
+                let focusedField = await Task.detached(priority: .userInitiated) {
+                    FocusedTextFieldReader.readFocusedTextField()
+                }.value
+                if let focusedField, focusedField.acceptsText, !focusedField.isSecureTextField {
+                    replyBoxField = focusedField
+                    break
+                }
+            }
+            guard let replyBoxField else {
+                self.voiceState = .idle
+                self.speakWalkthroughLine("i opened the reply, but couldn't find where to type. click into it and ask me again.")
+                self.scheduleTransientHideIfNeeded()
+                return
+            }
+            print("⌨️ Dictation: the reply box is open (\(replyBoxField.role ?? "field") in \(replyBoxField.applicationName ?? "unknown app")), writing")
+            self.isDictatingIntoField = true
+            self.dictationFocusedFieldTask = Task.detached { () -> FocusedTextFieldInfo? in replyBoxField }
+            self.typeDictatedTranscript(instruction)
+        }
+    }
+
+    /// Plain dictation is cleaned up and typed; an instruction like "write
+    /// a reply to this email" is written by the model from the screen.
+    private func typeDictatedTranscript(_ finalTranscript: String) {
+        let focusedFieldTask = dictationFocusedFieldTask
+        dictationFocusedFieldTask = nil
+
+        dictationTextWritingTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.isDictatingIntoField = false
+                self.dictationTextWritingTask = nil
+                if self.voiceState == .processing { self.voiceState = .idle }
+                self.scheduleTransientHideIfNeeded()
+            }
+
+            let focusedField = await focusedFieldTask?.value
+            print("⌨️ Dictation: heard \(finalTranscript.count) characters, field: \(focusedField?.role ?? "unknown") in \(focusedField?.applicationName ?? "unknown app")")
+
+            if focusedField?.isSecureTextField == true {
+                print("⌨️ Dictation: the text cursor is in a password field, so nothing was typed")
+                NSSound.beep()
+                return
+            }
+
+            if focusedField?.acceptsText != true, ReplyRequestDetector.isReplyRequest(finalTranscript) {
+                // No reply box yet: open it like a person would, then come
+                // back here with the box in focus.
+                self.openReplyBoxThenWrite(instruction: finalTranscript)
+                return
+            }
+
+            let textToType: String
+            if DictationWriteRequestDetector.isWriteRequest(finalTranscript) {
+                guard let writtenText = await self.writeTextFromScreen(instruction: finalTranscript, focusedField: focusedField) else {
+                    self.speakWalkthroughLine("sorry, i couldn't write that one. try again?")
+                    return
+                }
+                textToType = writtenText
+            } else {
+                var cleanedText = DictationTextCleanup.cleanedTextForTyping(
+                    finalTranscript,
+                    textBeforeInsertionPoint: focusedField?.textBeforeInsertionPoint
+                )
+                if self.isPolishingDictationWithAI,
+                   let polishedText = await self.polishDictatedText(cleanedText.trimmingCharacters(in: .whitespaces)) {
+                    // Keep the leading space the field needs.
+                    cleanedText = (cleanedText.hasPrefix(" ") ? " " : "") + polishedText
+                }
+                textToType = cleanedText
+            }
+
+            guard !Task.isCancelled, !textToType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+
+            if let focusedField, !focusedField.acceptsText {
+                // No text field: keep the words on the clipboard.
+                DictationTextInserter.copyToClipboard(textToType.trimmingCharacters(in: .whitespaces))
+                print("⌨️ Dictation: no text field in focus (\(focusedField.role ?? "no role")), copied \(textToType.count) characters to the clipboard")
+                self.speakWalkthroughLine("no text box there, so i copied it for you")
+                return
+            }
+
+            DictationTextInserter.pasteIntoFocusedField(textToType)
+            print("⌨️ Dictation: typed \(textToType.count) characters")
+        }
+    }
+
+    /// "Polish with AI": a text-only request with the chosen model. Nil
+    /// when it fails or takes over 6 s (the on-device clean-up is typed).
+    private func polishDictatedText(_ cleanedText: String) async -> String? {
+        guard let chatProvider = try? makeChatProviderForCurrentSelection() else { return nil }
+        voiceState = .processing
+        let polishStartDate = Date()
+        let polishTask = Task<String, Error> { @MainActor in
+            let (polishedReply, _) = try await chatProvider.analyzeImageStreaming(
+                images: [],
+                systemPrompt: DictationPolishPrompt.systemPrompt,
+                conversationHistory: [],
+                userPrompt: DictationPolishPrompt.userPrompt(dictatedText: cleanedText),
+                onTextChunk: { _ in }
+            )
+            return polishedReply
+        }
+        let timeoutTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(6))
+            polishTask.cancel()
+        }
+        defer { timeoutTask.cancel() }
+        do {
+            let polishedReply = try await polishTask.value
+            let polishedText = DictationWriteRequestDetector.textToType(fromModelReply: polishedReply)
+            print("⌨️ Dictation: polished with AI in \(Int(Date().timeIntervalSince(polishStartDate) * 1000)) ms")
+            return polishedText.isEmpty ? nil : polishedText
+        } catch {
+            print("⚠️ Dictation: AI polish failed or took too long, typing the on-device clean-up: \(error)")
+            return nil
+        }
+    }
+
+    /// "Write a reply to this email": sends the display under the mouse
+    /// (never-send apps left out, secrets covered) with the instruction,
+    /// the selected text and the text before the cursor, and returns only
+    /// the text to type.
+    private func writeTextFromScreen(instruction: String, focusedField: FocusedTextFieldInfo?) async -> String? {
+        guard let chatProvider = try? makeChatProviderForCurrentSelection() else {
+            print("⚠️ Dictation: no chat provider ready for \"write it for me\"")
+            return nil
+        }
+        voiceState = .processing
+        let writeStartDate = Date()
+
+        // The whole thread (or page), read through Accessibility while the
+        // screen is captured, so the reply covers what's scrolled away.
+        let neverSendEntriesForWindowText = neverSendListEntries
+        let windowTextTask: Task<String?, Never>? = focusedField.map { focusedField in
+            Task.detached(priority: .userInitiated) {
+                WritingContextTextReader.readTextOfFrontWindow(
+                    processIdentifier: focusedField.applicationProcessIdentifier,
+                    neverSendEntries: neverSendEntriesForWindowText
+                )
+            }
+        }
+
+        var images: [(data: Data, label: String)] = []
+        do {
+            let screenContextSnapshot = try await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendListEntries)
+            let cursorDisplayTarget = [ScreenContextTarget.wholeDisplay(displayIndex: screenContextSnapshot.cursorDisplayIndex)]
+            var sensitiveScreenAreas: [SensitiveScreenArea] = screenContextSnapshot.leftOutWindowAreas
+            if isHidingSensitiveInfoBeforeSending {
+                sensitiveScreenAreas += await Self.findSensitiveScreenAreas(in: screenContextSnapshot)
+            }
+            let screenCaptures = SensitiveScreenAreaHiding.coveringSensitiveAreas(
+                sensitiveScreenAreas,
+                in: ScreenContextImageBuilder.makeImagesToSend(for: cursorDisplayTarget, from: screenContextSnapshot),
+                snapshot: screenContextSnapshot
+            )
+            Self.saveSentImagesForDebugging(
+                screenCaptures,
+                question: instruction,
+                reasonForLogs: "dictation \"write it for me\": the display under the mouse"
+            )
+            images = screenCaptures.map { screenCapture in
+                (data: screenCapture.imageData, label: screenCapture.label)
+            }
+        } catch {
+            print("⚠️ Dictation: couldn't capture the screen for \"write it for me\", writing without it: \(error)")
+        }
+        let textOfWindow = await windowTextTask?.value
+        print("⌨️ Dictation: read \(textOfWindow?.count ?? 0) characters of the window's text for \"write it for me\"")
+        guard !Task.isCancelled else { return nil }
+
+        do {
+            let (modelReply, _) = try await chatProvider.analyzeImageStreaming(
+                images: images,
+                systemPrompt: DictationWriteRequestDetector.systemPrompt(appName: focusedField?.applicationName),
+                conversationHistory: [],
+                userPrompt: DictationWriteRequestDetector.userPrompt(
+                    instruction: instruction,
+                    selectedText: focusedField?.selectedText,
+                    textBeforeInsertionPoint: focusedField?.textBeforeInsertionPoint,
+                    textOfWindow: textOfWindow
+                ),
+                onTextChunk: { _ in }
+            )
+            guard !Task.isCancelled else { return nil }
+            let writtenText = DictationWriteRequestDetector.textToType(fromModelReply: modelReply)
+            print("⌨️ Dictation: wrote \(writtenText.count) characters from the screen in \(Int(Date().timeIntervalSince(writeStartDate) * 1000)) ms (\(images.count) image(s) sent)")
+            return writtenText.isEmpty ? nil : writtenText
+        } catch {
+            print("⚠️ Dictation: \"write it for me\" request failed: \(error)")
+            return nil
+        }
+    }
+
+    // MARK: - Do It For Me (ComputerActions.swift, ComputerActionPerformer.swift)
+
+    /// Starts carrying out a request in the user's apps: each turn reads
+    /// the front window and the screen, asks the model for the next action
+    /// or two, and does them with the blue cursor showing where.
+    private func startComputerActionRun(goal: String) {
+        if let previousComputerActionRun = activeComputerActionRun {
+            finishComputerActionRun(previousComputerActionRun, spokenLine: nil, reasonForLogs: "a new request came in")
+        }
+        discardPendingKeyReleaseCaptures()
+        currentResponseTask?.cancel()
+        speechSynthesisProvider.stopPlayback()
+        stopScreenDrawingAndEraseMarks()
+        sentScreenImagesPreviewPanelManager.hidePreviewNow()
+
+        if !isOverlayVisible {
+            overlayWindowManager.hasShownOverlayBefore = true
+            overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
+            isOverlayVisible = true
+        }
+
+        let computerActionRun = ComputerActionRun(goal: goal)
+        activeComputerActionRun = computerActionRun
+        print("🤖 Do it: starting \"\(goal)\"")
+
+        computerActionPanelManager.panelState.onStopPressed = { [weak self, weak computerActionRun] in
+            guard let self, let computerActionRun else { return }
+            self.finishComputerActionRun(computerActionRun, spokenLine: "okay, stopped.", reasonForLogs: "Stop pressed")
+        }
+        computerActionPanelManager.panelState.onConfirmPressed = { [weak self, weak computerActionRun] in
+            guard let self, let computerActionRun else { return }
+            self.performConfirmedComputerAction(in: computerActionRun)
+        }
+        computerActionPanelManager.panelState.onDeclinePressed = { [weak self, weak computerActionRun] in
+            guard let self, let computerActionRun else { return }
+            self.finishComputerActionRun(computerActionRun, spokenLine: "okay, i left it for you.", reasonForLogs: "Don't pressed")
+        }
+        computerActionPanelManager.show(goalText: goal)
+        startWatchingForEscapeDuringComputerAction()
+        continueComputerActionRun(computerActionRun)
+    }
+
+    private func continueComputerActionRun(_ computerActionRun: ComputerActionRun) {
+        computerActionRun.loopTask?.cancel()
+        computerActionRun.waitingState = .notWaiting
+        computerActionRun.loopTask = Task { @MainActor [weak self] in
+            await self?.runComputerActionTurns(computerActionRun)
+        }
+    }
+
+    private func isStillRunning(_ computerActionRun: ComputerActionRun) -> Bool {
+        !Task.isCancelled && activeComputerActionRun === computerActionRun
+    }
+
+    /// Look, ask, act, until the model says done, asks something, needs a
+    /// yes, or the limits are reached.
+    private func runComputerActionTurns(_ computerActionRun: ComputerActionRun) async {
+        guard let chatProvider = try? makeChatProviderForCurrentSelection() else {
+            finishComputerActionRun(computerActionRun, spokenLine: "i need a chat model first. pick one in the menu bar panel.", reasonForLogs: "no chat provider")
+            return
+        }
+
+        while isStillRunning(computerActionRun) {
+            let secondsSinceStart = Date().timeIntervalSince(computerActionRun.startDate)
+            guard computerActionRun.modelTurnCount < ComputerActionRun.maximumModelTurnCount,
+                  secondsSinceStart < ComputerActionRun.maximumDurationInSeconds else {
+                finishComputerActionRun(computerActionRun, spokenLine: "that's taking a lot of steps, so i stopped here. tell me if i should keep going.", reasonForLogs: "step or time limit")
+                return
+            }
+            computerActionRun.modelTurnCount += 1
+            voiceState = .processing
+            computerActionPanelManager.updateStatus("Looking at the screen", stepCount: computerActionRun.modelTurnCount)
+
+            guard let windowReading = await readFrontWindowForComputerAction(),
+                  isStillRunning(computerActionRun) else {
+                if isStillRunning(computerActionRun) {
+                    finishComputerActionRun(computerActionRun, spokenLine: "i couldn't read that window. is accessibility still on for me?", reasonForLogs: "no window reading")
+                }
+                return
+            }
+            if let leftOutReason = windowReading.leftOutReason {
+                finishComputerActionRun(computerActionRun, spokenLine: "i won't touch that window. \(leftOutReason).", reasonForLogs: "never-send window")
+                return
+            }
+            let screenCaptures = await captureScreenForComputerAction(
+                windowReading: windowReading,
+                goal: computerActionRun.goal,
+                turnNumber: computerActionRun.modelTurnCount
+            )
+            guard isStillRunning(computerActionRun) else { return }
+            computerActionRun.latestWindowReading = windowReading
+            computerActionRun.latestScreenCaptures = screenCaptures
+
+            let userPrompt = ComputerActionPrompt.stepPrompt(
+                goal: computerActionRun.goal,
+                windowOutline: windowReading.outlineText,
+                stepsSoFar: computerActionRun.stepsSoFar,
+                userNotes: computerActionRun.userNotes,
+                stepNumber: computerActionRun.modelTurnCount,
+                maximumStepCount: ComputerActionRun.maximumModelTurnCount,
+                screenshotNote: screenCaptures.isEmpty
+                    ? "No screenshot this turn; go by the outline."
+                    : "The screenshot is \(screenCaptures[0].screenshotWidthInPixels)x\(screenCaptures[0].screenshotHeightInPixels) pixels."
+            )
+            computerActionPanelManager.updateStatus("Thinking about the next step")
+
+            let modelReply: String
+            do {
+                modelReply = try await askModelForNextComputerActions(
+                    chatProvider: chatProvider,
+                    screenCaptures: screenCaptures,
+                    userPrompt: userPrompt
+                )
+            } catch {
+                guard isStillRunning(computerActionRun) else { return }
+                print("⚠️ Do it: the model request failed: \(error)")
+                finishComputerActionRun(computerActionRun, spokenLine: "sorry, i couldn't reach the model just now.", reasonForLogs: "model request failed")
+                return
+            }
+            guard isStillRunning(computerActionRun) else { return }
+            print("🤖 Do it: turn \(computerActionRun.modelTurnCount) reply:\n\(modelReply)")
+
+            let computerActions = ComputerActionReplyParser.actions(fromModelReply: modelReply)
+            if computerActions.isEmpty {
+                computerActionRun.unusableReplyCount += 1
+                if computerActionRun.unusableReplyCount >= 2 {
+                    finishComputerActionRun(computerActionRun, spokenLine: "i'm not sure how to do that one here.", reasonForLogs: "no usable actions twice")
+                    return
+                }
+                computerActionRun.stepsSoFar.append("(your last reply had no action lines; answer with a ```act block)")
+                continue
+            }
+
+            actionLoop: for computerAction in computerActions {
+                guard isStillRunning(computerActionRun) else { return }
+                let stepOutcome = await performComputerAction(computerAction, in: computerActionRun, userAlreadyConfirmed: false)
+                switch stepOutcome {
+                case .keepGoing:
+                    continue
+                case .lookAgain:
+                    break actionLoop
+                case .waitForUser, .finished:
+                    return
+                }
+            }
+        }
+    }
+
+    /// Reads the front window off the main thread.
+    private func readFrontWindowForComputerAction() async -> ComputerActionWindowReading? {
+        let neverSendEntries = neverSendListEntries
+        return await Task.detached(priority: .userInitiated) {
+            ComputerActionScreenReader.readFrontWindow(neverSendEntries: neverSendEntries)
+        }.value
+    }
+
+    /// The display with the front window (else the one under the mouse),
+    /// never-send windows left out and secrets covered, like a question.
+    private func captureScreenForComputerAction(
+        windowReading: ComputerActionWindowReading,
+        goal: String,
+        turnNumber: Int
+    ) async -> [CompanionScreenCapture] {
+        do {
+            let screenContextSnapshot = try await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendListEntries)
+            let frontWindowDisplayIndex = screenContextSnapshot.visibleWindows
+                .first(where: { $0.owningProcessIdentifier == windowReading.processIdentifier })?
+                .displayIndex
+            let displayIndex = frontWindowDisplayIndex ?? screenContextSnapshot.cursorDisplayIndex
+            var sensitiveScreenAreas: [SensitiveScreenArea] = screenContextSnapshot.leftOutWindowAreas
+            if isHidingSensitiveInfoBeforeSending {
+                sensitiveScreenAreas += await Self.findSensitiveScreenAreas(in: screenContextSnapshot)
+            }
+            let screenCaptures = SensitiveScreenAreaHiding.coveringSensitiveAreas(
+                sensitiveScreenAreas,
+                in: ScreenContextImageBuilder.makeImagesToSend(for: [.wholeDisplay(displayIndex: displayIndex)], from: screenContextSnapshot),
+                snapshot: screenContextSnapshot
+            )
+            Self.saveSentImagesForDebugging(
+                screenCaptures,
+                question: goal,
+                reasonForLogs: "do it for me, turn \(turnNumber): the display with \(windowReading.applicationName)"
+            )
+            return screenCaptures
+        } catch {
+            print("⚠️ Do it: couldn't capture the screen, going by the outline only: \(error)")
+            return []
+        }
+    }
+
+    /// One model turn, text only back, with a time limit.
+    private func askModelForNextComputerActions(
+        chatProvider: any BuddyChatProvider,
+        screenCaptures: [CompanionScreenCapture],
+        userPrompt: String
+    ) async throws -> String {
+        let images = screenCaptures.map { screenCapture in
+            (data: screenCapture.imageData, label: screenCapture.label)
+        }
+        let modelRequestTask = Task<String, Error> { @MainActor in
+            let (modelReply, _) = try await chatProvider.analyzeImageStreaming(
+                images: images,
+                systemPrompt: ComputerActionPrompt.systemPrompt(),
+                conversationHistory: [],
+                userPrompt: userPrompt,
+                onTextChunk: { _ in }
+            )
+            return modelReply
+        }
+        let timeoutTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(45))
+            modelRequestTask.cancel()
+        }
+        defer {
+            timeoutTask.cancel()
+        }
+        return try await withTaskCancellationHandler {
+            try await modelRequestTask.value
+        } onCancel: {
+            modelRequestTask.cancel()
+        }
+    }
+
+    /// Does one action. Anything that can't be undone waits for a yes
+    /// first, whatever the model asked for.
+    private func performComputerAction(
+        _ computerAction: ComputerAction,
+        in computerActionRun: ComputerActionRun,
+        userAlreadyConfirmed: Bool
+    ) async -> ComputerActionStepOutcome {
+        let windowReading = computerActionRun.latestWindowReading
+
+        switch computerAction {
+        case .say(let spokenText):
+            speakWalkthroughLine(spokenText)
+            return .keepGoing
+
+        case .done(let summary):
+            computerActionRun.stepsSoFar.append("finished: \(summary)")
+            finishComputerActionRun(computerActionRun, spokenLine: summary, reasonForLogs: "the model said done")
+            return .finished
+
+        case .ask(let question):
+            computerActionRun.waitingState = .answer(question: question)
+            computerActionRun.stepsSoFar.append("asked the user: \(question)")
+            voiceState = .idle
+            computerActionPanelManager.waitForAnswer(question + " Answer with Control+Option.")
+            speakWalkthroughLine(question)
+            endComputerActionRunIfStillWaiting(computerActionRun, afterSeconds: 120)
+            return .waitForUser
+
+        case .wait(let seconds):
+            computerActionPanelManager.updateStatus("Waiting for the page")
+            try? await Task.sleep(for: .seconds(seconds))
+            computerActionRun.stepsSoFar.append("waited \(String(format: "%.1f", seconds)) s")
+            return .keepGoing
+
+        case .openApp(let applicationName):
+            computerActionPanelManager.updateStatus("Opening \(applicationName)")
+            let openedApplicationName = await ComputerActionAppOpener.openApplication(named: applicationName)
+            if let openedApplicationName {
+                computerActionRun.stepsSoFar.append("opened the app \(openedApplicationName)")
+                try? await Task.sleep(for: .seconds(1.5))
+            } else {
+                computerActionRun.stepsSoFar.append("couldn't find an app called \"\(applicationName)\" on this Mac")
+            }
+            return .lookAgain
+
+        case .openURL(let addressText):
+            guard let webAddress = ComputerActionAddressRules.webAddress(from: addressText) else {
+                computerActionRun.stepsSoFar.append("didn't open \"\(addressText.prefix(80))\": only http and https web addresses can be opened")
+                return .lookAgain
+            }
+            let isOnNeverSendList = neverSendListEntries.contains { neverSendEntry in
+                NeverSendList.isWebsiteEntry(neverSendEntry) && NeverSendList.websiteEntry(neverSendEntry, matchesAddress: webAddress)
+            }
+            if isOnNeverSendList {
+                computerActionRun.stepsSoFar.append("didn't open \(webAddress.host ?? "that site"): it's on the user's never-send list")
+                return .lookAgain
+            }
+            computerActionPanelManager.updateStatus("Opening \(webAddress.host ?? "the page")")
+            let didOpen = await ComputerActionAppOpener.openWebAddress(webAddress)
+            computerActionRun.stepsSoFar.append(didOpen ? "opened \(webAddress.absoluteString.prefix(200))" : "couldn't open \(webAddress.absoluteString.prefix(200))")
+            try? await Task.sleep(for: .seconds(2.5))
+            return .lookAgain
+
+        case .click(let actionTarget, let clickCount):
+            guard let resolvedTarget = resolveComputerActionTarget(actionTarget, in: computerActionRun) else {
+                computerActionRun.stepsSoFar.append("tried to click \(describe(actionTarget)), but it isn't on this screen any more")
+                return .lookAgain
+            }
+            if !userAlreadyConfirmed,
+               let confirmationReason = ComputerActionSafety.confirmationReason(forClickOnControlNamed: resolvedTarget.controlName, role: resolvedTarget.controlRole) {
+                return askToConfirmComputerAction(computerAction, reason: confirmationReason, in: computerActionRun)
+            }
+            let shortLabel = resolvedTarget.controlName.map { String($0.prefix(30)) } ?? "here"
+            computerActionPanelManager.updateStatus("Clicking \u{201C}\(shortLabel)\u{201D}")
+            var clickFrame = resolvedTarget.frameInCoreGraphicsCoordinates
+            if let numberedElement = resolvedTarget.numberedElement, !numberedElement.isOnScreen {
+                clickFrame = await Task.detached(priority: .userInitiated) {
+                    ComputerActionPerformer.scrollIntoViewIfNeeded(numberedElement)
+                }.value
+            }
+            await flyCursorForComputerAction(toCoreGraphicsPoint: CGPoint(x: clickFrame.midX, y: clickFrame.midY), label: shortLabel)
+            guard isStillRunning(computerActionRun) else { return .finished }
+
+            computerActionPanelManager.setLettingClicksThrough(true)
+            let isInWebBrowser = windowReading?.isWebBrowser ?? false
+            let finalClickFrame = clickFrame
+            let didClick: Bool
+            if let numberedElement = resolvedTarget.numberedElement {
+                didClick = await Task.detached(priority: .userInitiated) {
+                    ComputerActionPerformer.press(numberedElement, frameInCoreGraphicsCoordinates: finalClickFrame, clickCount: clickCount, isInWebBrowser: isInWebBrowser)
+                }.value
+            } else {
+                let clickPoint = CGPoint(x: finalClickFrame.midX, y: finalClickFrame.midY)
+                didClick = await Task.detached(priority: .userInitiated) {
+                    ComputerActionPerformer.clickRealMouse(atCoreGraphicsPoint: clickPoint, clickCount: clickCount)
+                }.value
+            }
+            computerActionPanelManager.setLettingClicksThrough(false)
+            let clickWord = clickCount > 1 ? "double-clicked" : "clicked"
+            computerActionRun.stepsSoFar.append(didClick ? "\(clickWord) \(resolvedTarget.descriptionForModel)" : "tried to click \(resolvedTarget.descriptionForModel), but it didn't respond")
+            try? await Task.sleep(for: .seconds(1.0))
+            return .lookAgain
+
+        case .type(let actionTarget, let typedText):
+            if !userAlreadyConfirmed, let confirmationReason = ComputerActionSafety.confirmationReason(forTypedText: typedText) {
+                return askToConfirmComputerAction(computerAction, reason: confirmationReason, in: computerActionRun)
+            }
+            var typedIntoDescription = "the focused field"
+            if let actionTarget {
+                guard let resolvedTarget = resolveComputerActionTarget(actionTarget, in: computerActionRun) else {
+                    computerActionRun.stepsSoFar.append("tried to type into \(describe(actionTarget)), but it isn't on this screen any more")
+                    return .lookAgain
+                }
+                if resolvedTarget.numberedElement?.isSecureTextField == true {
+                    computerActionRun.stepsSoFar.append("did not type into \(resolvedTarget.descriptionForModel): Clicky never types into password fields")
+                    return .lookAgain
+                }
+                typedIntoDescription = resolvedTarget.descriptionForModel
+                computerActionPanelManager.updateStatus("Typing into \(resolvedTarget.controlName.map { "\u{201C}\($0.prefix(30))\u{201D}" } ?? "the field")")
+                var fieldFrame = resolvedTarget.frameInCoreGraphicsCoordinates
+                if let numberedElement = resolvedTarget.numberedElement, !numberedElement.isOnScreen {
+                    fieldFrame = await Task.detached(priority: .userInitiated) {
+                        ComputerActionPerformer.scrollIntoViewIfNeeded(numberedElement)
+                    }.value
+                }
+                await flyCursorForComputerAction(toCoreGraphicsPoint: CGPoint(x: fieldFrame.midX, y: fieldFrame.midY), label: "typing")
+                computerActionPanelManager.setLettingClicksThrough(true)
+                let isInWebBrowser = windowReading?.isWebBrowser ?? false
+                if let numberedElement = resolvedTarget.numberedElement {
+                    let finalFieldFrame = fieldFrame
+                    await Task.detached(priority: .userInitiated) {
+                        ComputerActionPerformer.focusTextField(numberedElement, frameInCoreGraphicsCoordinates: finalFieldFrame, isInWebBrowser: isInWebBrowser)
+                    }.value
+                } else {
+                    let clickPoint = CGPoint(x: fieldFrame.midX, y: fieldFrame.midY)
+                    _ = await Task.detached(priority: .userInitiated) {
+                        ComputerActionPerformer.clickRealMouse(atCoreGraphicsPoint: clickPoint, clickCount: 1)
+                    }.value
+                }
+                computerActionPanelManager.setLettingClicksThrough(false)
+                try? await Task.sleep(for: .seconds(0.3))
+                // A one-line field (a search box) is cleared first, like a
+                // person selecting the old query; a message box is not.
+                if resolvedTarget.numberedElement?.isMultiLineTextInput == false,
+                   let selectAllKeys = ComputerActionKeyCombination.parse("cmd+a") {
+                    ComputerActionPerformer.pressKeys(selectAllKeys)
+                    try? await Task.sleep(for: .seconds(0.1))
+                }
+            } else {
+                computerActionPanelManager.updateStatus("Typing")
+            }
+
+            let focusedField = await Task.detached(priority: .userInitiated) {
+                FocusedTextFieldReader.readFocusedTextField()
+            }.value
+            if focusedField?.isSecureTextField == true {
+                computerActionRun.stepsSoFar.append("did not type: the focused field is a password field")
+                return .lookAgain
+            }
+            DictationTextInserter.pasteIntoFocusedField(typedText)
+            try? await Task.sleep(for: .seconds(0.5))
+            computerActionRun.stepsSoFar.append("typed \(typedText.count) characters into \(typedIntoDescription): \u{201C}\(typedText.prefix(80))\(typedText.count > 80 ? "…" : "")\u{201D}")
+            return .keepGoing
+
+        case .press(let keyCombinationText):
+            guard let keyCombination = ComputerActionKeyCombination.parse(keyCombinationText) else {
+                computerActionRun.stepsSoFar.append("didn't press \"\(keyCombinationText)\": not a key Clicky knows")
+                return .lookAgain
+            }
+            if !userAlreadyConfirmed {
+                // Ask the app what has focus now (typing may have moved it).
+                let focusedField = await Task.detached(priority: .userInitiated) {
+                    FocusedTextFieldReader.readFocusedTextField()
+                }.value
+                let focusedElementRole = focusedField?.role ?? windowReading?.focusedElementRole
+                if let confirmationReason = ComputerActionSafety.confirmationReason(
+                    forKeyCombination: keyCombination,
+                    focusedElementRole: focusedElementRole,
+                    focusedElementIsMultiLineTextInput: focusedElementRole == "AXTextArea"
+                ) {
+                    return askToConfirmComputerAction(computerAction, reason: confirmationReason, in: computerActionRun)
+                }
+            }
+            computerActionPanelManager.updateStatus("Pressing \(ComputerActionSafety.spokenKeyName(keyCombination.normalizedName))")
+            ComputerActionPerformer.pressKeys(keyCombination)
+            computerActionRun.stepsSoFar.append("pressed \(keyCombination.normalizedName)")
+            try? await Task.sleep(for: .seconds(1.0))
+            return .lookAgain
+
+        case .scroll(let actionTarget, let direction):
+            var scrollPoint: CGPoint?
+            if let actionTarget, let resolvedTarget = resolveComputerActionTarget(actionTarget, in: computerActionRun) {
+                scrollPoint = CGPoint(x: resolvedTarget.frameInCoreGraphicsCoordinates.midX, y: resolvedTarget.frameInCoreGraphicsCoordinates.midY)
+            } else if let windowFrame = windowReading?.windowFrameInCoreGraphicsCoordinates {
+                scrollPoint = CGPoint(x: windowFrame.midX, y: windowFrame.midY)
+            }
+            guard let scrollPoint else {
+                computerActionRun.stepsSoFar.append("couldn't scroll: no window to scroll")
+                return .lookAgain
+            }
+            computerActionPanelManager.updateStatus("Scrolling \(direction.rawValue)")
+            await flyCursorForComputerAction(toCoreGraphicsPoint: scrollPoint, label: "scrolling")
+            computerActionPanelManager.setLettingClicksThrough(true)
+            await Task.detached(priority: .userInitiated) {
+                ComputerActionPerformer.scroll(atCoreGraphicsPoint: scrollPoint, direction: direction)
+            }.value
+            computerActionPanelManager.setLettingClicksThrough(false)
+            computerActionRun.stepsSoFar.append("scrolled \(direction.rawValue)")
+            try? await Task.sleep(for: .seconds(0.7))
+            return .lookAgain
+        }
+    }
+
+    /// A control or spot the action points at, in screen coordinates.
+    private struct ResolvedComputerActionTarget {
+        let numberedElement: ComputerActionElement?
+        let frameInCoreGraphicsCoordinates: CGRect
+        let controlName: String?
+        let controlRole: String?
+        let descriptionForModel: String
+    }
+
+    private func resolveComputerActionTarget(
+        _ actionTarget: ComputerActionTarget,
+        in computerActionRun: ComputerActionRun
+    ) -> ResolvedComputerActionTarget? {
+        switch actionTarget {
+        case .element(let elementNumber):
+            guard let numberedElement = computerActionRun.latestWindowReading?.element(numbered: elementNumber) else { return nil }
+            let nameText = numberedElement.name.isEmpty ? "" : " \u{201C}\(numberedElement.name.prefix(60))\u{201D}"
+            return ResolvedComputerActionTarget(
+                numberedElement: numberedElement,
+                frameInCoreGraphicsCoordinates: numberedElement.frameInCoreGraphicsCoordinates,
+                controlName: numberedElement.name.isEmpty ? nil : numberedElement.name,
+                controlRole: numberedElement.role,
+                descriptionForModel: "[\(elementNumber)] \(numberedElement.readableRoleName)\(nameText)"
+            )
+        case .screenshotPoint(let pointX, let pointY):
+            guard let screenCapture = computerActionRun.latestScreenCaptures.first else { return nil }
+            let appKitPoint = ScreenshotCoordinateMapper.appKitGlobalPoint(
+                forScreenshotPixelPoint: CGPoint(x: pointX, y: pointY),
+                in: screenCapture
+            )
+            let primaryDisplayHeight = NSScreen.screens.first?.frame.height ?? 0
+            let coreGraphicsPoint = CGPoint(x: appKitPoint.x, y: primaryDisplayHeight - appKitPoint.y)
+            // The control under the spot, if Accessibility knows it, so a
+            // pixel click on "Send" still needs a yes.
+            let controlUnderPoint = PrecisePointingSnapper.pointableControl(atCoreGraphicsPoint: coreGraphicsPoint)
+            let controlName = controlUnderPoint.map(\.nameText).flatMap { $0.isEmpty ? nil : $0 }
+            return ResolvedComputerActionTarget(
+                numberedElement: nil,
+                frameInCoreGraphicsCoordinates: CGRect(x: coreGraphicsPoint.x, y: coreGraphicsPoint.y, width: 0, height: 0),
+                controlName: controlName,
+                controlRole: controlUnderPoint?.role,
+                descriptionForModel: "the spot (\(Int(pointX)), \(Int(pointY)))\(controlName.map { " on \u{201C}\($0.prefix(60))\u{201D}" } ?? "")"
+            )
+        }
+    }
+
+    private func describe(_ actionTarget: ComputerActionTarget) -> String {
+        switch actionTarget {
+        case .element(let elementNumber):
+            return "[\(elementNumber)]"
+        case .screenshotPoint(let pointX, let pointY):
+            return "(\(Int(pointX)), \(Int(pointY)))"
+        }
+    }
+
+    /// The blue cursor flies to where Clicky is about to click or type, so
+    /// the user can see what's happening, like a person reaching over.
+    private func flyCursorForComputerAction(toCoreGraphicsPoint coreGraphicsPoint: CGPoint, label: String) async {
+        if !isOverlayVisible {
+            overlayWindowManager.hasShownOverlayBefore = true
+            overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
+            isOverlayVisible = true
+        }
+        let primaryDisplayHeight = NSScreen.screens.first?.frame.height ?? 0
+        let appKitPoint = CGPoint(x: coreGraphicsPoint.x, y: primaryDisplayHeight - coreGraphicsPoint.y)
+        let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(appKitPoint) }) ?? Self.screenUnderMouse()
+        voiceState = .idle
+        detectedElementBubbleText = label
+        detectedElementDisplayFrame = targetScreen.frame
+        detectedElementScreenLocation = appKitPoint
+        try? await Task.sleep(for: .seconds(0.75))
+    }
+
+    private func askToConfirmComputerAction(
+        _ computerAction: ComputerAction,
+        reason confirmationReason: String,
+        in computerActionRun: ComputerActionRun
+    ) -> ComputerActionStepOutcome {
+        computerActionRun.waitingState = .confirmation(pendingAction: computerAction, reason: confirmationReason)
+        voiceState = .idle
+        print("🤖 Do it: waiting for a yes to \(confirmationReason)")
+        computerActionPanelManager.askForConfirmation("Ready to \(confirmationReason). Press Do it or say yes.")
+        speakWalkthroughLine("ready to \(confirmationReason). should i?")
+        endComputerActionRunIfStillWaiting(computerActionRun, afterSeconds: 120)
+        return .waitForUser
+    }
+
+    /// Yes (by voice or the pill's Do it): do the held action, then go on.
+    private func performConfirmedComputerAction(in computerActionRun: ComputerActionRun) {
+        guard activeComputerActionRun === computerActionRun,
+              case .confirmation(let pendingAction, let confirmationReason) = computerActionRun.waitingState else { return }
+        computerActionRun.waitingState = .notWaiting
+        computerActionRun.stepsSoFar.append("the user said yes to: \(confirmationReason)")
+        print("🤖 Do it: the user said yes to \(confirmationReason)")
+        computerActionPanelManager.updateStatus("Doing it")
+        computerActionRun.loopTask?.cancel()
+        computerActionRun.loopTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let stepOutcome = await self.performComputerAction(pendingAction, in: computerActionRun, userAlreadyConfirmed: true)
+            guard stepOutcome != .finished, stepOutcome != .waitForUser, self.isStillRunning(computerActionRun) else { return }
+            await self.runComputerActionTurns(computerActionRun)
+        }
+    }
+
+    /// Push-to-talk while Clicky is acting: "yes", "no", "stop", an answer
+    /// to its question, or a correction ("no, the second video").
+    private func handleSpeechDuringComputerActionRun(_ transcript: String, run computerActionRun: ComputerActionRun) {
+        let voiceReply = ComputerActionVoiceReply.classify(transcript)
+        print("🤖 Do it: heard \"\(transcript)\" while acting (\(voiceReply))")
+        switch computerActionRun.waitingState {
+        case .confirmation:
+            switch voiceReply {
+            case .yes:
+                performConfirmedComputerAction(in: computerActionRun)
+            case .no, .stop:
+                finishComputerActionRun(computerActionRun, spokenLine: "okay, i left it for you.", reasonForLogs: "the user said no")
+            case .other(let spokenWords):
+                computerActionRun.stepsSoFar.append("asked the user to confirm; instead they said something else, so it was not done")
+                computerActionRun.userNotes.append(spokenWords)
+                continueComputerActionRun(computerActionRun)
+            }
+        case .answer:
+            if voiceReply == .stop {
+                finishComputerActionRun(computerActionRun, spokenLine: "okay, stopping here.", reasonForLogs: "the user said stop")
+                return
+            }
+            computerActionRun.userNotes.append("answered: \(transcript)")
+            continueComputerActionRun(computerActionRun)
+        case .notWaiting:
+            if voiceReply == .stop || voiceReply == .no {
+                finishComputerActionRun(computerActionRun, spokenLine: "okay, stopped.", reasonForLogs: "the user said stop")
+                return
+            }
+            computerActionRun.userNotes.append(transcript)
+            continueComputerActionRun(computerActionRun)
+        }
+    }
+
+    /// A question or a yes nobody answers ends quietly after a while.
+    private func endComputerActionRunIfStillWaiting(_ computerActionRun: ComputerActionRun, afterSeconds waitLimitInSeconds: Double) {
+        let modelTurnCountWhenAsked = computerActionRun.modelTurnCount
+        Task { @MainActor [weak self, weak computerActionRun] in
+            try? await Task.sleep(for: .seconds(waitLimitInSeconds))
+            guard let self, let computerActionRun,
+                  self.activeComputerActionRun === computerActionRun,
+                  computerActionRun.isWaitingForUser,
+                  computerActionRun.modelTurnCount == modelTurnCountWhenAsked else { return }
+            self.finishComputerActionRun(computerActionRun, spokenLine: nil, reasonForLogs: "no answer for \(Int(waitLimitInSeconds)) s")
+        }
+    }
+
+    private func stopComputerActionRun(reason: String, spokenGoodbye: String?) {
+        guard let activeComputerActionRun else { return }
+        finishComputerActionRun(activeComputerActionRun, spokenLine: spokenGoodbye, reasonForLogs: reason)
+    }
+
+    private func finishComputerActionRun(_ computerActionRun: ComputerActionRun, spokenLine: String?, reasonForLogs: String) {
+        guard activeComputerActionRun === computerActionRun else { return }
+        activeComputerActionRun = nil
+        computerActionRun.loopTask?.cancel()
+        stopWatchingForEscapeDuringComputerAction()
+        computerActionPanelManager.hide()
+        computerActionPanelManager.setLettingClicksThrough(false)
+        if voiceState == .processing { voiceState = .idle }
+        print("🤖 Do it: finished (\(reasonForLogs)) after \(computerActionRun.modelTurnCount) turn(s): \(computerActionRun.stepsSoFar.joined(separator: " | "))")
+        if let spokenLine, !spokenLine.isEmpty {
+            speakWalkthroughLine(spokenLine)
+        }
+        // One history entry, so a follow-up question knows what was done.
+        if !computerActionRun.stepsSoFar.isEmpty {
+            conversationHistory.append((
+                userTranscript: computerActionRun.goal,
+                assistantResponse: "(Clicky did this in the user's apps: \(computerActionRun.stepsSoFar.suffix(8).joined(separator: "; ")))"
+            ))
+            if conversationHistory.count > 10 {
+                conversationHistory.removeFirst(conversationHistory.count - 10)
+            }
+        }
+        scheduleTransientHideIfNeeded()
+    }
+
+    private func startWatchingForEscapeDuringComputerAction() {
+        guard computerActionEscapeKeyMonitor == nil else { return }
+        computerActionEscapeKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] keyDownEvent in
+            let escapeKeyCode: UInt16 = 53
+            guard keyDownEvent.keyCode == escapeKeyCode,
+                  keyDownEvent.cgEvent?.getIntegerValueField(.eventSourceUserData) != ComputerActionPerformer.syntheticEventTag else { return }
+            Task { @MainActor [weak self] in
+                self?.stopComputerActionRun(reason: "Escape pressed", spokenGoodbye: "okay, stopped.")
+            }
+        }
+    }
+
+    private func stopWatchingForEscapeDuringComputerAction() {
+        if let computerActionEscapeKeyMonitor {
+            NSEvent.removeMonitor(computerActionEscapeKeyMonitor)
+        }
+        computerActionEscapeKeyMonitor = nil
     }
 
     // MARK: - Companion Prompt
@@ -1172,12 +2360,29 @@ final class CompanionManager: ObservableObject {
     /// the spinner/processing state until TTS audio begins playing.
     /// Claude's response may include a [POINT:x,y:label] tag which triggers
     /// the buddy to fly to that element on screen.
-    private func sendTranscriptToClaudeWithScreenshot(transcript: String, walkthroughStepQuestion: String? = nil) {
+    private func sendTranscriptToClaudeWithScreenshot(
+        transcript: String,
+        walkthroughStepQuestion: String? = nil,
+        wasTypedInPanel: Bool = false
+    ) {
+        // A typed question shows in the menu bar panel right away, also when
+        // it is handled below without a chat answer (a note for a task
+        // being taught, a replay, a walkthrough), so it never vanishes.
+        var chatHistoryEntryIdentifier: UUID?
+        if walkthroughStepQuestion == nil && wasTypedInPanel {
+            chatHistoryEntryIdentifier = companionChatHistory.addQuestion(transcript, wasTypedInPanel: true)
+        }
+        let noteTypedQuestionHandledWithoutChatAnswer: (String) -> Void = { [weak self] noteFromClicky in
+            guard let self, let chatHistoryEntryIdentifier else { return }
+            self.companionChatHistory.finishAnswer(forEntryWithIdentifier: chatHistoryEntryIdentifier, withNoteFromClicky: noteFromClicky)
+        }
+
         // While recording a task, what the user says is a note about the
         // step just done, or "done" / "cancel".
         if walkthroughStepQuestion == nil, activeTaskRecorder != nil {
             discardPendingKeyReleaseCaptures()
             handleSpeechWhileRecordingTask(transcript)
+            noteTypedQuestionHandledWithoutChatAnswer("Passed to the task you're teaching me.")
             return
         }
         // "Watch me make a new branch": start recording instead of answering.
@@ -1185,6 +2390,7 @@ final class CompanionManager: ObservableObject {
            TaskRecordingVoiceCommand.isAskingToStartRecording(transcript) {
             discardPendingKeyReleaseCaptures()
             startRecordingTask(spokenRequestToStart: transcript)
+            noteTypedQuestionHandledWithoutChatAnswer("Watching. Do the task, then say \u{201C}done\u{201D} or press Done.")
             return
         }
         // "Replay convert and move a screenshot", "what tasks do you
@@ -1196,6 +2402,7 @@ final class CompanionManager: ObservableObject {
            ) {
             discardPendingKeyReleaseCaptures()
             handleTaskReplayRequest(taskReplayRequest)
+            noteTypedQuestionHandledWithoutChatAnswer("Guiding you through it on screen.")
             return
         }
 
@@ -1215,8 +2422,17 @@ final class CompanionManager: ObservableObject {
             case .other:
                 continueWalkthrough(after: .userSaid(spokenWords: transcript))
             }
+            noteTypedQuestionHandledWithoutChatAnswer("Passed to the step by step guide on screen.")
             return
         }
+
+        // A spoken question joins the history here, once it is known to
+        // get a chat answer. Walkthrough steps don't (they aren't questions).
+        if walkthroughStepQuestion == nil && chatHistoryEntryIdentifier == nil {
+            chatHistoryEntryIdentifier = companionChatHistory.addQuestion(transcript, wasTypedInPanel: false)
+        }
+        // A constant copy for the answer's task below.
+        let answerChatHistoryEntryIdentifier = chatHistoryEntryIdentifier
 
         currentResponseTask?.cancel()
         speechSynthesisProvider.stopPlayback()
@@ -1450,7 +2666,9 @@ final class CompanionManager: ObservableObject {
                     sensitiveScreenAreas: sensitiveScreenAreas,
                     screenCaptures: screenCaptures,
                     sendsLessThanEveryFullDisplay: screenContextDecision.sendsLessThanEveryFullDisplay,
-                    wereScreenImagesChosenByUser: false
+                    wereScreenImagesChosenByUser: false,
+                    chatHistoryEntryIdentifier: answerChatHistoryEntryIdentifier,
+                    wasTypedInPanel: wasTypedInPanel
                 )
 
                 // Show the user what is about to go to the model. In "Ask
@@ -1472,7 +2690,10 @@ final class CompanionManager: ObservableObject {
         do {
             try await companionResponseSteps()
         } catch is CancellationError {
-            // User spoke again — response was interrupted
+            // User spoke again — response was interrupted. Also when the
+            // strip was closed in "Ask before sending" mode: the panel then
+            // says the answer stopped instead of looking forever.
+            companionChatHistory.markUnfinishedAnswersStopped()
         } catch {
             ClickyAnalytics.trackResponseError(error: error.localizedDescription)
             print("⚠️ Companion response error: \(error)")
@@ -1485,9 +2706,16 @@ final class CompanionManager: ObservableObject {
             if let setupError = error as? BuddyChatProviderSetupError {
                 // Something the user can fix, like signing in or adding
                 // a key, so tell them what to do.
-                speakCreditsErrorFallback(utterance: setupError.spokenExplanation)
+                companionChatHistory.markUnfinishedAnswersFailed(explanation: setupError.spokenExplanation)
+                // A quiet typed question gets the reason in the panel only.
+                if !isAnsweringQuietlyBecauseTyped {
+                    speakCreditsErrorFallback(utterance: setupError.spokenExplanation)
+                }
             } else {
-                speakCreditsErrorFallback()
+                companionChatHistory.markUnfinishedAnswersFailed(explanation: "Couldn't get an answer. Check your connection and try again.")
+                if !isAnsweringQuietlyBecauseTyped {
+                    speakCreditsErrorFallback()
+                }
             }
         }
 
@@ -1535,6 +2763,35 @@ final class CompanionManager: ObservableObject {
         /// True once the user removed images or chose to send none, so
         /// Clicky never adds screens back on its own ([NEED_SCREEN]).
         var wereScreenImagesChosenByUser: Bool
+        /// Where the answer goes in the panel's chat history. Nil for a
+        /// walkthrough step.
+        let chatHistoryEntryIdentifier: UUID?
+        /// Typed in the menu bar panel: answered quietly unless the panel's
+        /// speaker is on, and the model is told it was typed.
+        let wasTypedInPanel: Bool
+
+        /// Whether the provider's web search tool goes with the request.
+        /// Highlights always may search (they ask "what is this?"). Plain
+        /// questions may when they ask about something that changes over
+        /// time, like news, scores or prices; otherwise the model only
+        /// knows what it learned before its training cutoff. Walkthrough
+        /// steps and page tours are about the screen, so never.
+        var allowsWebSearch: Bool {
+            if isHighlightQuestion { return true }
+            if isWalkthroughStep || pageTour != nil { return false }
+            return WebSearchNeedDetector.isAskingForCurrentInformation(transcript)
+        }
+
+        /// Tells the model it can search and what today's date is (so
+        /// "latest" means now, not its training cutoff). Empty when web
+        /// search is off.
+        var webSearchNoteForSystemPrompt: String {
+            guard allowsWebSearch else { return "" }
+            return CompanionManager.webSearchNoteForSystemPrompt(
+                currentDate: Date(),
+                includesSearchInstructions: !isHighlightQuestion
+            )
+        }
     }
 
     /// Streams the reply to a prepared question, asks again with every
@@ -1542,6 +2799,9 @@ final class CompanionManager: ObservableObject {
     /// exchange to the conversation history.
     private func answerPreparedCompanionQuestion(_ preparedCompanionQuestion: PreparedCompanionQuestion) async throws {
         var screenCaptures = preparedCompanionQuestion.screenCaptures
+        if preparedCompanionQuestion.allowsWebSearch && !preparedCompanionQuestion.isHighlightQuestion {
+            print("🔎 Web search: on, the question asks about something current")
+        }
         if let pageTour = preparedCompanionQuestion.pageTour {
             activePageTour = pageTour
             pageTour.onUserScrolled = { [weak self] in
@@ -1549,12 +2809,30 @@ final class CompanionManager: ObservableObject {
             }
             pageTour.startWatchingForUserScrolls()
         }
+        // The words alone didn't sound like "do it for me" (no known verb
+        // first), so the model decides: a request to do something on the
+        // Mac comes back as [DO_IT] and Clicky does it instead of
+        // explaining how. Only for plain questions, never mid-walkthrough,
+        // replay, recording, page tour or highlight.
+        let offersToDoItInstead = isActingInAppsAllowed
+            && activeComputerActionRun == nil
+            && activeTaskRecorder == nil
+            && activeTaskReplay == nil
+            && activeClickAlongWalkthrough == nil
+            && !preparedCompanionQuestion.isWalkthroughStep
+            && !preparedCompanionQuestion.isHighlightQuestion
+            && preparedCompanionQuestion.pageTour == nil
+        let doItNoteForSystemPrompt = offersToDoItInstead ? Self.doItInsteadNoteForSystemPrompt : ""
+
         var spokenReplyAttempt = try await streamSpokenReply(
             screenCaptures: screenCaptures,
             systemPrompt: Self.companionVoiceResponseSystemPrompt
                 + preparedCompanionQuestion.highlightNoteForSystemPrompt
+                + preparedCompanionQuestion.webSearchNoteForSystemPrompt
                 + preparedCompanionQuestion.pageTourNoteForSystemPrompt
                 + preparedCompanionQuestion.walkthroughNoteForSystemPrompt
+                + (preparedCompanionQuestion.wasTypedInPanel ? Self.typedQuestionNoteForSystemPrompt : "")
+                + doItNoteForSystemPrompt
                 + Self.screenContextNoteForSystemPrompt(
                     sentScreenCaptures: screenCaptures,
                     sendsLessThanEveryFullDisplay: preparedCompanionQuestion.sendsLessThanEveryFullDisplay,
@@ -1562,11 +2840,25 @@ final class CompanionManager: ObservableObject {
                 ),
             historyForAPI: preparedCompanionQuestion.historyForAPI,
             questionForModel: preparedCompanionQuestion.questionForModel,
-            allowWebSearch: preparedCompanionQuestion.isHighlightQuestion,
-            chatProvider: preparedCompanionQuestion.chatProvider
+            allowWebSearch: preparedCompanionQuestion.allowsWebSearch,
+            chatProvider: preparedCompanionQuestion.chatProvider,
+            chatHistoryEntryIdentifier: preparedCompanionQuestion.chatHistoryEntryIdentifier,
+            speaksReplyAloud: shouldSpeakAnswer(to: preparedCompanionQuestion)
         )
 
         guard !Task.isCancelled else { return }
+
+        if offersToDoItInstead && Self.replyAsksToDoItInstead(spokenReplyAttempt.fullResponseText) {
+            print("🤖 Do it: the model says \"\(preparedCompanionQuestion.transcript)\" is a job to do, not a question")
+            speechSynthesisProvider.stopPlayback()
+            spokenReplyAttempt.screenDrawingConductor.cancel()
+            // The run looks at the screen itself, one step at a time.
+            startComputerActionRun(goal: preparedCompanionQuestion.transcript)
+            if let chatHistoryEntryIdentifier = preparedCompanionQuestion.chatHistoryEntryIdentifier {
+                companionChatHistory.finishAnswer(forEntryWithIdentifier: chatHistoryEntryIdentifier, withNoteFromClicky: "Doing it in your apps.")
+            }
+            return
+        }
 
         // The model said it can't answer without seeing more of the
         // screen. Send every display in full, from the screenshots
@@ -1611,8 +2903,10 @@ final class CompanionManager: ObservableObject {
                 screenCaptures: screenCaptures,
                 systemPrompt: Self.companionVoiceResponseSystemPrompt
                     + preparedCompanionQuestion.highlightNoteForSystemPrompt
+                    + preparedCompanionQuestion.webSearchNoteForSystemPrompt
                     + preparedCompanionQuestion.pageTourNoteForSystemPrompt
                     + preparedCompanionQuestion.walkthroughNoteForSystemPrompt
+                    + (preparedCompanionQuestion.wasTypedInPanel ? Self.typedQuestionNoteForSystemPrompt : "")
                     + Self.screenContextNoteForSystemPrompt(
                         sentScreenCaptures: screenCaptures,
                         sendsLessThanEveryFullDisplay: everyFullDisplayQuestion.sendsLessThanEveryFullDisplay,
@@ -1620,8 +2914,10 @@ final class CompanionManager: ObservableObject {
                     ),
                 historyForAPI: preparedCompanionQuestion.historyForAPI,
                 questionForModel: preparedCompanionQuestion.questionForModel,
-                allowWebSearch: preparedCompanionQuestion.isHighlightQuestion,
-                chatProvider: preparedCompanionQuestion.chatProvider
+                allowWebSearch: preparedCompanionQuestion.allowsWebSearch,
+                chatProvider: preparedCompanionQuestion.chatProvider,
+                chatHistoryEntryIdentifier: preparedCompanionQuestion.chatHistoryEntryIdentifier,
+                speaksReplyAloud: shouldSpeakAnswer(to: preparedCompanionQuestion)
             )
 
             guard !Task.isCancelled else { return }
@@ -1759,6 +3055,13 @@ final class CompanionManager: ObservableObject {
             return
         }
 
+        if let chatHistoryEntryIdentifier = preparedCompanionQuestion.chatHistoryEntryIdentifier {
+            companionChatHistory.finishAnswer(
+                forEntryWithIdentifier: chatHistoryEntryIdentifier,
+                spokenTextForHistory: spokenText
+            )
+        }
+
         // Save this exchange to conversation history (with the point tag
         // stripped so it doesn't confuse future context)
         conversationHistory.append((
@@ -1801,6 +3104,107 @@ final class CompanionManager: ObservableObject {
             ClickyAnalytics.trackTTSError(error: error.localizedDescription)
             print("⚠️ Speech synthesis error: \(error)")
         }
+    }
+
+    // MARK: - Typed Questions And Chat History
+
+    private static let typedQuestionNoteForSystemPrompt = """
+
+
+    typed question:
+    the user typed this question in clicky's menu bar panel instead of speaking, often because they can't talk right now (a meeting or a call). your reply is shown as text in the panel, and spoken only if they turned the voice on. everything else stays the same: same style, and point or draw on screen when it helps.
+    """
+
+    /// "Hold Control+Option to talk, double tap Control to type": a double
+    /// tap of the left Control key opens the menu bar panel with the cursor
+    /// in the typing box.
+    private func bindLeftControlDoubleTaps() {
+        leftControlDoubleTapCancellable = globalPushToTalkShortcutMonitor
+            .leftControlDoubleTapPublisher
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in
+                self?.handleLeftControlDoubleTap()
+            }
+    }
+
+    private func handleLeftControlDoubleTap() {
+        guard hasCompletedOnboarding && allPermissionsGranted else { return }
+        guard !onboardingTour.isBlockingPushToTalk else { return }
+        print("⌨️ Typing: left Control double tapped, opening the panel to type")
+        openMenuBarPanelForTyping()
+    }
+
+    /// Shows the menu bar panel (MenuBarPanelManager listens, then calls
+    /// `putCursorInTypedQuestionField` once the panel is up).
+    func openMenuBarPanelForTyping() {
+        NotificationCenter.default.post(name: .clickyOpenPanelForTyping, object: nil)
+    }
+
+    func putCursorInTypedQuestionField() {
+        menuBarPanelPage = .chat
+        typedQuestionFieldFocusRequestCount += 1
+    }
+
+    func setSpeakingTypedAnswers(_ isEnabled: Bool) {
+        isSpeakingTypedAnswers = isEnabled
+        UserDefaults.standard.set(isEnabled, forKey: Self.speakTypedAnswersUserDefaultsKey)
+        // Turning the voice off while a typed answer is being read aloud
+        // silences it right away.
+        if !isEnabled && lastQuestionWasTyped {
+            speechSynthesisProvider.stopPlayback()
+        }
+    }
+
+    /// "Forget": the panel's history and the model's memory of the
+    /// conversation, so the next question starts fresh.
+    func clearChatHistory() {
+        companionChatHistory.removeAllEntries()
+        conversationHistory.removeAll()
+        lastAnsweredCompanionQuestionIdentifier = nil
+        print("💬 Chat history: cleared")
+    }
+
+    /// A question typed in the menu bar panel: answered like a spoken one (the screen
+    /// it needs, the strip, secrets covered, pointing and drawing).
+    func askTypedQuestion(_ typedQuestionText: String) {
+        guard !onboardingTour.isBlockingPushToTalk else { return }
+        print("⌨️ Typing: \"\(typedQuestionText)\"")
+
+        // Same clean slate as pressing push-to-talk.
+        transientHideTask?.cancel()
+        transientHideTask = nil
+        if !isClickyCursorEnabled && !isOverlayVisible {
+            overlayWindowManager.hasShownOverlayBefore = true
+            overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
+            isOverlayVisible = true
+        }
+        currentResponseTask?.cancel()
+        sentScreenImagesPreviewPanelManager.hidePreviewNow()
+        // Nothing was captured at a key release for this question, so the
+        // screens are captured when it is sent (Clicky's own windows,
+        // including the menu bar panel, are never in the capture).
+        discardPendingKeyReleaseCaptures()
+        speechSynthesisProvider.stopPlayback()
+        clearDetectedElementLocation()
+        stopScreenDrawingAndEraseMarks()
+        // The blue cursor shows the answer's pointing even if the user was
+        // typing in another app a moment ago.
+        isSystemPointerHiddenWhileTyping = false
+        isSystemPointerHiddenWhileIdleInFullScreen = false
+
+        lastTranscript = typedQuestionText
+        lastQuestionWasTyped = true
+        sendTranscriptToClaudeWithScreenshot(transcript: typedQuestionText, wasTypedInPanel: true)
+    }
+
+    /// True when the question being answered was typed and the panel's
+    /// speaker is off, so even an error isn't said out loud.
+    private var isAnsweringQuietlyBecauseTyped: Bool {
+        lastQuestionWasTyped && !isSpeakingTypedAnswers
+    }
+
+    private func shouldSpeakAnswer(to preparedCompanionQuestion: PreparedCompanionQuestion) -> Bool {
+        !preparedCompanionQuestion.wasTypedInPanel || isSpeakingTypedAnswers
     }
 
     // MARK: - Click-Along Walkthrough
@@ -2457,6 +3861,62 @@ final class CompanionManager: ObservableObject {
         }
     }
 
+    // MARK: - Your Tasks (Saved Tasks List, Show me once, PR 4)
+
+    /// From the panel's "Your tasks" row: the card listing every saved
+    /// task with Replay, Rename and Delete.
+    func showSavedTasksListFromPanel() {
+        wireSavedTasksListCallbacksIfNeeded()
+        savedTasksListPanelManager.show(isReplayAvailable: !isRecordingTask)
+    }
+
+    private func wireSavedTasksListCallbacksIfNeeded() {
+        guard !hasWiredSavedTasksListCallbacks else { return }
+        hasWiredSavedTasksListCallbacks = true
+        let panelState = savedTasksListPanelManager.panelState
+
+        panelState.onClosePressed = { [weak self] in
+            self?.savedTasksListPanelManager.hide()
+        }
+        panelState.onReplayPressed = { [weak self] savedTask in
+            self?.replaySavedTaskFromList(savedTask)
+        }
+        panelState.onTeachNewTaskPressed = { [weak self] in
+            guard let self else { return }
+            self.savedTasksListPanelManager.hide()
+            self.startRecordingTaskFromPanel()
+        }
+        panelState.onRenameSaved = { [weak self] taskIdentifier, typedTaskName in
+            guard let self else { return }
+            let renamedTask = SavedTaskLibrary.renameSavedTask(withIdentifier: taskIdentifier, to: typedTaskName)
+            if let renamedTask {
+                print("📋 Your tasks: renamed \"\(taskIdentifier)\" to \"\(renamedTask.name)\"")
+            }
+            self.savedTasksListPanelManager.reloadSavedTasks()
+        }
+        panelState.onDeleteConfirmed = { [weak self] taskIdentifier in
+            guard let self else { return }
+            // Drop the row at once; the reload below confirms it from disk.
+            self.savedTasksListPanelManager.panelState.savedTasks.removeAll { $0.id == taskIdentifier }
+            let didDeleteTask = SavedTaskLibrary.deleteSavedTask(withIdentifier: taskIdentifier)
+            print("📋 Your tasks: \(didDeleteTask ? "deleted" : "couldn't delete") \"\(taskIdentifier)\"")
+            self.savedTasksListPanelManager.reloadSavedTasks()
+        }
+    }
+
+    /// Replay from the card: the same guided replay as saying "replay
+    /// <name>". A walkthrough already running is ended first so the two
+    /// don't both watch clicks.
+    private func replaySavedTaskFromList(_ savedTask: RecordedTask) {
+        guard !isRecordingTask else { return }
+        savedTasksListPanelManager.hide()
+        if activeClickAlongWalkthrough != nil {
+            stopWalkthroughNow(reason: "the user replayed a task from Your tasks", spokenGoodbye: nil)
+        }
+        print("📋 Your tasks: replay \"\(savedTask.name)\"")
+        handleTaskReplayRequest(.replay(savedTask))
+    }
+
     // MARK: - Watch Me Do This (Task Recording)
 
     /// Push-to-talk captures the screens at key release; a transcript that
@@ -2703,6 +4163,9 @@ final class CompanionManager: ObservableObject {
         taskRecordingCleanUpTask = nil
         self.taskRecordingAwaitingReview = nil
         taskRecordingPanelManager.hidePanel()
+        if savedTasksListPanelManager.isShowing {
+            savedTasksListPanelManager.reloadSavedTasks()
+        }
         print("🎬 Task recording: saved \"\(taskName)\" with \(recordedTask.steps.count) step(s) to \(taskRecordingAwaitingReview.recorder.taskFolderURL.path)")
         speakWalkthroughLine("saved \(taskName).")
     }
@@ -3108,7 +4571,9 @@ final class CompanionManager: ObservableObject {
         historyForAPI: [(userPlaceholder: String, assistantResponse: String)],
         questionForModel: String,
         allowWebSearch: Bool,
-        chatProvider: any BuddyChatProvider
+        chatProvider: any BuddyChatProvider,
+        chatHistoryEntryIdentifier: UUID?,
+        speaksReplyAloud: Bool
     ) async throws -> SpokenReplyAttempt {
         // Build image labels with the actual screenshot pixel dimensions
         // so Claude's coordinate space matches the image it sees. We
@@ -3118,10 +4583,17 @@ final class CompanionManager: ObservableObject {
             return (data: capture.imageData, label: capture.label + dimensionInfo)
         }
 
-        let speechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: { [weak self] in
-            guard let self, self.voiceState == .processing else { return }
-            self.voiceState = .responding
-        })
+        // A quiet typed answer still plays its drawing, on the timing the
+        // voice would have had, just without sound.
+        let speechStream: any BuddySpeechStream
+        if speaksReplyAloud {
+            speechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: { [weak self] in
+                guard let self, self.voiceState == .processing else { return }
+                self.voiceState = .responding
+            })
+        } else {
+            speechStream = SilentTimedSpeechStream()
+        }
         // Plain replies are spoken as before (everything from the first "["
         // is held back, so a [NEED_SCREEN] reply is never spoken). A reply
         // with a ```draw block is spoken line by line and drawn on screen.
@@ -3138,9 +4610,19 @@ final class CompanionManager: ObservableObject {
                 print("📥 First reply text after \(String(format: "%.1f", Date().timeIntervalSince(requestStartDate))) s")
             }
             replyTextArrivalTracker.hasReceivedAnyText = true
-            // No streaming text display, but the voice (and any drawing)
-            // follows the stream
+            // The voice (and any drawing) follows the stream, and so does
+            // the answer in the typing card.
             screenDrawingConductor.handleAccumulatedReplyText(accumulatedReplyText)
+            if let chatHistoryEntryIdentifier {
+                self.companionChatHistory.updateAnswerWhileStreaming(
+                    forEntryWithIdentifier: chatHistoryEntryIdentifier,
+                    partialReplyText: accumulatedReplyText
+                )
+            }
+            // No voice to wait for: the answer has started once text arrives.
+            if !speaksReplyAloud && self.voiceState == .processing {
+                self.voiceState = .responding
+            }
         }
 
         let fullResponseText: String
@@ -3375,6 +4857,26 @@ final class CompanionManager: ObservableObject {
         return pageTourScreenCaptures
     }
 
+    /// Sent when the web search tool goes with the request. The date is
+    /// there because models don't know it, and without it they search for
+    /// (or answer with) news from around their training cutoff. A highlight
+    /// has its own search instructions, so it only gets the date.
+    nonisolated static func webSearchNoteForSystemPrompt(currentDate: Date, includesSearchInstructions: Bool) -> String {
+        let dateFormatter = DateFormatter()
+        dateFormatter.locale = Locale(identifier: "en_US")
+        dateFormatter.dateFormat = "EEEE, MMMM d, yyyy"
+        let todayLine = "today is \(dateFormatter.string(from: currentDate))."
+        guard includesSearchInstructions else {
+            return "\n\n" + todayLine + "\n"
+        }
+        return """
+
+
+        web search:
+        \(todayLine) you can search the web. the user asked about something that may have changed since you were trained, like news, scores, prices, weather or a release, so search first and answer from what you find, using the most recent results. never say you can't browse or that your knowledge has a cutoff. if the question turns out to be about what's on their screen, just answer it without searching. after searching, still answer in one or two spoken sentences, unless they asked for more. your reply is spoken, so don't put links, urls, citations or source names in it at all, not even in brackets, unless the user asks where it came from.
+        """
+    }
+
     private static let highlightNoteForSystemPrompt = """
 
 
@@ -3389,6 +4891,22 @@ final class CompanionManager: ObservableObject {
     /// The tag the model replies with when what it was sent isn't enough.
     private static let fullScreenRequestTag = "[NEED_SCREEN]"
 
+    /// The tag the model replies with when the user asked Clicky to do
+    /// something on their Mac rather than explain it ("convert this jpeg
+    /// to png"), so Do it for me takes over.
+    private static let doItInsteadTag = "[DO_IT]"
+
+    static func replyAsksToDoItInstead(_ responseText: String) -> Bool {
+        return responseText.contains(doItInsteadTag)
+    }
+
+    static let doItInsteadNoteForSystemPrompt = """
+
+
+    doing things for the user:
+    you can also use the user's mac for them: click, type, open apps and websites, use menus, the way a person would. if the user is asking you to do something on their computer for them (for example "convert this jpeg to png", "move these files into a new folder", "turn on do not disturb", "make this text bold", "send this to sam"), reply with only [DO_IT] and nothing else, and clicky will do it step by step. only when they ask you to do it. if they ask how to do something, want an explanation, or ask a question, answer normally as usual.
+    """
+
     static func replyAsksForTheFullScreen(_ responseText: String) -> Bool {
         return responseText.contains(fullScreenRequestTag)
     }
@@ -3396,7 +4914,9 @@ final class CompanionManager: ObservableObject {
     /// Removes a [NEED_SCREEN] tag so it is never spoken (for example if the
     /// model asks again after already getting every screen).
     static func removingFullScreenRequests(from responseText: String) -> String {
-        return responseText.replacingOccurrences(of: fullScreenRequestTag, with: "")
+        return responseText
+            .replacingOccurrences(of: fullScreenRequestTag, with: "")
+            .replacingOccurrences(of: doItInsteadTag, with: "")
     }
 
     /// Tells the model what it was sent this time and how to ask for more.
@@ -4024,14 +5544,37 @@ final class CompanionManager: ObservableObject {
         return drawingLines.joined(separator: "\n")
     }
 
+    // MARK: - Onboarding Tour: Voice Download
+
+    /// Copies the voice's download state into the published properties
+    /// the tour card watches.
+    private func mirrorVoicePreparationState() {
+        let currentVoicePreparationState = speechSynthesisProvider.preparationState
+        if voicePreparationState != currentVoicePreparationState {
+            voicePreparationState = currentVoicePreparationState
+        }
+        let voiceIsReadyNow = speechSynthesisProvider.isReadyToSpeak
+        if isVoiceReadyToSpeak != voiceIsReadyNow {
+            isVoiceReadyToSpeak = voiceIsReadyNow
+        }
+    }
+
+    /// "Try again" on the tour's voice download card after a failed
+    /// download (usually no internet). Files already downloaded are kept.
+    func retryVoiceDownload() {
+        guard voicePreparationState == .failed else { return }
+        speechSynthesisProvider.prepareInBackground()
+    }
+
     // MARK: - Onboarding Tour: Opening
 
     /// The very first moment of the tour, before any card: the blue cursor
     /// appears and Clicky waves by handwriting a big "hi" across the screen,
     /// writes who it is, points, circles its own "hi" and leaves a sticky
     /// note, then the welcome card appears. Nothing is captured or sent.
-    /// On first launch the voice is usually still downloading, so this
-    /// plays silently on the same timing (the notes carry the words).
+    /// On first launch the tour waits for the voice download first (with a
+    /// download bar); only if the user chose to start without it does this
+    /// play silently on the same timing (the notes carry the words).
     func performOnboardingOpening() async {
         prepareForOnboardingPerformance()
         let openingScreen = Self.screenUnderMouse()

@@ -56,6 +56,14 @@ protocol BuddySpeechSynthesisProvider: AnyObject {
     /// a model load (the onboarding tour shows this while it downloads).
     var isReadyToSpeak: Bool { get }
 
+    /// Where the download and load of the voice stand, for the onboarding
+    /// tour's download bar.
+    var preparationState: BuddySpeechPreparationState { get }
+
+    /// Called on the main actor whenever `preparationState` changes, so the
+    /// download bar moves as the bytes arrive.
+    var onPreparationStateChanged: (() -> Void)? { get set }
+
     /// Starts a new spoken reply, stopping any reply that is still playing.
     /// `onFirstAudioStarted` is called on the main actor when the first
     /// sentence starts playing.
@@ -64,6 +72,21 @@ protocol BuddySpeechSynthesisProvider: AnyObject {
     /// Stops any in-progress reply immediately: playback, queued sentences
     /// and sentences still being synthesized.
     func stopPlayback()
+}
+
+/// How far along getting the voice ready is. On first launch the Kokoro
+/// model (about 330 MB) downloads, then loads; later launches skip straight
+/// to loading, which takes well under a second.
+enum BuddySpeechPreparationState: Equatable {
+    case notStarted
+    /// `fractionCompleted` runs from 0 to 1 over the whole download.
+    case downloading(fractionCompleted: Double)
+    /// Downloaded; Core ML is compiling and loading the model for this Mac.
+    case settingUp
+    case ready
+    /// The download or load failed (usually no internet). Calling
+    /// `prepareInBackground()` again retries.
+    case failed
 }
 
 enum BuddySpeechSynthesisProviderFactory {

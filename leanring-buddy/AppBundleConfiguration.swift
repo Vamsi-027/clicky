@@ -26,3 +26,4 @@ enum AppBundleConfiguration {
         return trimmedValue.isEmpty ? nil : trimmedValue
     }
 }
+
