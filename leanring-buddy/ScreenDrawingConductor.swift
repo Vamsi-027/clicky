@@ -15,7 +15,9 @@
 //  Placement: coordinates are pixels of the screenshot the model saw, mapped
 //  to the screen like [POINT:x,y] (window crops and user crops included).
 //  point(...) and ring(...) then snap onto the real control nearby through
-//  Accessibility (PrecisePointingSnapper), when one fits.
+//  Accessibility (PrecisePointingSnapper), when one fits; highlight(...) and
+//  underline(...) snap onto the real line of text, and notes move off what
+//  is already marked (ScreenDrawingPlacement.swift).
 //
 //  Replies without a drawing block go through the usual spoken-reply path:
 //  this only holds back text that might start a block ("`") or a tag ("[").
@@ -171,6 +173,9 @@ final class ScreenDrawingConductor {
     private var marksWaitingForNewPageSectionLine: [PlacedMark] = []
     private var spokenLines: [String] = []
     private var markDescriptionsForModel: [String] = []
+    /// What this reply has marked so far (AppKit global), so notes placed
+    /// later go beside those things instead of over them.
+    private var occupiedMarkFrames: [CGRect] = []
 
     /// Walkthrough: the control this reply's target(...) rings, which the
     /// user is asked to click next. The last target in a reply wins.
@@ -333,6 +338,8 @@ final class ScreenDrawingConductor {
         case .scrollToPageScreen(let screenNumber):
             // The marks after it are drawn on that screenshot either way.
             selectedScreenNumber = screenNumber
+            // The earlier part's marks fade, so they no longer take space.
+            occupiedMarkFrames.removeAll()
             guard scrollPageToPosition != nil,
                   screenCaptures.indices.contains(screenNumber - 1),
                   let pageTourScrollPosition = screenCaptures[screenNumber - 1].pageTourScrollPosition else {
@@ -352,6 +359,7 @@ final class ScreenDrawingConductor {
             ))
         case .clearDrawing:
             screenDrawingCanvas.eraseAllMarks()
+            occupiedMarkFrames.removeAll()
         case .waitForUser(let hint):
             hasWalkthroughManualStep = true
             walkthroughManualStepHint = hint
@@ -687,7 +695,7 @@ final class ScreenDrawingConductor {
             } else {
                 snappedPoint = await snapPointToControl(mappedPoint(x, y), label)
             }
-            return PlacedMark(shape: .pointRing(center: snappedPoint), displayFrame: displayFrame, cursorTarget: snappedPoint, cursorLabel: label)
+            return rememberedPlacedMark(PlacedMark(shape: .pointRing(center: snappedPoint), displayFrame: displayFrame, cursorTarget: snappedPoint, cursorLabel: label))
 
         case .ring(let x, let y, let width, let height, let label):
             let snappedRect: CGRect
@@ -696,7 +704,11 @@ final class ScreenDrawingConductor {
             } else {
                 snappedRect = await snapRectToControl(mappedRect(x, y, width, height), label)
             }
-            return PlacedMark(shape: .ring(rect: snappedRect, label: label), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+            // A control that runs past the screen edge (a row in a window
+            // half off screen) is ringed where it can be seen.
+            let visibleRect = snappedRect.intersection(displayFrame)
+            let ringedRect = (visibleRect.isNull || visibleRect.width < 4 || visibleRect.height < 4) ? snappedRect : visibleRect
+            return rememberedPlacedMark(PlacedMark(shape: .ring(rect: ringedRect, label: label), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil))
 
         case .clickTarget(let x, let y, let width, let height, let label):
             // Same as ring, snapped onto the real control so the click
@@ -709,26 +721,50 @@ final class ScreenDrawingConductor {
             }
             var placedTargetMark = PlacedMark(shape: .ring(rect: snappedRect, label: label), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
             placedTargetMark.isWalkthroughClickTarget = true
-            return placedTargetMark
+            return rememberedPlacedMark(placedTargetMark)
 
         case .highlight(let x, let y, let width, let height):
-            return PlacedMark(shape: .highlight(rect: mappedRect(x, y, width, height)), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+            let modelRect = mappedRect(x, y, width, height)
+            var highlightedRect = modelRect
+            // A page tour screen may be scrolled away right now, but its
+            // picture is what the model saw, so reading it is still right.
+            let textLineFrames = await ScreenDrawingTextLineReader.textLineFrames(near: modelRect, in: screenCapture)
+            if let snappedRect = ScreenDrawingTextSnapping.snappedHighlightRect(modelRect: modelRect, textLineFrames: textLineFrames) {
+                highlightedRect = snappedRect
+                print("✏️ Screen drawing: highlight snapped onto the text (moved \(Int(hypot(snappedRect.midX - modelRect.midX, snappedRect.midY - modelRect.midY))) pt)")
+            } else {
+                print("✏️ Screen drawing: highlight kept where the model put it (no line of text fits)")
+            }
+            return rememberedPlacedMark(PlacedMark(shape: .highlight(rect: highlightedRect), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil))
 
         case .underline(let x, let y, let width):
             let mappedStart = mappedPoint(x, y)
             let mappedEnd = mappedPoint(x + width, y)
-            return PlacedMark(shape: .underline(start: mappedStart, width: max(4, mappedEnd.x - mappedStart.x)), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+            var underlineStart = mappedStart
+            var underlineWidth = max(4, mappedEnd.x - mappedStart.x)
+            let areaAroundUnderline = CGRect(x: underlineStart.x, y: underlineStart.y, width: underlineWidth, height: 20)
+            let textLineFrames = await ScreenDrawingTextLineReader.textLineFrames(near: areaAroundUnderline, in: screenCapture)
+            if let snappedUnderline = ScreenDrawingTextSnapping.snappedUnderline(modelStart: underlineStart, modelWidth: underlineWidth, textLineFrames: textLineFrames) {
+                print("✏️ Screen drawing: underline snapped under the text (moved \(Int(hypot(snappedUnderline.start.x - underlineStart.x, snappedUnderline.start.y - underlineStart.y))) pt)")
+                underlineStart = snappedUnderline.start
+                underlineWidth = snappedUnderline.width
+            } else {
+                print("✏️ Screen drawing: underline kept where the model put it (no line of text fits)")
+            }
+            return rememberedPlacedMark(PlacedMark(shape: .underline(start: underlineStart, width: underlineWidth), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil))
 
         case .arrow(let fromX, let fromY, let toX, let toY, let label):
             return PlacedMark(shape: .arrow(from: mappedPoint(fromX, fromY), to: mappedPoint(toX, toY), label: label), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
 
         case .label(let x, let y, let text):
-            return PlacedMark(shape: .label(topLeft: mappedPoint(x, y), text: text), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+            return placedNoteMark(.label(topLeft: mappedPoint(x, y), text: text), displayFrame: displayFrame)
 
         case .stepNumber(let x, let y, let number):
-            return PlacedMark(shape: .stepNumber(center: mappedPoint(x, y), number: number), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+            return rememberedPlacedMark(PlacedMark(shape: .stepNumber(center: mappedPoint(x, y), number: number), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil))
 
         case .frame(let x, let y, let width, let height, let label):
+            // Not remembered as taken: a note inside a frame is usually about
+            // that area.
             return PlacedMark(shape: .frame(rect: mappedRect(x, y, width, height), label: label), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
 
         case .trace(let points, let label):
@@ -736,16 +772,16 @@ final class ScreenDrawingConductor {
             return PlacedMark(shape: .trace(points: mappedPoints, label: label), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
 
         case .write(let x, let y, let text):
-            return PlacedMark(shape: .write(topLeft: mappedPoint(x, y), text: text), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+            return placedNoteMark(.write(topLeft: mappedPoint(x, y), text: text), displayFrame: displayFrame)
 
         case .sticky(let x, let y, let text):
-            return PlacedMark(shape: .sticky(topLeft: mappedPoint(x, y), text: text), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+            return placedNoteMark(.sticky(topLeft: mappedPoint(x, y), text: text), displayFrame: displayFrame)
 
         case .check(let x, let y):
-            return PlacedMark(shape: .check(center: mappedPoint(x, y)), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+            return rememberedPlacedMark(PlacedMark(shape: .check(center: mappedPoint(x, y)), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil))
 
         case .cross(let x, let y):
-            return PlacedMark(shape: .cross(center: mappedPoint(x, y)), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+            return rememberedPlacedMark(PlacedMark(shape: .cross(center: mappedPoint(x, y)), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil))
 
         case .spotlight(let x, let y, let width, let height):
             return PlacedMark(shape: .spotlight(rect: mappedRect(x, y, width, height)), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
@@ -754,6 +790,55 @@ final class ScreenDrawingConductor {
              .waitForUser, .finishWalkthrough:
             return nil
         }
+    }
+
+    /// Notes what a mark sits on, so later notes stay off it.
+    private func rememberedPlacedMark(_ placedMark: PlacedMark) -> PlacedMark {
+        if let shape = placedMark.shape,
+           let anchoredFrame = ScreenDrawingScreenChangeRules.anchoredFrame(of: shape) {
+            occupiedMarkFrames.append(anchoredFrame)
+        }
+        return placedMark
+    }
+
+    /// A sticky, write or label note, moved beside what it would cover and
+    /// kept on its display. The note itself is then taken space too, so
+    /// two notes don't stack.
+    private func placedNoteMark(_ noteShape: ScreenDrawingMarkShape, displayFrame: CGRect) -> PlacedMark {
+        guard let estimatedNoteSize = ScreenDrawingNotePlacement.estimatedNoteSize(for: noteShape) else {
+            return PlacedMark(shape: noteShape, displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+        }
+        let proposedTopLeft: CGPoint
+        switch noteShape {
+        case .sticky(let topLeft, _), .write(let topLeft, _), .label(let topLeft, _):
+            proposedTopLeft = topLeft
+        default:
+            return PlacedMark(shape: noteShape, displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+        }
+        let proposedFrame = ScreenDrawingNotePlacement.noteFrame(topLeft: proposedTopLeft, size: estimatedNoteSize)
+        let placedFrame = ScreenDrawingNotePlacement.placedNoteFrame(
+            proposedFrame: proposedFrame,
+            avoiding: occupiedMarkFrames,
+            within: displayFrame
+        )
+        occupiedMarkFrames.append(placedFrame)
+        let placedTopLeft = ScreenDrawingNotePlacement.topLeft(ofNoteFrame: placedFrame)
+        if hypot(placedTopLeft.x - proposedTopLeft.x, placedTopLeft.y - proposedTopLeft.y) > 1 {
+            print("✏️ Screen drawing: moved a note \(Int(hypot(placedTopLeft.x - proposedTopLeft.x, placedTopLeft.y - proposedTopLeft.y))) pt so it doesn't cover a marked thing or run off the screen")
+        }
+
+        let placedShape: ScreenDrawingMarkShape
+        switch noteShape {
+        case .sticky(_, let text):
+            placedShape = .sticky(topLeft: placedTopLeft, text: text)
+        case .write(_, let text):
+            placedShape = .write(topLeft: placedTopLeft, text: text)
+        case .label(_, let text):
+            placedShape = .label(topLeft: placedTopLeft, text: text)
+        default:
+            placedShape = noteShape
+        }
+        return PlacedMark(shape: placedShape, displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
     }
 }
 

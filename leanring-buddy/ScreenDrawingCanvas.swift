@@ -270,6 +270,11 @@ final class ScreenDrawingCanvas: ObservableObject {
     private var stopAnimatingTask: Task<Void, Never>?
     private var automaticEraseTask: Task<Void, Never>?
     private var finishErasingTask: Task<Void, Never>?
+    /// Looks at the window list while marks are up, so they fade when the
+    /// screen under them changes (`ScreenDrawingScreenChangeRules`).
+    private var screenChangeWatchTask: Task<Void, Never>?
+    private var windowsWhenDrawingStarted: [OnScreenWindowSummary] = []
+    static let screenChangeCheckIntervalInSeconds: TimeInterval = 0.4
 
     var hasMarks: Bool {
         !marks.isEmpty
@@ -299,6 +304,7 @@ final class ScreenDrawingCanvas: ObservableObject {
         ))
         animateUntil(marks.map(\.revealEndDate).max() ?? Date())
         scheduleAutomaticErase()
+        startWatchingForScreenChangesIfNeeded()
     }
 
     /// Fades out and removes every mark (a new question, "clear()", or the
@@ -382,6 +388,8 @@ final class ScreenDrawingCanvas: ObservableObject {
     func removeAllMarksNow() {
         automaticEraseTask?.cancel()
         finishErasingTask?.cancel()
+        screenChangeWatchTask?.cancel()
+        screenChangeWatchTask = nil
         marks.removeAll()
         erasingStartDate = nil
         keepsMarksUntilErased = false
@@ -397,6 +405,50 @@ final class ScreenDrawingCanvas: ObservableObject {
             guard !Task.isCancelled else { return }
             self?.isAnimating = false
         }
+    }
+
+    /// While marks are up, checks a few times a second whether a menu or
+    /// window opened over them or the window under them moved. If so, the
+    /// marks already drawn fade (they point at a screen that is gone); marks
+    /// still waiting for their line in the voice stay. Walkthrough rings are
+    /// left alone: the walkthrough itself watches the click and looks again.
+    private func startWatchingForScreenChangesIfNeeded() {
+        guard screenChangeWatchTask == nil else { return }
+        windowsWhenDrawingStarted = OnScreenWindowList.currentWindows()
+        screenChangeWatchTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(Self.screenChangeCheckIntervalInSeconds * 1_000_000_000))
+                guard !Task.isCancelled, let self else { return }
+                guard self.hasMarks else {
+                    self.screenChangeWatchTask = nil
+                    return
+                }
+                self.fadeMarksIfScreenChangedUnderThem()
+            }
+        }
+    }
+
+    private func fadeMarksIfScreenChangedUnderThem() {
+        guard !keepsMarksUntilErased, erasingStartDate == nil else { return }
+        let now = Date()
+        let mainDisplayHeight = NSScreen.screens.first?.frame.height ?? 0
+        let drawnMarkFrames = marks
+            .filter { $0.drawStartDate <= now && $0.individualErasingStartDate == nil }
+            .compactMap { ScreenDrawingScreenChangeRules.anchoredFrame(of: $0.shape) }
+            .map { ScreenDrawingScreenChangeRules.coreGraphicsFrame(forAppKitFrame: $0, mainDisplayHeight: mainDisplayHeight) }
+        guard !drawnMarkFrames.isEmpty else { return }
+
+        let windowsNow = OnScreenWindowList.currentWindows()
+        guard ScreenDrawingScreenChangeRules.screenChangedUnderMarks(
+            markFramesInCoreGraphicsCoordinates: drawnMarkFrames,
+            windowsWhenDrawn: windowsWhenDrawingStarted,
+            windowsNow: windowsNow
+        ) else { return }
+
+        print("✏️ Screen drawing: the screen changed under the drawing (a menu or window opened over it, or its window moved), so the marks fade")
+        // Later marks are judged against the screen as it is now.
+        windowsWhenDrawingStarted = windowsNow
+        eraseMarksAlreadyStarted()
     }
 
     private func scheduleAutomaticErase() {
@@ -418,8 +470,6 @@ final class ScreenDrawingCanvas: ObservableObject {
 /// wobble makes them look drawn by hand without changing between frames.
 nonisolated enum ScreenDrawingMarkPathBuilder {
 
-    /// Space between a ring and the box it goes around.
-    static let ringPaddingInPoints: CGFloat = 9
     static let pointRingRadiusInPoints: CGFloat = 18
     /// Handwriting wraps at this width.
     static let writingWidthInPoints: CGFloat = 360
@@ -441,14 +491,7 @@ nonisolated enum ScreenDrawingMarkPathBuilder {
                 randomNumbers: &randomNumbers
             )
         case .ring(let rect, _):
-            let paddedRect = rect.insetBy(dx: -ringPaddingInPoints, dy: -ringPaddingInPoints * 0.8)
-            // Very flat boxes (a menu title, a line of text) still get a loop
-            // you can see, not a squashed line.
-            let minimumRingHeight: CGFloat = 26
-            let ringRect = paddedRect.height >= minimumRingHeight
-                ? paddedRect
-                : paddedRect.insetBy(dx: 0, dy: -(minimumRingHeight - paddedRect.height) / 2)
-            return loopPath(around: ringRect, randomNumbers: &randomNumbers)
+            return ringLoopPath(hugging: rect, randomNumbers: &randomNumbers)
         case .highlight(let rect):
             return wavyLinePath(
                 from: CGPoint(x: rect.minX, y: rect.midY),
@@ -515,6 +558,109 @@ nonisolated enum ScreenDrawingMarkPathBuilder {
                 y: endPoint.y - (nextPoint.y - startPoint.y) / 6
             )
             path.addCurve(to: endPoint, control1: firstControlPoint, control2: secondControlPoint)
+        }
+        return path
+    }
+
+    /// How a ring's loop hugs the box it goes around.
+    nonisolated struct RingLoopGeometry: Equatable {
+        /// 2 is an oval; higher values square the loop off, like a pill.
+        let roundnessExponent: Double
+        let center: CGPoint
+        let radiusX: CGFloat
+        let radiusY: CGFloat
+    }
+
+    /// The loop for ring(...): a pill for wide or tall things (a file row,
+    /// a line of text, a sidebar) and a rounder loop for compact ones (a
+    /// button, an icon). Either way every corner of the box is inside the
+    /// loop, instead of an oval that cuts through the ends of a wide box or
+    /// balloons far past it.
+    static func ringLoopGeometry(hugging targetRect: CGRect) -> RingLoopGeometry {
+        let targetAspectRatio = targetRect.width / max(1, targetRect.height)
+        let isElongated = targetAspectRatio >= 2.2 || targetAspectRatio <= 1 / 2.2
+
+        // A little room between the box and the pen line.
+        var paddedRect = isElongated
+            ? targetRect.insetBy(dx: -6, dy: -5)
+            : targetRect.insetBy(dx: -4, dy: -4)
+        // Very flat boxes (a menu title, a line of text) still get a loop
+        // you can see, not a squashed line.
+        let minimumPaddedHeight: CGFloat = 22
+        if paddedRect.height < minimumPaddedHeight {
+            paddedRect = paddedRect.insetBy(dx: 0, dy: -(minimumPaddedHeight - paddedRect.height) / 2)
+        }
+        let minimumPaddedWidth: CGFloat = 22
+        if paddedRect.width < minimumPaddedWidth {
+            paddedRect = paddedRect.insetBy(dx: -(minimumPaddedWidth - paddedRect.width) / 2, dy: 0)
+        }
+
+        let roundnessExponent: Double = isElongated ? 4 : 2.6
+        let halfWidth = paddedRect.width / 2
+        let halfHeight = paddedRect.height / 2
+        // The loop is |x/rx|^n + |y/ry|^n = 1. Scaling both radii by
+        // 2^(1/n) puts the box's corners exactly on it. For a pill, the
+        // short side gets a fixed margin and the long side only as much as
+        // the corners need, so a wide row's ring stays close to its ends.
+        let radiusX: CGFloat
+        let radiusY: CGFloat
+        if isElongated {
+            let shortSideScale = 1.3
+            let longSideScale = pow(1 - pow(1 / shortSideScale, roundnessExponent), -1 / roundnessExponent)
+            if targetAspectRatio >= 1 {
+                radiusX = halfWidth * CGFloat(longSideScale)
+                radiusY = halfHeight * CGFloat(shortSideScale)
+            } else {
+                radiusX = halfWidth * CGFloat(shortSideScale)
+                radiusY = halfHeight * CGFloat(longSideScale)
+            }
+        } else {
+            let cornerScale = CGFloat(pow(2, 1 / roundnessExponent))
+            radiusX = halfWidth * cornerScale
+            radiusY = halfHeight * cornerScale
+        }
+        return RingLoopGeometry(
+            roundnessExponent: roundnessExponent,
+            center: CGPoint(x: paddedRect.midX, y: paddedRect.midY),
+            radiusX: radiusX,
+            radiusY: radiusY
+        )
+    }
+
+    /// A pen loop following `ringLoopGeometry`, with the same seeded wobble
+    /// and small overshoot as `loopPath`.
+    static func ringLoopPath(hugging targetRect: CGRect, randomNumbers: inout SeededRandomNumbers) -> Path {
+        let geometry = ringLoopGeometry(hugging: targetRect)
+        let startAngle = -Double.pi * 0.62 + randomNumbers.nextValue(in: -0.2...0.2)
+        let sweepAngle = Double.pi * 2 * 1.09
+        let firstWavePhase = randomNumbers.nextValue(in: 0...(2 * Double.pi))
+        let secondWavePhase = randomNumbers.nextValue(in: 0...(2 * Double.pi))
+        let spiralGrowth = randomNumbers.nextValue(in: 0.03...0.06)
+        let shapePower = 2 / geometry.roundnessExponent
+
+        var path = Path()
+        let stepCount = 96
+        for stepIndex in 0...stepCount {
+            let stepFraction = Double(stepIndex) / Double(stepCount)
+            let angle = startAngle + sweepAngle * stepFraction
+            let wobble = 1
+                + 0.02 * sin(3 * angle + firstWavePhase)
+                + 0.012 * sin(5 * angle + secondWavePhase)
+                + spiralGrowth * stepFraction
+            let cosine = cos(angle)
+            let sine = sin(angle)
+            // Superellipse: the sign keeps the quadrant, the power squares it.
+            let shapedX = (cosine < 0 ? -1 : 1) * pow(abs(cosine), shapePower)
+            let shapedY = (sine < 0 ? -1 : 1) * pow(abs(sine), shapePower)
+            let point = CGPoint(
+                x: geometry.center.x + CGFloat(shapedX * wobble) * geometry.radiusX,
+                y: geometry.center.y + CGFloat(shapedY * wobble) * geometry.radiusY
+            )
+            if stepIndex == 0 {
+                path.move(to: point)
+            } else {
+                path.addLine(to: point)
+            }
         }
         return path
     }
@@ -811,13 +957,17 @@ struct ScreenDrawingMarksView: View {
         switch viewShape {
         case .ring(let rect, let label):
             guard let label, textOpacity > 0 else { return }
-            let ringRightEdge = rect.maxX + ScreenDrawingMarkPathBuilder.ringPaddingInPoints + 8
+            // The name sits just outside the loop (which is wider than the
+            // box), on the right unless it would run off the screen.
+            let ringLoopGeometry = ScreenDrawingMarkPathBuilder.ringLoopGeometry(hugging: rect)
+            let ringRightEdge = ringLoopGeometry.center.x + ringLoopGeometry.radiusX + 8
+            let ringLeftEdge = ringLoopGeometry.center.x - ringLoopGeometry.radiusX - 8
             let fitsOnTheRight = ringRightEdge + estimatedLabelPillWidth(of: label) < canvasSize.width
             drawLabelPill(
                 label,
                 at: fitsOnTheRight
                     ? CGPoint(x: ringRightEdge, y: rect.midY)
-                    : CGPoint(x: rect.minX - ScreenDrawingMarkPathBuilder.ringPaddingInPoints - 8, y: rect.midY),
+                    : CGPoint(x: ringLeftEdge, y: rect.midY),
                 anchor: fitsOnTheRight ? .leading : .trailing,
                 color: penColor,
                 opacity: textOpacity,
