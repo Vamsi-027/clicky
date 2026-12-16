@@ -87,10 +87,29 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
     /// coordinates (`ScreenDrawingBoard.widthInUnits` x `heightInUnits`,
     /// top-left origin) until endBoard(), onScreen(n) or scrollTo(n). Works
     /// without a screenshot, for explaining an idea.
-    case board(title: String?)
+    /// `columnCount` x `rowCount` is the grid that named boxes
+    /// (`boardBox`) are laid out on; Clicky picks a grid when left out.
+    case board(title: String?, columnCount: Int? = nil, rowCount: Int? = nil)
     /// Whiteboard: a rounded box with words in it, like a node in a
     /// diagram (x, y = its top-left corner, in board units).
     case boardNode(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat, text: String)
+    /// Whiteboard: a named box Clicky lays out itself, in the board's grid
+    /// cell (`column`, `row`, from 1) or the next free cell. Links, flows
+    /// and focus refer to it by `name`.
+    case boardBox(name: String, text: String, column: Int?, row: Int?)
+    /// Whiteboard: an arrow from one named box to another.
+    case boardLink(fromName: String, toName: String, label: String?)
+    /// Whiteboard: a dot travels along the link between two named boxes
+    /// (drawing the link first if there is none), and the box it reaches
+    /// lights up as it arrives.
+    case boardFlow(fromName: String, toName: String, label: String?)
+    /// Whiteboard: a named box lights up for a moment (what is being
+    /// talked about now).
+    case boardFocus(name: String)
+    /// Whiteboard: an arrow from a named box to the real thing on screen
+    /// (screenshot pixels, like ring), which is ringed. Ties the idea to
+    /// the user's own app.
+    case boardTie(name: String, x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat, label: String?)
     /// Whiteboard: marks after this go back on the screenshot.
     case endBoard
 
@@ -101,7 +120,7 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
             return false
         case .point, .ring, .highlight, .underline, .arrow, .label, .stepNumber,
              .frame, .trace, .write, .sticky, .check, .cross, .spotlight, .clickTarget,
-             .board, .boardNode:
+             .board, .boardNode, .boardBox, .boardLink, .boardFlow, .boardFocus, .boardTie:
             return true
         }
     }
@@ -153,6 +172,9 @@ nonisolated struct ScreenDrawingMarkOptions: Equatable, Sendable {
 
     /// Argument names that set options instead of being part of the call.
     static let optionArgumentNames: Set<String> = ["id", "name", "color", "colour", "screen"]
+    /// Whiteboard grid arguments (`board("…", cols: 3, rows: 2)`,
+    /// `node("dns", "DNS", col: 2, row: 1)`), read by name.
+    static let boardGridArgumentNames: Set<String> = ["cols", "columns", "rows", "col", "column", "row"]
 }
 
 /// One argument of a call line: a number, or text (quoted or a bare word).
@@ -227,7 +249,21 @@ nonisolated enum ScreenDrawingLineParser {
         // else is read by position, as before.
         var markOptions = ScreenDrawingMarkOptions()
         var positionalArguments: [ScreenDrawingArgument] = []
+        var boardGridNumbers: [String: Int] = [:]
         for namedArgument in namedArguments {
+            if let argumentName = namedArgument.name?.lowercased(),
+               ScreenDrawingMarkOptions.boardGridArgumentNames.contains(argumentName) {
+                if let gridNumber = namedArgument.argument.numberValue, gridNumber >= 1, gridNumber < 100 {
+                    // "column"/"col" and "columns"/"cols" read the same way.
+                    switch argumentName {
+                    case "cols", "columns": boardGridNumbers["columns"] = Int(gridNumber)
+                    case "rows": boardGridNumbers["rows"] = Int(gridNumber)
+                    case "col", "column": boardGridNumbers["column"] = Int(gridNumber)
+                    default: boardGridNumbers["row"] = Int(gridNumber)
+                    }
+                }
+                continue
+            }
             guard let argumentName = namedArgument.name?.lowercased(),
                   ScreenDrawingMarkOptions.optionArgumentNames.contains(argumentName) else {
                 positionalArguments.append(namedArgument.argument)
@@ -251,7 +287,8 @@ nonisolated enum ScreenDrawingLineParser {
         guard let command = makeCommand(
             functionName: callParts.functionName,
             arguments: positionalArguments,
-            markOptions: markOptions
+            markOptions: markOptions,
+            boardGridNumbers: boardGridNumbers
         ) else {
             return .ignored(reason: "unsupported or malformed call: \(line.prefix(40))")
         }
@@ -371,9 +408,24 @@ nonisolated enum ScreenDrawingLineParser {
     private static func makeCommand(
         functionName: String,
         arguments: [ScreenDrawingArgument],
-        markOptions: ScreenDrawingMarkOptions
+        markOptions: ScreenDrawingMarkOptions,
+        boardGridNumbers: [String: Int] = [:]
     ) -> ScreenDrawingCommand? {
         let numbers = arguments.map(\.numberValue)
+
+        /// True when the call starts with a name rather than a number, like
+        /// connect("browser", "dns") instead of connect(10, 20, 80, 40):
+        /// the whiteboard's named-box form of the same word.
+        let startsWithName = !arguments.isEmpty && numbers[0] == nil
+
+        /// The text of the first `count` arguments, when they are all
+        /// non-empty words (box names).
+        func names(count nameCount: Int) -> [String]? {
+            guard arguments.count >= nameCount else { return nil }
+            let leadingNames = arguments.prefix(nameCount).map { $0.textValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard leadingNames.allSatisfy({ !$0.isEmpty }) else { return nil }
+            return leadingNames
+        }
 
         func number(at argumentIndex: Int) -> CGFloat? {
             guard argumentIndex < numbers.count, let numberValue = numbers[argumentIndex], numberValue.isFinite else { return nil }
@@ -393,6 +445,26 @@ nonisolated enum ScreenDrawingLineParser {
                 }
             }
             return nil
+        }
+
+        /// node("dns", "DNS server", col: 2, row: 1): a name, the words in
+        /// the box (the name itself when left out), and an optional cell.
+        /// node(name: "dns", "DNS server") works too.
+        func namedBoardBox() -> ScreenDrawingCommand? {
+            let textArguments = arguments
+                .map { $0.textValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let boxName: String
+            let boxText: String
+            if let nameFromOption = markOptions.markIdentifier, textArguments.count <= 1 {
+                boxName = nameFromOption
+                boxText = textArguments.first ?? nameFromOption
+            } else {
+                guard let firstText = textArguments.first else { return nil }
+                boxName = firstText
+                boxText = textArguments.count >= 2 ? textArguments[1] : firstText
+            }
+            return .boardBox(name: boxName, text: boxText, column: boardGridNumbers["column"], row: boardGridNumbers["row"])
         }
 
         switch functionName.lowercased() {
@@ -437,6 +509,29 @@ nonisolated enum ScreenDrawingLineParser {
                   let width = number(at: 2), width > 0 else { return nil }
             return .underline(x: x, y: y, width: width)
 
+        case "link", "join", "edge":
+            guard let boxNames = names(count: 2) else { return nil }
+            return .boardLink(fromName: boxNames[0], toName: boxNames[1], label: label(from: 2))
+
+        case "flow", "send", "travel":
+            guard let boxNames = names(count: 2) else { return nil }
+            return .boardFlow(fromName: boxNames[0], toName: boxNames[1], label: label(from: 2))
+
+        case "light", "glow", "active", "lightup":
+            guard let boxNames = names(count: 1) else { return nil }
+            return .boardFocus(name: boxNames[0])
+
+        case "tie", "pointout", "showonscreen", "tieto":
+            guard let boxNames = names(count: 1),
+                  let x = number(at: 1), let y = number(at: 2),
+                  let width = number(at: 3), let height = number(at: 4),
+                  width > 0, height > 0 else { return nil }
+            return .boardTie(name: boxNames[0], x: x, y: y, width: width, height: height, label: label(from: 5))
+
+        case "connect" where startsWithName:
+            guard let boxNames = names(count: 2) else { return nil }
+            return .boardLink(fromName: boxNames[0], toName: boxNames[1], label: label(from: 2))
+
         case "arrow", "connect":
             guard let fromX = number(at: 0), let fromY = number(at: 1),
                   let toX = number(at: 2), let toY = number(at: 3) else { return nil }
@@ -451,6 +546,9 @@ nonisolated enum ScreenDrawingLineParser {
             guard let x = number(at: 0), let y = number(at: 1),
                   let stepNumber = number(at: 2), stepNumber >= 0, stepNumber < 100 else { return nil }
             return .stepNumber(x: x, y: y, number: Int(stepNumber))
+
+        case "box" where startsWithName:
+            return namedBoardBox()
 
         case "frame", "box", "outline":
             guard let x = number(at: 0), let y = number(at: 1),
@@ -487,6 +585,10 @@ nonisolated enum ScreenDrawingLineParser {
         case "cross", "x", "wrong":
             guard let x = number(at: 0), let y = number(at: 1) else { return nil }
             return .cross(x: x, y: y)
+
+        case "focus" where startsWithName:
+            guard let boxNames = names(count: 1) else { return nil }
+            return .boardFocus(name: boxNames[0])
 
         case "spotlight", "focus":
             guard let x = number(at: 0), let y = number(at: 1),
@@ -529,9 +631,16 @@ nonisolated enum ScreenDrawingLineParser {
             return .finishWalkthrough(spokenText: label(from: 0))
 
         case "board", "whiteboard", "paper", "diagram":
-            return .board(title: label(from: 0))
+            return .board(
+                title: label(from: 0),
+                columnCount: boardGridNumbers["columns"],
+                rowCount: boardGridNumbers["rows"]
+            )
 
         case "node", "bubble":
+            if startsWithName {
+                return namedBoardBox()
+            }
             guard let x = number(at: 0), let y = number(at: 1),
                   let width = number(at: 2), let height = number(at: 3),
                   width > 0, height > 0,

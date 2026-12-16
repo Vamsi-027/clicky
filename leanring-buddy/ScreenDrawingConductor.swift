@@ -180,6 +180,16 @@ final class ScreenDrawingConductor {
     /// placed in its units until endBoard(), onScreen(n), scrollTo(n) or
     /// clear().
     private var activeBoardLayout: ScreenDrawingBoardLayout?
+    /// The open board's grid for named boxes, and the boxes so far (AppKit
+    /// global frames by the name the model gave them).
+    private var activeBoardGrid = ScreenDrawingBoardDiagramLayout.gridSize(columnCount: nil, rowCount: nil)
+    private var boardBoxFramesByName: [String: CGRect] = [:]
+    private var boardBoxTextsByName: [String: String] = [:]
+    private var boardBoxNamesInOrder: [String] = []
+    private var usedBoardGridCells: Set<ScreenDrawingBoardGridCell> = []
+    /// "from→to" for every link drawn on the open board, so flow(...)
+    /// draws the link first only when there isn't one.
+    private var linkedBoardBoxPairs: Set<String> = []
 
     /// Walkthrough: the control this reply's target(...) rings, which the
     /// user is asked to click next. The last target in a reply wins.
@@ -339,13 +349,13 @@ final class ScreenDrawingConductor {
             startSpokenLine(spokenText)
         case .onScreen(let screenNumber):
             selectedScreenNumber = screenNumber
-            activeBoardLayout = nil
+            closeBoard()
         case .endBoard:
-            activeBoardLayout = nil
+            closeBoard()
         case .scrollToPageScreen(let screenNumber):
             // The marks after it are drawn on that screenshot either way.
             selectedScreenNumber = screenNumber
-            activeBoardLayout = nil
+            closeBoard()
             // The earlier part's marks fade, so they no longer take space.
             occupiedMarkFrames.removeAll()
             guard scrollPageToPosition != nil,
@@ -368,7 +378,7 @@ final class ScreenDrawingConductor {
         case .clearDrawing:
             screenDrawingCanvas.eraseAllMarks()
             occupiedMarkFrames.removeAll()
-            activeBoardLayout = nil
+            closeBoard()
         case .waitForUser(let hint):
             hasWalkthroughManualStep = true
             walkthroughManualStepHint = hint
@@ -395,28 +405,38 @@ final class ScreenDrawingConductor {
                     }
                 }
             ))
+        case .boardFlow(let fromName, let toName, _) where activeBoardLayout != nil && !hasBoardLink(between: fromName, and: toName):
+            // Something can only flow along a line: draw it first.
+            await placeAndAddMark(for: .boardLink(fromName: fromName, toName: toName, label: nil), markOptions: markOptions)
+            await placeAndAddMark(for: command, markOptions: markOptions)
         default:
-            guard var placedMark = await placeMark(for: command, screenNumberForThisMark: markOptions.screenNumber) else { return }
-            guard !Task.isCancelled, let placedShape = placedMark.shape else { return }
-            let isWhiteboardMark = activeBoardLayout != nil
-            placedMark.isOnPageTourScreen = !isWhiteboardMark && ScreenshotCoordinateMapper.screenCapture(
-                forScreenNumber: markOptions.screenNumber ?? selectedScreenNumber,
-                among: screenCaptures
-            )?.pageTourScrollPosition != nil
-            placedMark.inkColor = markOptions.inkColor ?? Self.defaultInkColor(for: placedShape)
-            placedMark.markIdentifier = markOptions.markIdentifier
-            if case .clickTarget(_, _, _, _, let targetLabel) = command,
-               case .ring(let targetRect, _) = placedShape {
-                walkthroughClickTarget = WalkthroughClickTarget(
-                    rectInAppKitCoordinates: targetRect,
-                    label: targetLabel,
-                    displayFrame: placedMark.displayFrame
-                )
-                print("🧭 Walkthrough: target \"\(targetLabel ?? "control")\" placed")
-            }
-            markDescriptionsForModel.append(placedShape.descriptionForModel)
-            addPlacedMark(placedMark)
+            await placeAndAddMark(for: command, markOptions: markOptions)
         }
+    }
+
+    /// Places a mark command (screenshot or board coordinates) and queues
+    /// it with the spoken line it belongs to.
+    private func placeAndAddMark(for command: ScreenDrawingCommand, markOptions: ScreenDrawingMarkOptions) async {
+        guard var placedMark = await placeMark(for: command, screenNumberForThisMark: markOptions.screenNumber) else { return }
+        guard !Task.isCancelled, let placedShape = placedMark.shape else { return }
+        let isWhiteboardMark = activeBoardLayout != nil
+        placedMark.isOnPageTourScreen = !isWhiteboardMark && ScreenshotCoordinateMapper.screenCapture(
+            forScreenNumber: markOptions.screenNumber ?? selectedScreenNumber,
+            among: screenCaptures
+        )?.pageTourScrollPosition != nil
+        placedMark.inkColor = markOptions.inkColor ?? Self.defaultInkColor(for: placedShape)
+        placedMark.markIdentifier = markOptions.markIdentifier
+        if case .clickTarget(_, _, _, _, let targetLabel) = command,
+           case .ring(let targetRect, _) = placedShape {
+            walkthroughClickTarget = WalkthroughClickTarget(
+                rectInAppKitCoordinates: targetRect,
+                label: targetLabel,
+                displayFrame: placedMark.displayFrame
+            )
+            print("🧭 Walkthrough: target \"\(targetLabel ?? "control")\" placed")
+        }
+        markDescriptionsForModel.append(placedShape.descriptionForModel)
+        addPlacedMark(placedMark)
     }
 
     /// Check marks are green and crosses red unless the model picks a
@@ -670,6 +690,14 @@ final class ScreenDrawingConductor {
             return 0.45
         case .node(_, let text):
             return min(1.2, 0.5 + 0.02 * Double(text.count))
+        case .link:
+            return 0.5
+        case .flowDot:
+            return ScreenDrawingFlowTiming.flowDurationInSeconds
+        case .boxGlow:
+            return ScreenDrawingFlowTiming.boxGlowDurationInSeconds
+        case .tie:
+            return 1.1
         }
     }
 
@@ -681,7 +709,9 @@ final class ScreenDrawingConductor {
     private func placeMark(for command: ScreenDrawingCommand, screenNumberForThisMark: Int?) async -> PlacedMark? {
         // A whiteboard needs no screenshot: it goes on calm space, or the
         // middle of the display under the mouse.
-        if case .board(let title) = command {
+        if case .board(let title, let columnCount, let rowCount) = command {
+            closeBoard()
+            activeBoardGrid = ScreenDrawingBoardDiagramLayout.gridSize(columnCount: columnCount, rowCount: rowCount)
             let screenCaptureForBoard = ScreenshotCoordinateMapper.screenCapture(
                 forScreenNumber: screenNumberForThisMark ?? selectedScreenNumber,
                 among: screenCaptures
@@ -700,11 +730,23 @@ final class ScreenDrawingConductor {
             )
         }
         if let activeBoardLayout {
+            if case .boardTie(let boxName, let x, let y, let width, let height, let label) = command {
+                return await placeBoardTie(
+                    boxName: boxName,
+                    screenshotRect: CGRect(x: x, y: y, width: width, height: height),
+                    label: label,
+                    screenNumberForThisMark: screenNumberForThisMark,
+                    boardLayout: activeBoardLayout
+                )
+            }
             return placeMarkOnBoard(for: command, boardLayout: activeBoardLayout)
         }
-        if case .boardNode = command {
-            print("✏️ Screen drawing: node(...) outside a board was skipped")
+        switch command {
+        case .boardNode, .boardBox, .boardLink, .boardFlow, .boardFocus, .boardTie:
+            print("✏️ Screen drawing: a whiteboard line outside a board was skipped")
             return nil
+        default:
+            break
         }
 
         guard let screenCapture = ScreenshotCoordinateMapper.screenCapture(
@@ -829,9 +871,86 @@ final class ScreenDrawingConductor {
             return PlacedMark(shape: .spotlight(rect: mappedRect(x, y, width, height)), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
 
         case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
-             .waitForUser, .finishWalkthrough, .board, .boardNode, .endBoard:
+             .waitForUser, .finishWalkthrough, .board, .boardNode, .endBoard,
+             .boardBox, .boardLink, .boardFlow, .boardFocus, .boardTie:
             return nil
         }
+    }
+
+    /// tie("name", x, y, w, h, "label"): rings the real thing on screen
+    /// (snapped like ring) and draws an arrow to it from the named box.
+    private func placeBoardTie(
+        boxName: String,
+        screenshotRect: CGRect,
+        label: String?,
+        screenNumberForThisMark: Int?,
+        boardLayout: ScreenDrawingBoardLayout
+    ) async -> PlacedMark? {
+        guard let tiedBox = boardBoxFrame(named: boxName) else { return nil }
+        guard let screenCapture = ScreenshotCoordinateMapper.screenCapture(
+            forScreenNumber: screenNumberForThisMark ?? selectedScreenNumber,
+            among: screenCaptures
+        ) else {
+            print("✏️ Screen drawing: tie(...) needs a screenshot, skipped")
+            return nil
+        }
+        let mappedRect = ScreenshotCoordinateMapper.appKitGlobalRect(forScreenshotPixelRect: screenshotRect, in: screenCapture)
+        let ringedRect: CGRect
+        if screenCapture.pageTourScrollPosition != nil {
+            ringedRect = mappedRect
+        } else {
+            ringedRect = await snapRectToControl(mappedRect, label)
+        }
+        // The arrow stops at the loop, which sits a little outside the box.
+        let ringLoopGeometry = ScreenDrawingMarkPathBuilder.ringLoopGeometry(hugging: ringedRect)
+        let loopBounds = CGRect(
+            x: ringLoopGeometry.center.x - ringLoopGeometry.radiusX,
+            y: ringLoopGeometry.center.y - ringLoopGeometry.radiusY,
+            width: ringLoopGeometry.radiusX * 2,
+            height: ringLoopGeometry.radiusY * 2
+        )
+        let arrowEnds = ScreenDrawingBoardDiagramLayout.linkEndpoints(from: tiedBox.frame, to: loopBounds)
+        occupiedMarkFrames.append(ringedRect)
+        print("✏️ Screen drawing: tied box \"\(tiedBox.name)\" to \"\(label ?? "a thing")\" on screen")
+        return PlacedMark(
+            shape: .tie(from: arrowEnds.start, to: arrowEnds.end, ringRect: ringedRect, label: label),
+            displayFrame: screenCapture.displayFrame,
+            cursorTarget: nil,
+            cursorLabel: nil
+        )
+    }
+
+    /// Forgets the open board (its card stays drawn): marks after this go
+    /// on the screenshot again.
+    private func closeBoard() {
+        activeBoardLayout = nil
+        boardBoxFramesByName.removeAll()
+        boardBoxTextsByName.removeAll()
+        boardBoxNamesInOrder.removeAll()
+        usedBoardGridCells.removeAll()
+        linkedBoardBoxPairs.removeAll()
+    }
+
+    /// The frame of the box the model named, matched loosely (case, spaces,
+    /// or the box's own words). Logs and returns nil when there's none.
+    private func boardBoxFrame(named requestedName: String) -> (name: String, frame: CGRect)? {
+        guard let matchedName = ScreenDrawingBoardDiagramLayout.boxName(
+            matching: requestedName,
+            namesInOrder: boardBoxNamesInOrder,
+            textsByName: boardBoxTextsByName
+        ), let boxFrame = boardBoxFramesByName[matchedName] else {
+            print("✏️ Screen drawing: no box named \"\(requestedName)\" on the board, skipped")
+            return nil
+        }
+        return (matchedName, boxFrame)
+    }
+
+    private func hasBoardLink(between firstName: String, and secondName: String) -> Bool {
+        guard let firstBox = boardBoxFrame(named: firstName), let secondBox = boardBoxFrame(named: secondName) else {
+            return true
+        }
+        return linkedBoardBoxPairs.contains("\(firstBox.name)→\(secondBox.name)")
+            || linkedBoardBoxPairs.contains("\(secondBox.name)→\(firstBox.name)")
     }
 
     /// A mark drawn on the open whiteboard: board units mapped onto the
@@ -883,12 +1002,48 @@ final class ScreenDrawingConductor {
             return boardMark(.cross(center: boardPoint(x, y)))
         case .spotlight(let x, let y, let width, let height):
             return boardMark(.spotlight(rect: boardRect(x, y, width, height)))
+        case .boardBox(let name, let text, let column, let row):
+            let boxCell = ScreenDrawingBoardDiagramLayout.cell(
+                requestedColumn: column,
+                requestedRow: row,
+                usedCells: usedBoardGridCells,
+                columnCount: activeBoardGrid.columnCount,
+                rowCount: activeBoardGrid.rowCount
+            )
+            usedBoardGridCells.insert(boxCell)
+            let boxFrameInUnits = ScreenDrawingBoardDiagramLayout.boxFrameInBoardUnits(
+                text: text,
+                cell: boxCell,
+                columnCount: activeBoardGrid.columnCount,
+                rowCount: activeBoardGrid.rowCount
+            )
+            let boxFrame = boardLayout.appKitRect(forBoardUnitRect: boxFrameInUnits)
+            if boardBoxFramesByName[name] == nil {
+                boardBoxNamesInOrder.append(name)
+            }
+            boardBoxFramesByName[name] = boxFrame
+            boardBoxTextsByName[name] = text
+            return boardMark(.node(rect: boxFrame, text: text))
+        case .boardLink(let fromName, let toName, let label):
+            guard let fromBox = boardBoxFrame(named: fromName), let toBox = boardBoxFrame(named: toName),
+                  fromBox.name != toBox.name else { return nil }
+            linkedBoardBoxPairs.insert("\(fromBox.name)→\(toBox.name)")
+            let linkEnds = ScreenDrawingBoardDiagramLayout.linkEndpoints(from: fromBox.frame, to: toBox.frame)
+            return boardMark(.link(from: linkEnds.start, to: linkEnds.end, label: label))
+        case .boardFlow(let fromName, let toName, let label):
+            guard let fromBox = boardBoxFrame(named: fromName), let toBox = boardBoxFrame(named: toName),
+                  fromBox.name != toBox.name else { return nil }
+            let linkEnds = ScreenDrawingBoardDiagramLayout.linkEndpoints(from: fromBox.frame, to: toBox.frame)
+            return boardMark(.flowDot(from: linkEnds.start, to: linkEnds.end, destinationRect: toBox.frame, label: label))
+        case .boardFocus(let name):
+            guard let focusedBox = boardBoxFrame(named: name) else { return nil }
+            return boardMark(.boxGlow(rect: focusedBox.frame))
         case .clickTarget:
             // Nothing on a board can be clicked.
             print("✏️ Screen drawing: target(...) on a board was skipped")
             return nil
         case .board, .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
-             .waitForUser, .finishWalkthrough, .endBoard:
+             .waitForUser, .finishWalkthrough, .endBoard, .boardTie:
             return nil
         }
     }

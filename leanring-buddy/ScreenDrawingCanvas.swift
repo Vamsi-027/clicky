@@ -45,6 +45,18 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
     case board(rect: CGRect, title: String?)
     /// Whiteboard: a rounded box with words in it, drawn on a board.
     case node(rect: CGRect, text: String)
+    /// Whiteboard: a straight arrow between two boxes (`from`/`to` are on
+    /// their edges), with an optional name at its middle.
+    case link(from: CGPoint, to: CGPoint, label: String?)
+    /// Whiteboard: a dot that travels `from` → `to` twice while its line is
+    /// spoken (a request going to a server), with its label riding along;
+    /// `destinationRect`, the box it reaches, lights up as it arrives.
+    case flowDot(from: CGPoint, to: CGPoint, destinationRect: CGRect?, label: String?)
+    /// Whiteboard: a box lights up for a moment (`rect` is the box).
+    case boxGlow(rect: CGRect)
+    /// Whiteboard to screen: an arrow from a box on the board to a real
+    /// thing on screen (`to` is on the ring's edge), which is ringed.
+    case tie(from: CGPoint, to: CGPoint, ringRect: CGRect, label: String?)
 
     /// The same shape in a display overlay's view coordinates (top-left
     /// origin of that display).
@@ -93,6 +105,14 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return .board(rect: viewRect(rect), title: title)
         case .node(let rect, let text):
             return .node(rect: viewRect(rect), text: text)
+        case .link(let from, let to, let label):
+            return .link(from: viewPoint(from), to: viewPoint(to), label: label)
+        case .flowDot(let from, let to, let destinationRect, let label):
+            return .flowDot(from: viewPoint(from), to: viewPoint(to), destinationRect: destinationRect.map(viewRect), label: label)
+        case .boxGlow(let rect):
+            return .boxGlow(rect: viewRect(rect))
+        case .tie(let from, let to, let ringRect, let label):
+            return .tie(from: viewPoint(from), to: viewPoint(to), ringRect: viewRect(ringRect), label: label)
         }
     }
 
@@ -139,6 +159,14 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return .board(rect: movedRect(rect), title: title)
         case .node(let rect, let text):
             return .node(rect: movedRect(rect), text: text)
+        case .link(let from, let to, let label):
+            return .link(from: movedPoint(from), to: movedPoint(to), label: label)
+        case .flowDot(let from, let to, let destinationRect, let label):
+            return .flowDot(from: movedPoint(from), to: movedPoint(to), destinationRect: destinationRect.map(movedRect), label: label)
+        case .boxGlow(let rect):
+            return .boxGlow(rect: movedRect(rect))
+        case .tie(let from, let to, let ringRect, let label):
+            return .tie(from: movedPoint(from), to: movedPoint(to), ringRect: movedRect(ringRect), label: label)
         }
     }
 
@@ -178,6 +206,14 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return title.map { "drew a whiteboard \"\($0)\"" } ?? "drew a whiteboard"
         case .node(_, let text):
             return "box \"\(text.prefix(40))\""
+        case .link(_, _, let label):
+            return label.map { "linked boxes \"\($0)\"" } ?? "linked two boxes"
+        case .flowDot(_, _, _, let label):
+            return label.map { "showed \"\($0)\" flowing between boxes" } ?? "showed something flowing between boxes"
+        case .boxGlow:
+            return "lit up a box"
+        case .tie(_, _, _, let label):
+            return label.map { "tied a box to \"\($0)\" on screen" } ?? "tied a box to something on screen"
         }
     }
 
@@ -223,8 +259,21 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return CGRect(x: -1_000_000, y: -1_000_000, width: 2_000_000, height: 2_000_000)
         case .board(let rect, _):
             return rect.insetBy(dx: -24, dy: -24)
-        case .node(let rect, _):
-            return rect.insetBy(dx: -6, dy: -6)
+        case .node(let rect, _), .boxGlow(let rect):
+            return rect.insetBy(dx: -8, dy: -8)
+        case .link(let from, let to, _):
+            return CGRect(
+                x: min(from.x, to.x), y: min(from.y, to.y),
+                width: abs(to.x - from.x), height: abs(to.y - from.y)
+            ).insetBy(dx: -60, dy: -24)
+        case .flowDot(let from, let to, let destinationRect, _):
+            let travelBounds = CGRect(
+                x: min(from.x, to.x), y: min(from.y, to.y),
+                width: abs(to.x - from.x), height: abs(to.y - from.y)
+            ).insetBy(dx: -80, dy: -40)
+            return destinationRect.map { travelBounds.union($0.insetBy(dx: -8, dy: -8)) } ?? travelBounds
+        case .tie(let from, _, let ringRect, _):
+            return CGRect(origin: from, size: .zero).union(ringRect).insetBy(dx: -24, dy: -24)
         }
     }
 }
@@ -561,7 +610,14 @@ nonisolated enum ScreenDrawingMarkPathBuilder {
             // Drawn as one pen stroke around the box, so it reveals like
             // the other marks.
             return Path(roundedRect: rect, cornerRadius: min(12, rect.height / 2), style: .continuous)
-        case .label, .stepNumber, .write, .sticky, .spotlight, .board:
+        case .link(let from, let to, _):
+            return straightArrowPath(from: from, to: to)
+        case .tie(let from, let to, let ringRect, _):
+            // The arrow first, then the loop around the real thing.
+            var path = straightArrowPath(from: from, to: to)
+            path.addPath(ringLoopPath(hugging: ringRect, randomNumbers: &randomNumbers))
+            return path
+        case .label, .stepNumber, .write, .sticky, .spotlight, .board, .flowDot, .boxGlow:
             return nil
         }
     }
@@ -762,6 +818,28 @@ nonisolated enum ScreenDrawingMarkPathBuilder {
                 path.addLine(to: point)
             }
         }
+        return path
+    }
+
+    /// A straight shaft and its head, for whiteboard links: a dot can then
+    /// travel exactly along it.
+    static func straightArrowPath(from startPoint: CGPoint, to endPoint: CGPoint) -> Path {
+        let arrowLength = max(1, hypot(endPoint.x - startPoint.x, endPoint.y - startPoint.y))
+        let arrivalAngle = atan2(endPoint.y - startPoint.y, endPoint.x - startPoint.x)
+        let headLength = min(13, arrowLength * 0.35)
+        let headSpreadAngle: CGFloat = 0.5
+        var path = Path()
+        path.move(to: startPoint)
+        path.addLine(to: endPoint)
+        path.move(to: CGPoint(
+            x: endPoint.x - headLength * cos(arrivalAngle - headSpreadAngle),
+            y: endPoint.y - headLength * sin(arrivalAngle - headSpreadAngle)
+        ))
+        path.addLine(to: endPoint)
+        path.addLine(to: CGPoint(
+            x: endPoint.x - headLength * cos(arrivalAngle + headSpreadAngle),
+            y: endPoint.y - headLength * sin(arrivalAngle + headSpreadAngle)
+        ))
         return path
     }
 
@@ -1108,7 +1186,19 @@ struct ScreenDrawingMarksView: View {
                     .foregroundColor(Self.boardInkColor)
             )
             let availableTextSize = CGSize(width: max(10, rect.width - textPadding * 2), height: max(10, rect.height - textPadding * 2))
-            let measuredTextSize = resolvedNodeText.measure(in: availableTextSize)
+            var resolvedNodeTextThatFits = resolvedNodeText
+            var measuredTextSize = resolvedNodeText.measure(in: CGSize(width: availableTextSize.width, height: 1_000))
+            if measuredTextSize.height > availableTextSize.height {
+                // A board shrunk for a small display: a smaller size fits.
+                resolvedNodeTextThatFits = graphicsContext.resolve(
+                    Text(text)
+                        .font(ClickyFonts.spoken(size: Self.boardNodeSmallFontSize))
+                        .foregroundColor(Self.boardInkColor)
+                )
+                measuredTextSize = resolvedNodeTextThatFits.measure(in: availableTextSize)
+            } else {
+                measuredTextSize = resolvedNodeText.measure(in: availableTextSize)
+            }
             let centeredTextRect = CGRect(
                 x: rect.midX - measuredTextSize.width / 2,
                 y: rect.midY - measuredTextSize.height / 2,
@@ -1117,14 +1207,108 @@ struct ScreenDrawingMarksView: View {
             )
             var textContext = graphicsContext
             textContext.opacity *= textOpacity
-            textContext.draw(resolvedNodeText, in: centeredTextRect)
+            textContext.draw(resolvedNodeTextThatFits, in: centeredTextRect)
+
+        case .link(let from, let to, let label):
+            guard let label, textOpacity > 0 else { return }
+            drawLabelPill(
+                label,
+                at: CGPoint(x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 - 6),
+                anchor: .bottom,
+                color: penColor,
+                opacity: textOpacity,
+                canvasSize: canvasSize,
+                in: graphicsContext
+            )
+
+        case .flowDot(let from, let to, let destinationRect, let label):
+            if let destinationRect {
+                drawBoxGlow(
+                    around: destinationRect,
+                    strength: ScreenDrawingFlowTiming.destinationGlowStrength(atRevealProgress: revealProgress),
+                    color: penColor,
+                    in: graphicsContext
+                )
+            }
+            guard let travelFraction = ScreenDrawingFlowTiming.dotTravelFraction(atRevealProgress: revealProgress) else { return }
+            func pointAlongLink(_ fraction: CGFloat) -> CGPoint {
+                CGPoint(x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction)
+            }
+            // A short fading tail behind the dot shows which way it goes.
+            for tailStep in 1...4 {
+                let tailFraction = travelFraction - CGFloat(tailStep) * 0.035
+                guard tailFraction > 0 else { break }
+                let tailRadius = 5.5 - CGFloat(tailStep)
+                let tailCenter = pointAlongLink(tailFraction)
+                graphicsContext.fill(
+                    Path(ellipseIn: CGRect(x: tailCenter.x - tailRadius, y: tailCenter.y - tailRadius, width: tailRadius * 2, height: tailRadius * 2)),
+                    with: .color(penColor.opacity(0.5 - Double(tailStep) * 0.1))
+                )
+            }
+            let dotCenter = pointAlongLink(travelFraction)
+            let dotRadius: CGFloat = 7
+            graphicsContext.fill(
+                Path(ellipseIn: CGRect(x: dotCenter.x - dotRadius - 2.5, y: dotCenter.y - dotRadius - 2.5, width: (dotRadius + 2.5) * 2, height: (dotRadius + 2.5) * 2)),
+                with: .color(.white)
+            )
+            graphicsContext.fill(
+                Path(ellipseIn: CGRect(x: dotCenter.x - dotRadius, y: dotCenter.y - dotRadius, width: dotRadius * 2, height: dotRadius * 2)),
+                with: .color(penColor)
+            )
+            if let label {
+                // What travels (a request, a key) rides just above the dot.
+                drawLabelPill(
+                    label,
+                    at: CGPoint(x: dotCenter.x, y: dotCenter.y - dotRadius - 6),
+                    anchor: .bottom,
+                    color: penColor,
+                    opacity: 1,
+                    canvasSize: canvasSize,
+                    in: graphicsContext
+                )
+            }
+
+        case .boxGlow(let rect):
+            drawBoxGlow(
+                around: rect,
+                strength: ScreenDrawingFlowTiming.boxGlowStrength(atRevealProgress: revealProgress),
+                color: penColor,
+                in: graphicsContext
+            )
+
+        case .tie(_, _, let ringRect, let label):
+            guard let label, textOpacity > 0 else { return }
+            let ringLoopGeometry = ScreenDrawingMarkPathBuilder.ringLoopGeometry(hugging: ringRect)
+            let ringRightEdge = ringLoopGeometry.center.x + ringLoopGeometry.radiusX + 8
+            let ringLeftEdge = ringLoopGeometry.center.x - ringLoopGeometry.radiusX - 8
+            let fitsOnTheRight = ringRightEdge + estimatedLabelPillWidth(of: label) < canvasSize.width
+            drawLabelPill(
+                label,
+                at: fitsOnTheRight ? CGPoint(x: ringRightEdge, y: ringRect.midY) : CGPoint(x: ringLeftEdge, y: ringRect.midY),
+                anchor: fitsOnTheRight ? .leading : .trailing,
+                color: penColor,
+                opacity: textOpacity,
+                canvasSize: canvasSize,
+                in: graphicsContext
+            )
 
         case .pointRing, .highlight, .underline, .check, .cross:
             return
         }
     }
 
+    /// A box on the board lit up: a soft wash of ink and a bright edge,
+    /// at `strength` (0 = not lit, 1 = fully lit).
+    private func drawBoxGlow(around boxRect: CGRect, strength: Double, color glowColor: Color, in graphicsContext: GraphicsContext) {
+        guard strength > 0 else { return }
+        let glowRect = boxRect.insetBy(dx: -3, dy: -3)
+        let glowPath = Path(roundedRect: glowRect, cornerRadius: min(15, glowRect.height / 2), style: .continuous)
+        graphicsContext.fill(glowPath, with: .color(glowColor.opacity(0.2 * strength)))
+        graphicsContext.stroke(glowPath, with: .color(glowColor.opacity(0.9 * strength)), lineWidth: 3)
+    }
+
     private static let boardNodeFontSize: CGFloat = 16
+    private static let boardNodeSmallFontSize: CGFloat = 13
     private static let boardTitleFontSize: CGFloat = 20
     /// Clicky's navy ink, for words on the white board (16:1 on white).
     private static let boardInkColor = Color(hex: "#0E1C36")

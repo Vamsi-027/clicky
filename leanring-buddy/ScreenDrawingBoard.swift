@@ -110,6 +110,211 @@ nonisolated enum ScreenDrawingBoard {
     }
 }
 
+// MARK: - Laying Out Named Boxes
+
+/// One cell of a board's grid, counted from 1 (left to right, top down).
+nonisolated struct ScreenDrawingBoardGridCell: Hashable, Sendable {
+    let column: Int
+    let row: Int
+}
+
+/// Living diagrams: the model names boxes and the links between them, and
+/// Clicky does the geometry: boxes sized to their words and centered in
+/// grid cells, arrows from edge to edge, so nothing overlaps or misses.
+nonisolated enum ScreenDrawingBoardDiagramLayout {
+
+    /// Used when board(...) gives no grid: three across, two down fits
+    /// most "how does X work" diagrams.
+    static let defaultColumnCount = 3
+    static let defaultRowCount = 2
+    static let largestGridSide = 6
+
+    /// About how wide one letter of box text is, in board units (Clicky's
+    /// hand at 16 pt on a 1 point per unit board).
+    static let letterWidthInUnits: CGFloat = 9
+    static let lineHeightInUnits: CGFloat = 21
+    /// Space kept between a link's end and the box edge.
+    static let linkGapInPoints: CGFloat = 6
+
+    static func gridSize(columnCount: Int?, rowCount: Int?) -> (columnCount: Int, rowCount: Int) {
+        (
+            min(largestGridSide, max(1, columnCount ?? defaultColumnCount)),
+            min(largestGridSide, max(1, rowCount ?? defaultRowCount))
+        )
+    }
+
+    /// The cell a box goes in: the one the model named (kept on the grid),
+    /// else the first free cell in reading order, else the last cell.
+    static func cell(
+        requestedColumn: Int?,
+        requestedRow: Int?,
+        usedCells: Set<ScreenDrawingBoardGridCell>,
+        columnCount: Int,
+        rowCount: Int
+    ) -> ScreenDrawingBoardGridCell {
+        if requestedColumn != nil || requestedRow != nil {
+            return ScreenDrawingBoardGridCell(
+                column: min(columnCount, max(1, requestedColumn ?? 1)),
+                row: min(rowCount, max(1, requestedRow ?? 1))
+            )
+        }
+        for row in 1...rowCount {
+            for column in 1...columnCount {
+                let candidateCell = ScreenDrawingBoardGridCell(column: column, row: row)
+                if !usedCells.contains(candidateCell) {
+                    return candidateCell
+                }
+            }
+        }
+        return ScreenDrawingBoardGridCell(column: columnCount, row: rowCount)
+    }
+
+    /// The box for `text` in `cell`, in board units (top-left origin):
+    /// as wide as its words need (wrapping onto up to three lines), never
+    /// wider or taller than its cell allows, centered in the cell.
+    static func boxFrameInBoardUnits(
+        text: String,
+        cell: ScreenDrawingBoardGridCell,
+        columnCount: Int,
+        rowCount: Int
+    ) -> CGRect {
+        let cellWidth = ScreenDrawingBoard.widthInUnits / CGFloat(columnCount)
+        let cellHeight = ScreenDrawingBoard.heightInUnits / CGFloat(rowCount)
+        // Room between neighbouring boxes for an arrow and its name.
+        let widestBox = max(60, cellWidth - 36)
+        let tallestBox = max(36, cellHeight - 36)
+
+        let textPadding: CGFloat = 28
+        let lettersPerLine = max(4, Int((widestBox - textPadding) / letterWidthInUnits))
+        let letterCount = max(1, text.count)
+        let lineCount = min(3, Int(ceil(Double(letterCount) / Double(lettersPerLine))))
+        let lettersOnLongestLine = min(letterCount, lettersPerLine)
+        let boxWidth = min(widestBox, max(96, CGFloat(lettersOnLongestLine) * letterWidthInUnits + textPadding))
+        let boxHeight = min(tallestBox, max(44, CGFloat(lineCount) * lineHeightInUnits + 22))
+
+        let cellCenter = CGPoint(
+            x: (CGFloat(cell.column) - 0.5) * cellWidth,
+            y: (CGFloat(cell.row) - 0.5) * cellHeight
+        )
+        return CGRect(
+            x: cellCenter.x - boxWidth / 2,
+            y: cellCenter.y - boxHeight / 2,
+            width: boxWidth,
+            height: boxHeight
+        )
+    }
+
+    /// Where the straight line from `rect`'s center toward `targetPoint`
+    /// leaves the rect, pushed `gap` further out.
+    static func pointOnEdge(of rect: CGRect, toward targetPoint: CGPoint, gap: CGFloat) -> CGPoint {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let deltaX = targetPoint.x - center.x
+        let deltaY = targetPoint.y - center.y
+        let distance = hypot(deltaX, deltaY)
+        guard distance > 0.001 else { return center }
+        let horizontalReach = deltaX == 0 ? CGFloat.infinity : (rect.width / 2) / abs(deltaX)
+        let verticalReach = deltaY == 0 ? CGFloat.infinity : (rect.height / 2) / abs(deltaY)
+        let reachToEdge = min(horizontalReach, verticalReach)
+        let gapAlongLine = gap / distance
+        return CGPoint(
+            x: center.x + deltaX * (reachToEdge + gapAlongLine),
+            y: center.y + deltaY * (reachToEdge + gapAlongLine)
+        )
+    }
+
+    /// A link from box to box: from the edge of the first facing the
+    /// second to the edge of the second facing the first.
+    static func linkEndpoints(from fromRect: CGRect, to toRect: CGRect, gap: CGFloat = linkGapInPoints) -> (start: CGPoint, end: CGPoint) {
+        (
+            pointOnEdge(of: fromRect, toward: CGPoint(x: toRect.midX, y: toRect.midY), gap: gap),
+            pointOnEdge(of: toRect, toward: CGPoint(x: fromRect.midX, y: fromRect.midY), gap: gap)
+        )
+    }
+
+    /// Finds a box by the name the model used: exactly, ignoring case and
+    /// spaces, then by the words shown in it (models sometimes link by
+    /// the box's text instead of its name).
+    static func boxName(
+        matching requestedName: String,
+        namesInOrder: [String],
+        textsByName: [String: String]
+    ) -> String? {
+        func simplified(_ text: String) -> String {
+            text.lowercased().filter { $0.isLetter || $0.isNumber }
+        }
+        let simplifiedRequestedName = simplified(requestedName)
+        guard !simplifiedRequestedName.isEmpty else { return nil }
+        if let exactName = namesInOrder.first(where: { simplified($0) == simplifiedRequestedName }) {
+            return exactName
+        }
+        return namesInOrder.first { boxName in
+            textsByName[boxName].map { simplified($0) == simplifiedRequestedName } ?? false
+        }
+    }
+}
+
+// MARK: - Flow Timing
+
+/// How a flowing dot and a lit-up box change over their mark's reveal
+/// (0 → 1), so the overlay can draw any frame from the time alone.
+nonisolated enum ScreenDrawingFlowTiming {
+    static let tripCount = 2
+    static let secondsPerTrip: TimeInterval = 1.1
+    /// After the last trip the box it reached stays lit, then fades.
+    static let secondsAfterLastTrip: TimeInterval = 0.7
+    static var flowDurationInSeconds: TimeInterval {
+        Double(tripCount) * secondsPerTrip + secondsAfterLastTrip
+    }
+    static let boxGlowDurationInSeconds: TimeInterval = 2.4
+
+    /// How far along the link the dot is (0 at the start box, 1 at the
+    /// end), eased so it sets off and arrives gently. Nil once the trips
+    /// are over.
+    static func dotTravelFraction(atRevealProgress revealProgress: Double) -> CGFloat? {
+        let elapsedSeconds = min(1, max(0, revealProgress)) * flowDurationInSeconds
+        let travelSeconds = Double(tripCount) * secondsPerTrip
+        guard elapsedSeconds < travelSeconds else { return nil }
+        let tripFraction = elapsedSeconds.truncatingRemainder(dividingBy: secondsPerTrip) / secondsPerTrip
+        let easedFraction = tripFraction * tripFraction * (3 - 2 * tripFraction)
+        return CGFloat(easedFraction)
+    }
+
+    /// How lit the box the dot goes to is: rising as the dot comes in,
+    /// full when it arrives, fading after.
+    static func destinationGlowStrength(atRevealProgress revealProgress: Double) -> Double {
+        let elapsedSeconds = min(1, max(0, revealProgress)) * flowDurationInSeconds
+        var strongestGlow: Double = 0
+        for tripNumber in 1...tripCount {
+            let arrivalSeconds = Double(tripNumber) * secondsPerTrip
+            let secondsFromArrival = elapsedSeconds - arrivalSeconds
+            let glow: Double
+            if secondsFromArrival >= -0.25 && secondsFromArrival < 0 {
+                glow = (secondsFromArrival + 0.25) / 0.25
+            } else if secondsFromArrival >= 0 && secondsFromArrival < secondsAfterLastTrip {
+                glow = 1 - secondsFromArrival / secondsAfterLastTrip
+            } else {
+                glow = 0
+            }
+            strongestGlow = max(strongestGlow, glow)
+        }
+        return revealProgress >= 1 ? 0 : strongestGlow
+    }
+
+    /// focus("name"): up quickly, held while it is talked about, then down.
+    static func boxGlowStrength(atRevealProgress revealProgress: Double) -> Double {
+        guard revealProgress > 0, revealProgress < 1 else { return 0 }
+        let elapsedSeconds = revealProgress * boxGlowDurationInSeconds
+        if elapsedSeconds < 0.25 {
+            return elapsedSeconds / 0.25
+        }
+        let fadeStartSeconds = boxGlowDurationInSeconds - 0.6
+        if elapsedSeconds > fadeStartSeconds {
+            return max(0, 1 - (elapsedSeconds - fadeStartSeconds) / 0.6)
+        }
+        return 1
+    }
+}
+
 // MARK: - Finding Calm Space
 
 /// How busy each part of a display looks: one value per square cell
