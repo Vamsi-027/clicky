@@ -4,6 +4,17 @@ Clicky is an AI teacher that lives as a buddy next to your cursor on your Mac. I
 
 Hold **Control + Option** and ask a question. Clicky takes a screenshot, asks the AI model you picked, answers out loud, and flies its blue cursor to whatever it's talking about.
 
+🎬 [Watch the 2-minute demo](https://youtu.be/l29UYZ2Wl1Q) · ⬇️ [Download for Mac](https://clickyformac.vercel.app/)
+
+## What it can do
+
+- **Show me once.** Say "watch me" (or pick **Teach Clicky a task**) and do a task once. Clicky records your clicks, menus, drags, scrolls, shortcuts and what you say while you work, then tidies it into named steps. Later, say "replay" and the task's name: Clicky rings each button in turn, says what to do, and waits for you to click it. It finds the control again through Accessibility, or by looking at the screen when it can't, and guides you back after a wrong click. Clicky never clicks for you, so you learn it by doing it.
+- **Step-by-step help for any task.** Ask "how do I…" for something that takes several clicks and Clicky guides one click at a time, checking your screen after each one.
+- **Scroll and explain.** Ask Clicky to walk you through the page open in your browser. It reads the whole page first, then scrolls back through it section by section, pointing and explaining as it goes.
+- **Points and draws on your screen.** Answers can circle, underline, highlight, draw arrows, write notes and add sticky notes in time with the voice, and the blue cursor lands on the real button.
+- **Circle to ask.** Hold Control + Option and move the mouse around anything on screen to ask about just that part.
+- **Sends only what it needs.** An on-device check decides whether your question needs your screen at all, and which window. You can see what's sent, crop it or hide parts first, and passwords, card numbers and API keys are covered automatically.
+
 ## What makes this version different
 
 - **Your voice stays on your Mac.** Speech-to-text uses Apple's on-device speech engines (SpeechAnalyzer on macOS 26+).
