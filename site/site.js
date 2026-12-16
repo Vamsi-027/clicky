@@ -142,21 +142,37 @@ if (desk && !prefersReducedMotion) {
   desk.addEventListener('pointerleave', () => { desk.dataset.played = 'yes'; });
 }
 
-// ── Tricks: a chat log where Clicky answers each ask by acting it out ──
-// Every card is one exchange: what someone asked, then a small pretend screen
-// where Clicky does what the app does (fly the cursor, say a line, ring,
-// check, type). Each plays once when it scrolls into view and again on hover
-// or a click. Nothing loops.
-class StageInterrupted extends Error {}
-function makeTrickPlayer(card) {
-  const stageScenesArea = card.querySelector('.stage__scenes');
-  const stageInk = card.querySelector('[data-stage-ink]');
-  const stageCursor = card.querySelector('[data-stage-cursor]');
-  const stageLine = card.querySelector('[data-stage-line]');
-  const scene = card.querySelector('[data-scene]');
-  const trickName = card.dataset.chat;
+// ── Tricks stage: pick a trick and Clicky plays it on a pretend screen ──
+// Each scene is a short script of the same moves the app makes: fly the
+// cursor, say a line, ring, underline, check, type. When the section is first
+// seen it plays every trick once, in order, then stops. Picking a trick stops
+// that and plays just the one picked. Nothing loops.
+const trickPicker = document.querySelector('[data-picker]');
+const trickStage = document.querySelector('[data-stage]');
+if (trickPicker && trickStage) {
+  const trickButtons = [...trickPicker.querySelectorAll('[data-trick]')];
+  const stageScenesArea = trickStage.querySelector('.stage__scenes');
+  const stageInk = trickStage.querySelector('[data-stage-ink]');
+  const stageCursor = trickStage.querySelector('[data-stage-cursor]');
+  const stageLine = trickStage.querySelector('[data-stage-line]');
+  const stageAppName = trickStage.querySelector('[data-stage-app]');
+  const stageTitle = trickStage.querySelector('[data-stage-title]');
+  const stageText = trickStage.querySelector('[data-stage-text]');
+  const trickDescriptions = {
+    circle: 'Hold ⌃ ⌥ and loop anything on screen with the mouse. Clicky reads what you circled, searches the web, and explains it.',
+    news: 'News, scores, prices, weather. When a question needs fresh facts, it searches the web before it answers.',
+    type: 'In a meeting? Tap Control twice and type your question. Answers stay quiet, and your chats stay in a history.',
+    point: 'Not a guess near the button. The cursor snaps onto the real control, on any screen.',
+    draw: 'Rings, arrows, notes, close-ups and checks, drawn in step with each sentence it says.',
+    board: 'Ask how something works and it opens a whiteboard: a living diagram with dots that travel the arrows. Charts, tables and math too, page by page.',
+    tour: 'It reads the whole page top to bottom, then scrolls back to each part as it explains.',
+    teach: 'Do a task in any app while Clicky watches. Next time, say “replay send invoice” and it walks you through, one click at a time. It never clicks for you.',
+    doit: 'Say “play the Dune trailer” or “reply to this email” and it works your apps like a person would. It asks first before sending, buying or deleting.',
+    dictate: 'Hold right Option and talk, and your words land in whatever box you’re in. Or say “write a reply to this” and it writes it.',
+  };
   let stageRunNumber = 0;
-  let isPlaying = false;
+  class StageInterrupted extends Error {}
+
   const bit = (sceneElement, name) => sceneElement.querySelector(`[data-s="${name}"]`);
   function stageBox(element) {
     const areaRectangle = stageScenesArea.getBoundingClientRect();
@@ -219,7 +235,7 @@ function makeTrickPlayer(card) {
     note.className = 'ink-sticky';
     note.textContent = text;
     const noteLeft = Math.min(box.left + box.width * 0.3, stageScenesArea.clientWidth - 150);
-    Object.assign(note.style, { left: `${Math.max(8, noteLeft)}px`, top: `${box.top + box.height + 10}px`, fontSize: '1.125rem' });
+    Object.assign(note.style, { left: `${Math.max(8, noteLeft)}px`, top: `${box.top + box.height + 14}px` });
     stageInk.appendChild(note);
   }
   async function stageType(runNumber, fieldElement, text) {
@@ -341,35 +357,75 @@ function makeTrickPlayer(card) {
     scene.querySelectorAll('.scene__field').forEach((field) => { field.textContent = fieldTexts[scene.dataset.scene] || ''; });
   }
 
-  async function play() {
-    if (isPlaying) return;
-    isPlaying = true;
-    stageRunNumber += 1;
-    const runNumber = stageRunNumber;
+  function selectTrick(trickName) {
+    trickButtons.forEach((button) => {
+      const isPicked = button.dataset.trick === trickName;
+      button.setAttribute('aria-selected', String(isPicked));
+      button.tabIndex = isPicked ? 0 : -1;
+    });
+    const scene = trickStage.querySelector(`[data-scene="${trickName}"]`);
+    trickStage.querySelectorAll('[data-scene]').forEach((otherScene) => otherScene.toggleAttribute('data-on', otherScene === scene));
+    stageAppName.textContent = scene.dataset.app;
+    stageTitle.textContent = trickButtons.find((button) => button.dataset.trick === trickName).textContent.trim();
+    stageText.textContent = trickDescriptions[trickName];
     stageInk.replaceChildren();
     stageLine.textContent = '';
-    resetScene(scene);
-    try {
-      await stagePause(runNumber, 300);
-      await trickScripts[trickName](runNumber, scene);
-    } catch (stageError) {
-      if (!(stageError instanceof StageInterrupted)) throw stageError;
-    }
-    isPlaying = false;
+    return scene;
   }
-  return { play, scene, resetScene, finishScene };
+  async function playTrick(trickName) {
+    stageRunNumber += 1;
+    const runNumber = stageRunNumber;
+    const scene = selectTrick(trickName);
+    resetScene(scene);
+    if (prefersReducedMotion) { finishScene(scene); return; }
+    // A newer pick throws StageInterrupted out of here; callers drop it.
+    await stagePause(runNumber, 350);
+    await trickScripts[trickName](runNumber, scene);
+  }
+  let tourOfAllTricksIsRunning = false;
+  let visitorHasPickedATrick = false;
+  async function playEveryTrickOnce() {
+    if (visitorHasPickedATrick) return;
+    tourOfAllTricksIsRunning = true;
+    for (const button of trickButtons) {
+      if (!tourOfAllTricksIsRunning) return;
+      try { await playTrick(button.dataset.trick); await wait(700); } catch { return; }
+    }
+    tourOfAllTricksIsRunning = false;
+  }
+  function pickTrick(button) {
+    visitorHasPickedATrick = true;
+    tourOfAllTricksIsRunning = false;
+    playTrick(button.dataset.trick).catch(() => {});
+  }
+  trickButtons.forEach((button, buttonIndex) => {
+    button.setAttribute('aria-controls', 'trick-stage');
+    button.addEventListener('click', () => pickTrick(button));
+    button.addEventListener('keydown', (keyEvent) => {
+      const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[keyEvent.key];
+      if (!step) return;
+      keyEvent.preventDefault();
+      const nextButton = trickButtons[(buttonIndex + step + trickButtons.length) % trickButtons.length];
+      nextButton.focus();
+      pickTrick(nextButton);
+    });
+  });
+  trickStage.id = 'trick-stage';
+  // The page-wide Clicky steps aside while the visitor is on the stage, so only one cursor is on it.
+  trickStage.addEventListener('pointerenter', () => document.querySelector('[data-buddy]')?.style.setProperty('visibility', 'hidden'));
+  trickStage.addEventListener('pointerleave', () => document.querySelector('[data-buddy]')?.style.removeProperty('visibility'));
+  trickStage.querySelectorAll('[data-scene]').forEach(resetScene);
+  selectTrick(trickButtons[0].dataset.trick);
+  if (prefersReducedMotion) finishScene(trickStage.querySelector('[data-scene][data-on]'));
+  else playOnceWhenSeen(trickStage, playEveryTrickOnce);
+  // A link to #teach or #doit (the nav) picks that trick.
+  function pickTrickFromAddress() {
+    const linkedButton = trickButtons.find((button) => `#${button.id}` === window.location.hash);
+    if (linkedButton) pickTrick(linkedButton);
+  }
+  window.addEventListener('hashchange', pickTrickFromAddress);
+  pickTrickFromAddress();
 }
-document.querySelectorAll('[data-chat]').forEach((card) => {
-  const trickPlayer = makeTrickPlayer(card);
-  if (prefersReducedMotion) { trickPlayer.resetScene(trickPlayer.scene); trickPlayer.finishScene(trickPlayer.scene); return; }
-  trickPlayer.resetScene(trickPlayer.scene);
-  playOnceWhenSeen(card, trickPlayer.play);
-  card.addEventListener('pointerenter', () => { if (card.dataset.played) trickPlayer.play(); });
-  card.addEventListener('pointerleave', () => { card.dataset.played = 'yes'; });
-  // The page-wide Clicky steps aside over a card, so only one cursor is on it.
-  card.addEventListener('pointerenter', () => document.querySelector('[data-buddy]')?.style.setProperty('visibility', 'hidden'));
-  card.addEventListener('pointerleave', () => document.querySelector('[data-buddy]')?.style.removeProperty('visibility'));
-});
 
 // ── Hold keys: a pretend push-to-talk ──
 const holdKeysButton = document.querySelector('[data-try-keys]');
