@@ -14,71 +14,8 @@ import Foundation
 import Speech
 
 enum BuddyPushToTalkShortcut {
-    enum ShortcutOption {
-        case shiftFunction
-        case controlOption
-        case shiftControl
-        case controlOptionSpace
-        case shiftControlSpace
-
-        var displayText: String {
-            switch self {
-            case .shiftFunction:
-                return "shift + fn"
-            case .controlOption:
-                return "ctrl + option"
-            case .shiftControl:
-                return "shift + control"
-            case .controlOptionSpace:
-                return "ctrl + option + space"
-            case .shiftControlSpace:
-                return "shift + control + space"
-            }
-        }
-
-        var keyCapsuleLabels: [String] {
-            switch self {
-            case .shiftFunction:
-                return ["shift", "fn"]
-            case .controlOption:
-                return ["ctrl", "option"]
-            case .shiftControl:
-                return ["shift", "control"]
-            case .controlOptionSpace:
-                return ["ctrl", "option", "space"]
-            case .shiftControlSpace:
-                return ["shift", "control", "space"]
-            }
-        }
-
-        fileprivate var modifierOnlyFlags: NSEvent.ModifierFlags? {
-            switch self {
-            case .shiftFunction:
-                return [.shift, .function]
-            case .controlOption:
-                return [.control, .option]
-            case .shiftControl:
-                return [.shift, .control]
-            case .controlOptionSpace, .shiftControlSpace:
-                return nil
-            }
-        }
-
-        fileprivate var spaceShortcutModifierFlags: NSEvent.ModifierFlags? {
-            switch self {
-            case .shiftFunction:
-                return nil
-            case .controlOption:
-                return nil
-            case .shiftControl:
-                return nil
-            case .controlOptionSpace:
-                return [.control, .option]
-            case .shiftControlSpace:
-                return [.shift, .control]
-            }
-        }
-    }
+    /// Push to talk is ctrl + option held together (modifier keys only).
+    private static let pushToTalkModifierFlags: NSEvent.ModifierFlags = [.control, .option]
 
     enum ShortcutTransition {
         case none
@@ -86,112 +23,26 @@ enum BuddyPushToTalkShortcut {
         case released
     }
 
-    private enum ShortcutEventType {
-        case flagsChanged
-        case keyDown
-        case keyUp
-    }
-
-    static let currentShortcutOption: ShortcutOption = .controlOption
-    static let pushToTalkKeyCode: UInt16 = 49 // Space
-    static let pushToTalkDisplayText = currentShortcutOption.displayText
-    static let pushToTalkTooltipText = "push to talk (\(pushToTalkDisplayText))"
-
-    static func shortcutTransition(
-        for event: NSEvent,
-        wasShortcutPreviouslyPressed: Bool
-    ) -> ShortcutTransition {
-        guard let shortcutEventType = shortcutEventType(for: event.type) else { return .none }
-
-        return shortcutTransition(
-            for: shortcutEventType,
-            keyCode: event.keyCode,
-            modifierFlags: event.modifierFlags.intersection(.deviceIndependentFlagsMask),
-            wasShortcutPreviouslyPressed: wasShortcutPreviouslyPressed
-        )
-    }
-
+    /// The global event tap passes every keyboard event it sees. Only
+    /// modifier changes matter, since the shortcut is modifier keys only;
+    /// `keyCode` is part of the signature the tap calls with.
     static func shortcutTransition(
         for eventType: CGEventType,
         keyCode: UInt16,
         modifierFlagsRawValue: UInt64,
         wasShortcutPreviouslyPressed: Bool
     ) -> ShortcutTransition {
-        guard let shortcutEventType = shortcutEventType(for: eventType) else { return .none }
+        guard eventType == .flagsChanged else { return .none }
 
-        return shortcutTransition(
-            for: shortcutEventType,
-            keyCode: keyCode,
-            modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(modifierFlagsRawValue))
-                .intersection(.deviceIndependentFlagsMask),
-            wasShortcutPreviouslyPressed: wasShortcutPreviouslyPressed
-        )
-    }
+        let modifierFlags = NSEvent.ModifierFlags(rawValue: UInt(modifierFlagsRawValue))
+            .intersection(.deviceIndependentFlagsMask)
+        let isShortcutCurrentlyPressed = modifierFlags.contains(pushToTalkModifierFlags)
 
-    private static func shortcutEventType(for eventType: NSEvent.EventType) -> ShortcutEventType? {
-        switch eventType {
-        case .flagsChanged:
-            return .flagsChanged
-        case .keyDown:
-            return .keyDown
-        case .keyUp:
-            return .keyUp
-        default:
-            return nil
-        }
-    }
-
-    private static func shortcutEventType(for eventType: CGEventType) -> ShortcutEventType? {
-        switch eventType {
-        case .flagsChanged:
-            return .flagsChanged
-        case .keyDown:
-            return .keyDown
-        case .keyUp:
-            return .keyUp
-        default:
-            return nil
-        }
-    }
-
-    private static func shortcutTransition(
-        for shortcutEventType: ShortcutEventType,
-        keyCode: UInt16,
-        modifierFlags: NSEvent.ModifierFlags,
-        wasShortcutPreviouslyPressed: Bool
-    ) -> ShortcutTransition {
-        if let modifierOnlyFlags = currentShortcutOption.modifierOnlyFlags {
-            guard shortcutEventType == .flagsChanged else { return .none }
-
-            let isShortcutCurrentlyPressed = modifierFlags.contains(modifierOnlyFlags)
-
-            if isShortcutCurrentlyPressed && !wasShortcutPreviouslyPressed {
-                return .pressed
-            }
-
-            if !isShortcutCurrentlyPressed && wasShortcutPreviouslyPressed {
-                return .released
-            }
-
-            return .none
-        }
-
-        guard let pushToTalkModifierFlags = currentShortcutOption.spaceShortcutModifierFlags else {
-            return .none
-        }
-
-        let matchesModifierFlags = modifierFlags.isSuperset(of: pushToTalkModifierFlags)
-
-        if shortcutEventType == .keyDown
-            && keyCode == pushToTalkKeyCode
-            && matchesModifierFlags
-            && !wasShortcutPreviouslyPressed {
+        if isShortcutCurrentlyPressed && !wasShortcutPreviouslyPressed {
             return .pressed
         }
 
-        if shortcutEventType == .keyUp
-            && keyCode == pushToTalkKeyCode
-            && wasShortcutPreviouslyPressed {
+        if !isShortcutCurrentlyPressed && wasShortcutPreviouslyPressed {
             return .released
         }
 
@@ -199,13 +50,7 @@ enum BuddyPushToTalkShortcut {
     }
 }
 
-enum BuddyDictationPermissionProblem {
-    case microphoneAccessDenied
-    case speechRecognitionDenied
-}
-
 private enum BuddyDictationStartSource {
-    case microphoneButton
     case keyboardShortcut
 }
 
@@ -221,9 +66,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     private static let recordedAudioPowerHistoryBaselineLevel: CGFloat = 0.02
     private static let recordedAudioPowerHistorySampleIntervalSeconds: TimeInterval = 0.07
 
-    @Published private(set) var isRecordingFromMicrophoneButton = false
     @Published private(set) var isRecordingFromKeyboardShortcut = false
-    @Published private(set) var isKeyboardShortcutSessionActiveOrFinalizing = false
     @Published private(set) var isFinalizingTranscript = false
     @Published private(set) var isPreparingToRecord = false
     @Published private(set) var currentAudioPowerLevel: CGFloat = 0
@@ -231,26 +74,11 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         repeating: BuddyDictationManager.recordedAudioPowerHistoryBaselineLevel,
         count: BuddyDictationManager.recordedAudioPowerHistoryLength
     )
-    @Published private(set) var microphoneButtonRecordingStartedAt: Date?
     @Published private(set) var transcriptionProviderDisplayName = ""
     @Published var lastErrorMessage: String?
-    @Published private(set) var currentPermissionProblem: BuddyDictationPermissionProblem?
 
     var isDictationInProgress: Bool {
-        isPreparingToRecord || isRecordingFromMicrophoneButton || isRecordingFromKeyboardShortcut || isFinalizingTranscript
-    }
-
-    var isActivelyRecordingAudio: Bool {
-        isRecordingFromMicrophoneButton || isRecordingFromKeyboardShortcut
-    }
-
-    var isMicrophoneButtonActivelyRecordingAudio: Bool {
-        isRecordingFromMicrophoneButton
-    }
-
-    var isMicrophoneButtonSessionBusy: Bool {
-        activeStartSource == .microphoneButton
-            && (isPreparingToRecord || isRecordingFromMicrophoneButton || isFinalizingTranscript)
+        isPreparingToRecord || isRecordingFromKeyboardShortcut || isFinalizingTranscript
     }
 
     var needsInitialPermissionPrompt: Bool {
@@ -274,7 +102,6 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     private var hasFinishedCurrentDictationSession = false
     private var finalizeFallbackWorkItem: DispatchWorkItem?
     private var pendingStartRequestIdentifier = UUID()
-    private var contextualKeyterms: [String] = []
     private var lastRecordedAudioPowerSampleDate = Date.distantPast
     private var activePermissionRequestTask: Task<Bool, Never>?
     /// Timestamp of the last completed permission request, used to debounce
@@ -286,24 +113,6 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         self.transcriptionProvider = transcriptionProvider
         self.transcriptionProviderDisplayName = transcriptionProvider.displayName
         super.init()
-    }
-
-    func updateContextualKeyterms(_ contextualKeyterms: [String]) {
-        self.contextualKeyterms = contextualKeyterms
-    }
-
-    func startPersistentDictationFromMicrophoneButton(
-        currentDraftText: String,
-        updateDraftText: @escaping (String) -> Void,
-        submitDraftText: @escaping (String) -> Void
-    ) async {
-        await startPushToTalk(
-            startSource: .microphoneButton,
-            currentDraftText: currentDraftText,
-            updateDraftText: updateDraftText,
-            submitDraftText: submitDraftText,
-            shouldAutomaticallySubmitFinalDraftOnStop: false
-        )
     }
 
     func startPushToTalkFromKeyboardShortcut(
@@ -320,10 +129,6 @@ final class BuddyDictationManager: NSObject, ObservableObject {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .isEmpty
         )
-    }
-
-    func stopPersistentDictationFromMicrophoneButton() {
-        stopPushToTalk(expectedStartSource: .microphoneButton)
     }
 
     func stopPushToTalkFromKeyboardShortcut() {
@@ -348,31 +153,6 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         activeTranscriptionSession?.cancel()
 
         resetSessionState()
-    }
-
-    func requestInitialPushToTalkPermissionsIfNeeded() async {
-        guard needsInitialPermissionPrompt else { return }
-        guard !isDictationInProgress else { return }
-
-        lastErrorMessage = nil
-        currentPermissionProblem = nil
-        isPreparingToRecord = true
-
-        NSApplication.shared.activate(ignoringOtherApps: true)
-
-        do {
-            try await Task.sleep(for: .milliseconds(200))
-        } catch {
-            // If the task is cancelled while we are waiting for macOS to bring
-            // the app forward, we can safely continue into the permission check.
-        }
-
-        let hasPermissions = await requestMicrophoneAndSpeechPermissionsWithoutDuplicatePrompts()
-        isPreparingToRecord = false
-
-        if hasPermissions {
-            lastErrorMessage = nil
-        }
     }
 
     private func startPushToTalk(
@@ -402,7 +182,6 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         pendingStartRequestIdentifier = startRequestIdentifier
 
         lastErrorMessage = nil
-        currentPermissionProblem = nil
         isPreparingToRecord = true
 
         guard await requestMicrophoneAndSpeechPermissionsWithoutDuplicatePrompts() else {
@@ -431,15 +210,12 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         shouldAutomaticallySubmitFinalDraft = shouldAutomaticallySubmitFinalDraftOnStop
         hasFinishedCurrentDictationSession = false
         isFinalizingTranscript = false
-        isRecordingFromMicrophoneButton = startSource == .microphoneButton
         isRecordingFromKeyboardShortcut = startSource == .keyboardShortcut
-        isKeyboardShortcutSessionActiveOrFinalizing = startSource == .keyboardShortcut
         currentAudioPowerLevel = 0
         recordedAudioPowerHistory = Array(
             repeating: Self.recordedAudioPowerHistoryBaselineLevel,
             count: Self.recordedAudioPowerHistoryLength
         )
-        microphoneButtonRecordingStartedAt = nil
         lastRecordedAudioPowerSampleDate = .distantPast
 
         guard !Task.isCancelled else {
@@ -457,9 +233,6 @@ final class BuddyDictationManager: NSObject, ObservableObject {
                 activeTranscriptionSession?.cancel()
                 resetSessionState()
                 return
-            }
-            if startSource == .microphoneButton {
-                microphoneButtonRecordingStartedAt = Date()
             }
             isPreparingToRecord = false
             print("🎙️ BuddyDictationManager: recognition session started")
@@ -485,7 +258,6 @@ final class BuddyDictationManager: NSObject, ObservableObject {
 
         print("🎙️ BuddyDictationManager: stop requested (\(expectedStartSource))")
 
-        isRecordingFromMicrophoneButton = false
         isRecordingFromKeyboardShortcut = false
         isFinalizingTranscript = true
 
@@ -637,21 +409,20 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         shouldAutomaticallySubmitFinalDraft = false
         hasFinishedCurrentDictationSession = false
         isPreparingToRecord = false
-        isRecordingFromMicrophoneButton = false
         isRecordingFromKeyboardShortcut = false
-        isKeyboardShortcutSessionActiveOrFinalizing = false
         isFinalizingTranscript = false
         currentAudioPowerLevel = 0
         recordedAudioPowerHistory = Array(
             repeating: Self.recordedAudioPowerHistoryBaselineLevel,
             count: Self.recordedAudioPowerHistoryLength
         )
-        microphoneButtonRecordingStartedAt = nil
         lastRecordedAudioPowerSampleDate = .distantPast
     }
 
+    /// Words the speech engine should expect (used as contextual strings
+    /// where the provider supports them).
     private func buildTranscriptionKeyterms() -> [String] {
-        let baseKeyterms = [
+        return [
             "makesomething",
             "Learning Buddy",
             "Codex",
@@ -664,25 +435,6 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             "Next.js",
             "localhost"
         ]
-
-        let combinedKeyterms = baseKeyterms + contextualKeyterms
-        var uniqueNormalizedKeyterms = Set<String>()
-        var orderedKeyterms: [String] = []
-
-        for keyterm in combinedKeyterms {
-            let trimmedKeyterm = keyterm.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedKeyterm.isEmpty else { continue }
-
-            let normalizedKeyterm = trimmedKeyterm.lowercased()
-            if uniqueNormalizedKeyterms.contains(normalizedKeyterm) {
-                continue
-            }
-
-            uniqueNormalizedKeyterms.insert(normalizedKeyterm)
-            orderedKeyterms.append(trimmedKeyterm)
-        }
-
-        return orderedKeyterms
     }
 
     private func updateAudioPowerLevel(from audioBuffer: AVAudioPCMBuffer) {
@@ -791,7 +543,6 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     private func requestMicrophonePermissionIfNeeded() async -> Bool {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized:
-            currentPermissionProblem = nil
             return true
         case .notDetermined:
             let isGranted = await withCheckedContinuation { continuation in
@@ -799,13 +550,10 @@ final class BuddyDictationManager: NSObject, ObservableObject {
                     continuation.resume(returning: isGranted)
                 }
             }
-            currentPermissionProblem = isGranted ? nil : .microphoneAccessDenied
             return isGranted
         case .denied, .restricted:
-            currentPermissionProblem = .microphoneAccessDenied
             return false
         @unknown default:
-            currentPermissionProblem = .microphoneAccessDenied
             return false
         }
     }
@@ -813,7 +561,6 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     private func requestSpeechRecognitionPermissionIfNeeded() async -> Bool {
         switch SFSpeechRecognizer.authorizationStatus() {
         case .authorized:
-            currentPermissionProblem = nil
             return true
         case .notDetermined:
             let isGranted = await withCheckedContinuation { continuation in
@@ -821,31 +568,12 @@ final class BuddyDictationManager: NSObject, ObservableObject {
                     continuation.resume(returning: authorizationStatus == .authorized)
                 }
             }
-            currentPermissionProblem = isGranted ? nil : .speechRecognitionDenied
             return isGranted
         case .denied, .restricted:
-            currentPermissionProblem = .speechRecognitionDenied
             return false
         @unknown default:
-            currentPermissionProblem = .speechRecognitionDenied
             return false
         }
-    }
-
-    func openRelevantPrivacySettings() {
-        let settingsURLString: String
-
-        switch currentPermissionProblem {
-        case .microphoneAccessDenied:
-            settingsURLString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
-        case .speechRecognitionDenied:
-            settingsURLString = "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
-        case nil:
-            settingsURLString = "x-apple.systempreferences:com.apple.preference.security"
-        }
-
-        guard let settingsURL = URL(string: settingsURLString) else { return }
-        NSWorkspace.shared.open(settingsURL)
     }
 
     private func userFacingErrorMessage(from error: Error, fallback: String) -> String {

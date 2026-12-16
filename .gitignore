@@ -9,3 +9,6 @@ coding-plans/
 
 # Hallmark design-check screenshots
 .hallmark/
+
+# Per-user Xcode state (schemes, breakpoints)
+xcuserdata/

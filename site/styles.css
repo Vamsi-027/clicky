@@ -82,7 +82,6 @@ a:active { color: var(--color-accent-edge); }
 .desk__ask { position: relative; justify-self: start; width: fit-content; max-width: 24ch; padding: var(--space-sm) var(--space-md); border-radius: var(--radius-card) var(--radius-card) var(--radius-card) 4px; background: var(--color-ink); color: var(--color-paper); font-weight: 600; }
 .desk__ink { position: absolute; inset: 0; pointer-events: none; }
 .desk__ink svg { position: absolute; overflow: visible; fill: none; stroke: var(--color-accent); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
-.ink-note { position: absolute; padding: var(--space-3xs) var(--space-sm); border-radius: var(--radius-pill); background: var(--color-accent); color: var(--color-accent-ink); font: 600 var(--text-note)/1.2 var(--font-hand); font-variation-settings: var(--hand-settings); white-space: nowrap; animation: pop-in var(--dur-long) var(--ease-out) both; }
 .ink-sticky { position: absolute; padding: var(--space-sm) var(--space-md); background: var(--color-sticky); color: var(--color-sticky-ink); font: 600 var(--text-note)/1.1 var(--font-hand); font-variation-settings: var(--hand-settings); box-shadow: var(--shadow-tile); rotate: -4deg; animation: pop-in var(--dur-long) var(--ease-out) both; }
 .js .ink-fade { opacity: 0; transition: opacity var(--dur-long) var(--ease-out); }
 @keyframes pop-in { from { opacity: 0; scale: 0.6; } to { opacity: 1; scale: 1; } }
@@ -237,7 +236,6 @@ a:active { color: var(--color-accent-edge); }
 .page-ink svg { overflow: visible; fill: none; stroke: var(--color-accent); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 0 6px var(--color-mascot-shadow)); }
 .page-ink .ink-on-blue svg { stroke: var(--color-paper); }
 .page-ink .ink-check svg { stroke: var(--color-check); stroke-width: 5; }
-.page-ink .ink-arrowhead { fill: var(--color-accent); stroke: none; }
 .ink-write { padding: var(--space-2xs) var(--space-md); border-radius: var(--radius-card); background: var(--color-accent); color: var(--color-accent-ink); font: 600 var(--text-note)/1.2 var(--font-hand); font-variation-settings: var(--hand-settings); white-space: nowrap; box-shadow: var(--shadow-tile); }
 .ink-write::after { content: ""; display: inline-block; width: 2px; height: 1em; margin-left: var(--space-3xs); vertical-align: -0.1em; background: currentColor; animation: caret 0.8s steps(1) infinite; }
 .ink-write[data-done]::after { display: none; }

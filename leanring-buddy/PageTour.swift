@@ -98,10 +98,6 @@ nonisolated struct PageAreaRowFingerprint: Sendable {
     let rowCount: Int
     /// rowCount × columnBlockCount brightness values, 0 to 255, row by row.
     let rowFeatures: [Float]
-
-    func feature(row: Int, columnBlock: Int) -> Float {
-        rowFeatures[row * Self.columnBlockCount + columnBlock]
-    }
 }
 
 nonisolated enum PageScrollShiftEstimator {
