@@ -61,6 +61,9 @@ nonisolated struct RecordedControlTarget: Codable, Equatable, Sendable {
     var frameOnScreen: CGRect?
     /// Password fields are recorded as "a password field" and nothing else.
     var isSecureField: Bool = false
+    /// Skills v2: a menu item's keyboard shortcut ("⇧⌘E"), read from the
+    /// menu itself, so the guide can offer it and accept it.
+    var menuItemShortcutText: String?
 
     /// "the "New Branch…" menu item", "a button", for prompts and the
     /// automatic step text.
@@ -230,6 +233,19 @@ nonisolated struct RecordedTaskEvent: Codable, Equatable, Sendable {
     /// matches the picture on screen around this point.
     var clickPointInClickPicture: CGPoint?
     var windowThumbnailFileName: String?
+
+    // Skills v2 (SkillSteps.swift)
+    /// The words right under the click, read on screen, when Accessibility
+    /// gave the control no name.
+    var textUnderClick: String?
+    /// Readable text near the click and the click's offset from it.
+    var textAnchor: RecordedTextAnchor?
+    /// What the step changed: text, files, the changed part of the window.
+    var observedChange: StepObservedChange?
+    /// The window after the step settled.
+    var afterPictureFileName: String?
+    /// A tight picture of the control itself.
+    var targetPictureFileName: String?
 }
 
 // MARK: - Saved Task
@@ -274,10 +290,28 @@ nonisolated struct RecordedTaskStep: Codable, Equatable, Sendable, Identifiable 
     var clickCropFileName: String?
     var clickPointInClickPicture: CGPoint?
     var windowThumbnailFileName: String?
+
+    // Skills v2 (SkillSteps.swift). All optional, so version 1 task.json
+    // files still open.
+    /// What the step is for, one line ("Open the export options").
+    var purpose: String?
+    /// The part of the task this step belongs to ("Export the image").
+    var partTitle: String?
+    /// What proves the step worked, picked from what the recording saw.
+    var resultChecks: [SkillResultCheck]?
+    var observedChange: StepObservedChange?
+    var textUnderClick: String?
+    var textAnchor: RecordedTextAnchor?
+    var afterPictureFileName: String?
+    var targetPictureFileName: String?
+    /// Other ways to find the control that worked while guiding (newest
+    /// first), tried before the recorded one.
+    var learnedTargets: [RecordedControlTarget]?
 }
 
 nonisolated struct RecordedTask: Codable, Equatable, Sendable {
-    static let currentSchemaVersion = 1
+    /// 2 = skills v2 (purpose, parts, result checks, text anchors).
+    static let currentSchemaVersion = 2
 
     var schemaVersion: Int = RecordedTask.currentSchemaVersion
     /// Also the folder name.
@@ -292,6 +326,9 @@ nonisolated struct RecordedTask: Codable, Equatable, Sendable {
     var cleanedUpByModel: Bool = false
     /// The words the user said to start recording ("watch me make a branch").
     var spokenRequestToStart: String?
+    /// Skills v2: what the task achieves, and ways people might ask for it.
+    var goal: String?
+    var exampleAsks: [String]?
 }
 
 // MARK: - Turning Events Into Steps
@@ -336,6 +373,12 @@ nonisolated enum RecordedTaskStepBuilder {
                     if let afterClick = recordedEvent.afterClick {
                         builtSteps[lastStepIndex].afterClick = afterClick
                     }
+                    // The double click's result is what the second click saw.
+                    if let observedChange = recordedEvent.observedChange {
+                        builtSteps[lastStepIndex].observedChange = observedChange
+                        builtSteps[lastStepIndex].afterPictureFileName = recordedEvent.afterPictureFileName
+                    }
+                    builtSteps[lastStepIndex].resultChecks = SkillCheckChoices.defaultChecks(for: builtSteps[lastStepIndex])
                     continue
                 }
 
@@ -401,8 +444,14 @@ nonisolated enum RecordedTaskStepBuilder {
                 dragStartPointOnScreen: recordedEvent.dragStartPointOnScreen,
                 clickCropFileName: recordedEvent.clickCropFileName,
                 clickPointInClickPicture: recordedEvent.clickPointInClickPicture,
-                windowThumbnailFileName: recordedEvent.windowThumbnailFileName
+                windowThumbnailFileName: recordedEvent.windowThumbnailFileName,
+                observedChange: recordedEvent.observedChange,
+                textUnderClick: recordedEvent.textUnderClick,
+                textAnchor: recordedEvent.textAnchor,
+                afterPictureFileName: recordedEvent.afterPictureFileName,
+                targetPictureFileName: recordedEvent.targetPictureFileName
             )
+            newStep.resultChecks = SkillCheckChoices.defaultChecks(for: newStep)
             // Typing almost always changes each run (a name, a message).
             if recordedEvent.kind == .typing {
                 newStep.changesEachTime = recordedEvent.typedIntoSecureField != true
@@ -690,9 +739,13 @@ nonisolated enum TaskRecordingVoiceCommand: Equatable {
 
 // MARK: - Clean-Up Call
 
-/// After recording, one text-only model call names the task, rewrites the
-/// automatic step text the way a person would say it, drops stray clicks
-/// and marks values that change each run. No pictures are sent.
+/// After recording, one model call turns the recording into a skill: it
+/// names the task, rewrites the automatic step text the way a person
+/// would say it, drops stray clicks, marks values that change each run,
+/// and (skills v2) writes each step's purpose, groups steps into parts,
+/// and picks which of the changes the recording saw prove each step
+/// worked. It sees small pictures of the steps (secrets already covered),
+/// so controls with no Accessibility name get named from what they show.
 nonisolated struct RecordedTaskCleanUpResult: Equatable, Sendable {
     nonisolated struct CleanedStep: Equatable, Sendable {
         /// 1-based numbers of the automatic steps this step covers.
@@ -700,32 +753,53 @@ nonisolated struct RecordedTaskCleanUpResult: Equatable, Sendable {
         let instruction: String
         let changesEachTime: Bool
         let inputName: String?
+        var purpose: String? = nil
+        var partTitle: String? = nil
+        /// "c3", "c7": checks the model picked from the numbered list. Nil
+        /// when it gave none (the step keeps its automatic checks).
+        var checkChoiceIdentifiers: [String]? = nil
     }
 
     let taskName: String
     let summary: String?
     let cleanedSteps: [CleanedStep]
+    var goal: String? = nil
+    var exampleAsks: [String]? = nil
+}
+
+/// A recorded picture sent with the clean-up call.
+nonisolated struct RecordedTaskCleanUpPicture: Equatable, Sendable {
+    let stepNumber: Int
+    let pictureFileName: String
+    let labelForModel: String
 }
 
 nonisolated enum RecordedTaskCleanUp {
 
+    /// Pictures cost time and tokens; this many is plenty to name the
+    /// controls Accessibility couldn't.
+    static let maximumPicturesSent = 14
+
     static let systemPrompt = """
-    you turn a recording of someone doing a task on their mac into clear steps another person could follow. \
+    you turn a recording of someone doing a task on their mac into a skill: clear steps another person could follow, \
+    with what each step is for and how to tell it worked. \
     you get the steps the recorder wrote automatically: what was clicked (with the app, window, control role and name), \
-    keys pressed, how many characters were typed into which field (never the text), what changed after each click, \
-    and notes the person said out loud while recording.
+    keys pressed, how many characters were typed into which field (never the text), what changed after each step, \
+    notes the person said out loud while recording, and some pictures of the steps (around the click, and the window after the step).
 
     reply with json only, no markdown fences, in exactly this shape:
     {"name": "short task name, 2 to 6 words, starting with a verb", \
     "summary": "one sentence on what the task does", \
-    "steps": [{"from": [1], "instruction": "...", "changesEachTime": false, "inputName": null}]}
+    "goal": "what is true when the task is done, one sentence", \
+    "asks": ["3 to 5 short ways a person might ask for this task"], \
+    "steps": [{"from": [1], "instruction": "...", "purpose": "...", "part": "...", "checks": ["c1"], "changesEachTime": false, "inputName": null}]}
 
     rules:
     - "from" lists the numbers of the recorded steps this step covers, in order. every step number is used at most once.
     - leave out stray steps (a click on empty space, a click that was immediately undone). keep everything needed to repeat the task: \
     never leave out a step that opened a menu or a window, a right-click, a click inside a menu, or the step right before the app or window changed, \
-    since those are how the task moves forward even when their names are missing. when a step's name is missing, describe it from what happened next \
-    (for example "Right-click the file, then choose the Tangerine item that opens the Move Item window").
+    since those are how the task moves forward even when their names are missing. when a step's name is missing, name it from its picture \
+    or from what happened next (for example "Right-click the file, then choose the Tangerine item that opens the Move Item window").
     - keep a scroll when a later step's control was out of view before it; leave out scrolling that only looked around.
     - merge steps only when they are one action to a person (opening a menu and picking an item can stay two steps).
     - a step marked as the end of a drag finishes a press-and-drag that began on the step before it: write that as one movement \
@@ -734,13 +808,22 @@ nonisolated enum RecordedTaskCleanUp {
     - a click on one particular file, document, photo, message or row (its name has a file extension like .jpg or .pdf, or a date or time in it) \
     is the thing the task works on, which will be a different one next time: set changesEachTime to true and inputName to what it is, like "image" or "file", \
     and write the instruction without its name ("Select the image you want to convert"). steps that only reopen that same item stay as they are.
-    - instructions are short, start with a verb, and name the control the way it reads on screen, like "Click New Branch… in the Source Control menu".
+    - instructions are short, start with a verb, and name the control the way it reads on screen, like "Click New Branch… in the Source Control menu". \
+    use the pictures to name controls the recorder couldn't read.
+    - "purpose" says in a few words why the step is done ("open the export options"), not what is clicked.
+    - "part" groups steps toward one sub-goal ("Open the image", "Export it"). steps in the same part use the exact same words. \
+    a short task can have one part.
+    - "checks" picks, from the numbered possible checks listed under each recorded step, the ones that prove the step worked. \
+    pick only checks that will happen every time (a window or menu opening, a new file, a word that always appears), never a file name, \
+    a count or a time that will differ next time. pick none ([]) when nothing listed proves it. never write a check that isn't listed.
     - set changesEachTime to true for typed values that will differ next time (names, messages, dates), and give inputName, like "branch name". \
     follow the person's notes: if they said something changes or must stay the same, do that.
     - never invent steps or values that are not in the recording.
     """
 
     static func userPrompt(spokenRequestToStart: String?, steps: [RecordedTaskStep]) -> String {
+        let checkChoices = SkillCheckChoices.choices(for: steps)
+        let pictures = picturesToSend(for: steps)
         var promptLines: [String] = []
         if let spokenRequestToStart, !spokenRequestToStart.isEmpty {
             promptLines.append("the person started recording by saying: \"\(spokenRequestToStart)\"")
@@ -748,8 +831,50 @@ nonisolated enum RecordedTaskCleanUp {
         promptLines.append("recorded steps:")
         for (stepIndex, step) in steps.enumerated() {
             promptLines.append("\(stepIndex + 1). \(describeForModel(step))")
+            let choicesForThisStep = checkChoices.filter { $0.recordedStepNumber == stepIndex + 1 }
+            if !choicesForThisStep.isEmpty {
+                let choiceTexts = choicesForThisStep.map { "\($0.choiceIdentifier) = \($0.resultCheck.descriptionForPeople)" }
+                promptLines.append("   possible checks: " + choiceTexts.joined(separator: "; "))
+            }
+        }
+        if !pictures.isEmpty {
+            promptLines.append("pictures attached, in this order: " + pictures.map(\.labelForModel).joined(separator: "; "))
         }
         return promptLines.joined(separator: "\n")
+    }
+
+    /// Which recorded pictures go with the call. Steps whose control has
+    /// no name come first (their picture is all there is to name them),
+    /// then every other click picture, then the after pictures.
+    static func picturesToSend(for steps: [RecordedTaskStep]) -> [RecordedTaskCleanUpPicture] {
+        var namelessStepPictures: [RecordedTaskCleanUpPicture] = []
+        var otherClickPictures: [RecordedTaskCleanUpPicture] = []
+        var afterPictures: [RecordedTaskCleanUpPicture] = []
+        for (stepIndex, step) in steps.enumerated() {
+            let stepNumber = stepIndex + 1
+            if let clickCropFileName = step.clickCropFileName {
+                let clickPicture = RecordedTaskCleanUpPicture(
+                    stepNumber: stepNumber,
+                    pictureFileName: clickCropFileName,
+                    labelForModel: "step \(stepNumber): around the click, the click was at the middle unless near a screen edge"
+                )
+                if (step.target?.name ?? "").isEmpty {
+                    namelessStepPictures.append(clickPicture)
+                } else {
+                    otherClickPictures.append(clickPicture)
+                }
+            }
+            if let afterPictureFileName = step.afterPictureFileName {
+                afterPictures.append(RecordedTaskCleanUpPicture(
+                    stepNumber: stepNumber,
+                    pictureFileName: afterPictureFileName,
+                    labelForModel: "step \(stepNumber): the window after the step"
+                ))
+            }
+        }
+        let chosenPictures = Array((namelessStepPictures + otherClickPictures + afterPictures).prefix(maximumPicturesSent))
+        // Sent in step order, so the labels read naturally.
+        return chosenPictures.sorted { $0.stepNumber < $1.stepNumber }
     }
 
     static func describeForModel(_ step: RecordedTaskStep) -> String {
@@ -762,6 +887,12 @@ nonisolated enum RecordedTaskCleanUp {
         if !whereParts.isEmpty { stepParts.append("(" + whereParts.joined(separator: ", ") + ")") }
         if let target = step.target, let anchorLabelText = target.anchorLabelText, target.name == nil {
             stepParts.append("[label beside it: \"\(RecordedControlTarget.shortened(anchorLabelText))\"]")
+        }
+        if let textUnderClick = step.textUnderClick, (step.target?.name ?? "").isEmpty {
+            stepParts.append("[words under the click on screen: \"\(RecordedControlTarget.shortened(textUnderClick))\"]")
+        }
+        if let menuItemShortcutText = step.target?.menuItemShortcutText {
+            stepParts.append("[menu shortcut \(menuItemShortcutText)]")
         }
         if step.kind == .scroll, let scrollDistanceInPoints = step.scrollDistanceInPoints {
             stepParts.append("[scrolled about \(Int(scrollDistanceInPoints)) points]")
@@ -784,6 +915,9 @@ nonisolated enum RecordedTaskCleanUp {
         }
         if let afterClickDescription = step.afterClick?.descriptionForPeople {
             stepParts.append("→ then \(afterClickDescription)")
+        }
+        if let observedChangeDescription = step.observedChange?.descriptionForPeople {
+            stepParts.append("→ \(observedChangeDescription)")
         }
         if let noteText = step.noteText, !noteText.isEmpty {
             stepParts.append("— the person said: \"\(noteText)\"")
@@ -822,23 +956,38 @@ nonisolated enum RecordedTaskCleanUp {
                 originalStepNumbers: responseStep.from,
                 instruction: instruction,
                 changesEachTime: responseStep.changesEachTime ?? false,
-                inputName: (inputName?.isEmpty ?? true) ? nil : inputName
+                inputName: (inputName?.isEmpty ?? true) ? nil : inputName,
+                purpose: nonEmpty(responseStep.purpose),
+                partTitle: nonEmpty(responseStep.part),
+                checkChoiceIdentifiers: responseStep.checks
             ))
         }
 
-        let summary = decodedResponse.summary?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let exampleAsks = (decodedResponse.asks ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
         return RecordedTaskCleanUpResult(
             taskName: taskName,
-            summary: (summary?.isEmpty ?? true) ? nil : summary,
-            cleanedSteps: cleanedSteps
+            summary: nonEmpty(decodedResponse.summary),
+            cleanedSteps: cleanedSteps,
+            goal: nonEmpty(decodedResponse.goal),
+            exampleAsks: exampleAsks.isEmpty ? nil : Array(exampleAsks.prefix(6))
         )
+    }
+
+    private static func nonEmpty(_ text: String?) -> String? {
+        guard let trimmedText = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedText.isEmpty else { return nil }
+        return trimmedText
     }
 
     /// Builds the final steps: each cleaned step keeps the recorded
     /// details (target, pictures, after-click check) of the first
     /// recorded step it covers, and the event indexes of all of them.
+    /// Checks the model picked are kept only when they belong to a step
+    /// it covers, so a check can never be made up.
     static func applying(_ cleanUpResult: RecordedTaskCleanUpResult, to originalSteps: [RecordedTaskStep]) -> [RecordedTaskStep] {
-        cleanUpResult.cleanedSteps.compactMap { cleanedStep in
+        let checkChoices = SkillCheckChoices.choices(for: originalSteps)
+        return cleanUpResult.cleanedSteps.compactMap { cleanedStep in
             let coveredSteps = cleanedStep.originalStepNumbers.compactMap { stepNumber in
                 originalSteps.indices.contains(stepNumber - 1) ? originalSteps[stepNumber - 1] : nil
             }
@@ -847,12 +996,20 @@ nonisolated enum RecordedTaskCleanUp {
             mergedStep.eventIndices = coveredSteps.flatMap(\.eventIndices)
             mergedStep.changesEachTime = cleanedStep.changesEachTime
             mergedStep.inputName = cleanedStep.inputName ?? (cleanedStep.changesEachTime ? mergedStep.inputName : nil)
+            mergedStep.purpose = cleanedStep.purpose
+            mergedStep.partTitle = cleanedStep.partTitle
             let notes = coveredSteps.compactMap(\.noteText).filter { !$0.isEmpty }
             mergedStep.noteText = notes.isEmpty ? nil : notes.joined(separator: " ")
             // The last covered step's after-click check is what the merged
             // step should end with.
             if let lastAfterClick = coveredSteps.last?.afterClick {
                 mergedStep.afterClick = lastAfterClick
+            }
+            if let lastObservedChange = coveredSteps.last(where: { $0.observedChange != nil })?.observedChange {
+                mergedStep.observedChange = lastObservedChange
+            }
+            if let lastAfterPictureFileName = coveredSteps.last(where: { $0.afterPictureFileName != nil })?.afterPictureFileName {
+                mergedStep.afterPictureFileName = lastAfterPictureFileName
             }
             // A press and the release that ended its drag, merged into one
             // step: keep where the mouse was let go so replay can guide the
@@ -865,6 +1022,23 @@ nonisolated enum RecordedTaskCleanUp {
                 if mergedStep.heldModifierKeys?.isEmpty ?? true {
                     mergedStep.heldModifierKeys = releaseStep.heldModifierKeys
                 }
+            }
+
+            if let checkChoiceIdentifiers = cleanedStep.checkChoiceIdentifiers {
+                let coveredStepNumbers = Set(cleanedStep.originalStepNumbers)
+                let pickedChecks = checkChoiceIdentifiers.compactMap { checkChoiceIdentifier -> SkillResultCheck? in
+                    guard let checkChoice = checkChoices.first(where: { $0.choiceIdentifier == checkChoiceIdentifier }),
+                          coveredStepNumbers.contains(checkChoice.recordedStepNumber) else { return nil }
+                    return checkChoice.resultCheck
+                }
+                // An empty pick is the model saying nothing proves it; a
+                // pick that named only unknown checks keeps the defaults.
+                if checkChoiceIdentifiers.isEmpty || !pickedChecks.isEmpty {
+                    mergedStep.resultChecks = pickedChecks
+                }
+            }
+            if mergedStep.resultChecks == nil {
+                mergedStep.resultChecks = coveredSteps.last.map { SkillCheckChoices.defaultChecks(for: $0) }
             }
             return mergedStep
         }
@@ -885,9 +1059,14 @@ nonisolated enum RecordedTaskCleanUp {
             let instruction: String
             let changesEachTime: Bool?
             let inputName: String?
+            let purpose: String?
+            let part: String?
+            let checks: [String]?
         }
         let name: String
         let summary: String?
+        let goal: String?
+        let asks: [String]?
         let steps: [Step]
     }
 }
@@ -977,6 +1156,28 @@ nonisolated enum RecordedTaskStore {
     static func writeTask(_ recordedTask: RecordedTask, toTaskFolder taskFolderURL: URL) throws {
         let taskData = try makeJSONEncoder(prettyPrinted: true).encode(recordedTask)
         try taskData.write(to: taskFolderURL.appendingPathComponent(taskFileName), options: .atomic)
+        // Skills v2: the same skill in plain words beside it. Not needed
+        // to replay, so a failure here isn't one.
+        let skillMarkdown = SkillMarkdownWriter.markdown(for: recordedTask)
+        try? Data(skillMarkdown.utf8).write(to: taskFolderURL.appendingPathComponent(SkillMarkdownWriter.fileName), options: .atomic)
+    }
+
+    static let runLogFileName = "runs.jsonl"
+
+    /// Adds one line to the skill's runs.jsonl (which steps were hard to
+    /// find, how they finished). Stays on the Mac.
+    static func appendRunLogEntry(_ runLogEntry: SkillRunLogEntry, toTaskFolder taskFolderURL: URL) {
+        guard let encodedEntry = try? makeJSONEncoder(prettyPrinted: false).encode(runLogEntry) else { return }
+        var lineData = encodedEntry
+        lineData.append(0x0A)
+        let runLogURL = taskFolderURL.appendingPathComponent(runLogFileName)
+        if let fileHandle = try? FileHandle(forWritingTo: runLogURL) {
+            defer { try? fileHandle.close() }
+            _ = try? fileHandle.seekToEnd()
+            try? fileHandle.write(contentsOf: lineData)
+        } else {
+            try? lineData.write(to: runLogURL, options: .atomic)
+        }
     }
 
     static func readTask(fromTaskFolder taskFolderURL: URL) throws -> RecordedTask {
