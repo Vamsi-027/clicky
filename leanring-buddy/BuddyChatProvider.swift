@@ -21,8 +21,8 @@ protocol BuddyChatProvider: AnyObject {
     /// Calls `onTextChunk` with the accumulated text so far each time new text
     /// arrives. Returns the full reply and how long the request took.
     /// `allowWebSearch` turns on the provider's own server-side web search
-    /// tool (used for highlight-to-search), so the model can look up what
-    /// the user highlighted. The search runs on the provider's servers and
+    /// tool (used for highlight-to-search and for questions about news
+    /// and other current things), so the model can look things up. The search runs on the provider's servers and
     /// only the answer text streams back.
     func analyzeImageStreaming(
         images: [(data: Data, label: String)],
@@ -74,6 +74,13 @@ nonisolated enum BuddyChatProviderKind: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     static let defaultProviderKind: BuddyChatProviderKind = .chatGPTSignIn
+
+    /// The choices in the panel's "Answers from" menu. The Clicky Worker
+    /// is left out: it needs the project's own Cloudflare Worker, which
+    /// people downloading Clicky don't have. Its code stays for now.
+    static let choicesShownInAnswersFromMenu: [BuddyChatProviderKind] = [
+        .chatGPTSignIn, .openAIAPIKey, .anthropicAPIKey, .geminiAPIKey
+    ]
 
     /// Name shown in the provider picker in the menu bar panel.
     var displayName: String {

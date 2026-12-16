@@ -5,6 +5,8 @@
 //  The first-run tour. One light card floats over the user's real desktop
 //  (the same white and blue style as the menu bar panel) and walks through:
 //
+//    0. First launch only: the voice download, with a progress bar, so
+//       the opening "hi" is spoken instead of silent
 //    1. Welcome
 //    2. Where answers come from (Sign in with ChatGPT, or an API key)
 //    3. Permissions, one at a time, with "Quit and reopen" for Screen
@@ -72,6 +74,18 @@ final class OnboardingTourController: ObservableObject {
     /// True while Clicky's opening (the handwritten "hi") plays, before
     /// the welcome card appears.
     @Published private(set) var isPerformingOpening = false
+    /// True while the card shows the voice download (first launch), before
+    /// the opening, so the opening's "hi" is spoken rather than silent.
+    @Published private(set) var isWaitingForVoiceBeforeOpening = false
+    /// Set by "Start without voice" on the download card.
+    private var hasChosenToStartWithoutVoice = false
+
+    /// A voice that is only loading (not downloading) is ready in well under
+    /// a second, so the download card waits this long before it appears
+    /// rather than flashing up on every later launch.
+    private static let quietWaitForVoiceBeforeShowingDownloadInSeconds: Double = 0.8
+    /// A moment between the download card closing and the cursor appearing.
+    private static let pauseAfterVoiceDownloadInSeconds: Double = 0.5
 
     private unowned let companionManager: CompanionManager
     private let cardPanelManager = OnboardingTourCardPanelManager()
@@ -164,13 +178,19 @@ final class OnboardingTourController: ObservableObject {
     }
 
     /// Clicky's opening: the card stays hidden while Clicky handwrites
-    /// "hi" and draws on the screen, then the welcome card appears.
+    /// "hi" and draws on the screen, then the welcome card appears. On
+    /// first launch the voice is still downloading, so the card shows the
+    /// download first and the opening starts once the voice is ready.
     private func playOpeningThenShowWelcomeCard() {
         openingTask?.cancel()
         isPerformingOpening = true
+        isWaitingForVoiceBeforeOpening = false
+        hasChosenToStartWithoutVoice = false
         updateCard()
         openingTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            await self.waitForVoiceBeforeOpening()
+            guard !Task.isCancelled else { return }
             await self.companionManager.performOnboardingOpening()
             // A cancelled opening was replaced or left behind; whoever
             // cancelled it already set the card's state.
@@ -179,6 +199,40 @@ final class OnboardingTourController: ObservableObject {
             guard self.isTourRunning, self.currentStep == .welcome else { return }
             self.updateCard()
         }
+    }
+
+    /// Returns once the voice is ready, or the user pressed "Start without
+    /// voice". The download card only appears if the voice isn't ready
+    /// after a short quiet wait (later launches just load it from disk).
+    private func waitForVoiceBeforeOpening() async {
+        let quietWaitEndDate = Date().addingTimeInterval(Self.quietWaitForVoiceBeforeShowingDownloadInSeconds)
+        while !companionManager.isVoiceReadyToSpeak && Date() < quietWaitEndDate {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            if Task.isCancelled { return }
+        }
+        if companionManager.isVoiceReadyToSpeak {
+            return
+        }
+
+        print("🎓 Onboarding tour: waiting for the voice to download before the opening")
+        isWaitingForVoiceBeforeOpening = true
+        updateCard()
+        while !companionManager.isVoiceReadyToSpeak && !hasChosenToStartWithoutVoice {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            if Task.isCancelled { return }
+        }
+        print("🎓 Onboarding tour: \(hasChosenToStartWithoutVoice ? "starting without the voice" : "the voice is ready, starting the opening")")
+        isWaitingForVoiceBeforeOpening = false
+        updateCard()
+        try? await Task.sleep(nanoseconds: UInt64(Self.pauseAfterVoiceDownloadInSeconds * 1_000_000_000))
+    }
+
+    /// "Start without voice" on the download card: the opening plays
+    /// silently now (the drawings carry the words) while the download
+    /// keeps going; the card footers show when the voice arrives.
+    func startOpeningWithoutWaitingForVoice() {
+        guard isWaitingForVoiceBeforeOpening else { return }
+        hasChosenToStartWithoutVoice = true
     }
 
     // MARK: - Moving Between Steps
@@ -244,6 +298,7 @@ final class OnboardingTourController: ObservableObject {
         if newStep != .welcome {
             openingTask?.cancel()
             isPerformingOpening = false
+            isWaitingForVoiceBeforeOpening = false
         }
         currentStep = newStep
         isCurrentPracticeStepDone = false
@@ -266,7 +321,7 @@ final class OnboardingTourController: ObservableObject {
         }
         let isCardHiddenForPerformance = (currentStep == .showOff && showOffPhase == .performing)
             || currentStep == .finale
-            || (currentStep == .welcome && isPerformingOpening)
+            || (currentStep == .welcome && isPerformingOpening && !isWaitingForVoiceBeforeOpening)
         if isCardHiddenForPerformance {
             cardPanelManager.hideCard()
             return
@@ -401,6 +456,7 @@ final class OnboardingTourController: ObservableObject {
     private func cancelRunningTasks() {
         openingTask?.cancel()
         isPerformingOpening = false
+        isWaitingForVoiceBeforeOpening = false
         systemSettingsPointingTask?.cancel()
         showOffTask?.cancel()
         practiceAdvanceTask?.cancel()

@@ -3,11 +3,12 @@
 //  leanring-buddy
 //
 //  The card of the first-run tour (see OnboardingTour.swift). Same light
-//  style as the menu bar panel: translucent white, Clicky blue as the only
-//  color, keycaps for the shortcut, one filled button per step. Each card
-//  opens with a "stage": a tinted strip where a tiny looping scene shows
-//  the step (the cursor writing hi, switches flipping on, a password being
-//  covered…), so the card shows instead of tells. No icon tiles or badges.
+//  style as the menu bar panel: translucent white, Clicky blue only for the
+//  one action per step and Clicky's own marks, keycaps for the shortcut.
+//  Each card opens with a "stage": a pale blue strip where a tiny scene
+//  plays once (the cursor writing hi, switches flipping on, a password being
+//  covered…) and then holds its last frame; hovering the stage plays it
+//  again. Titles are in Clicky's display face, Shantell Sans.
 //
 
 import AVFoundation
@@ -46,7 +47,11 @@ struct OnboardingTourCardView: View {
     private var stepContent: some View {
         switch onboardingTour.currentStep {
         case .welcome:
-            OnboardingWelcomeStepView(onboardingTour: onboardingTour)
+            if onboardingTour.isWaitingForVoiceBeforeOpening {
+                OnboardingVoiceDownloadStepView(onboardingTour: onboardingTour, companionManager: companionManager)
+            } else {
+                OnboardingWelcomeStepView(onboardingTour: onboardingTour)
+            }
         case .answers:
             OnboardingAnswersStepView(onboardingTour: onboardingTour, companionManager: companionManager)
         case .permissions:
@@ -70,12 +75,12 @@ private struct OnboardingWelcomeStepView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            OnboardingStage(label: "Hello", stageHeight: 128) {
+            OnboardingStage(stageHeight: 128) {
                 OnboardingWelcomeScene()
             }
 
             VStack(alignment: .leading, spacing: 0) {
-                OnboardingTitleText(text: "Hi, I'm Clicky.")
+                OnboardingWelcomeTitle()
                 OnboardingLeadText(text: "The little blue cursor that sees what you see, then points, draws and talks you through it.")
                     .padding(.top, 5)
 
@@ -104,6 +109,163 @@ private struct OnboardingWelcomeStepView: View {
     }
 }
 
+// MARK: - Voice Download (before the opening)
+
+/// First launch: Clicky's voice (the Kokoro model, about 330 MB) has to
+/// download before the opening can talk. This card shows the download and
+/// gets out of the way by itself once the voice is ready, so the "hi" is
+/// spoken, not silent.
+private struct OnboardingVoiceDownloadStepView: View {
+    @ObservedObject var onboardingTour: OnboardingTourController
+    @ObservedObject var companionManager: CompanionManager
+
+    /// The Kokoro model's download size, for the "N of 330 MB" note.
+    private static let approximateVoiceDownloadSizeInMegabytes: Double = 330
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            OnboardingStage(stageHeight: 112) {
+                OnboardingVoiceDownloadScene(hasFailed: hasFailed)
+            }
+
+            VStack(alignment: .leading, spacing: 0) {
+                OnboardingTitleText(text: hasFailed ? "I lost my voice on the way" : "Finding my voice")
+                OnboardingLeadText(text: leadText)
+                    .padding(.top, 5)
+
+                OnboardingDownloadProgressBar(fractionCompleted: barFraction, isIndeterminate: isSettingUp, hasFailed: hasFailed)
+                    .padding(.top, 16)
+
+                HStack {
+                    Text(statusText)
+                        .foregroundColor(hasFailed ? ClickyPanelStyle.errorText : ClickyPanelStyle.secondaryText)
+                    Spacer()
+                    Text(sizeText)
+                        .foregroundColor(ClickyPanelStyle.tertiaryText)
+                        .monospacedDigit()
+                }
+                .font(.system(size: 12))
+                .padding(.top, 7)
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 16)
+            .padding(.bottom, 18)
+
+            OnboardingCardFooter {
+                ClickyStripHintText(text: hasFailed ? "Files already downloaded are kept." : "One time only. Then I'm instant.")
+                Spacer(minLength: 8)
+                OnboardingTextButton(title: "Start without voice") {
+                    onboardingTour.startOpeningWithoutWaitingForVoice()
+                }
+                if hasFailed {
+                    OnboardingPrimaryButton(title: "Try again") {
+                        companionManager.retryVoiceDownload()
+                    }
+                }
+            }
+        }
+    }
+
+    private var hasFailed: Bool {
+        companionManager.voicePreparationState == .failed
+    }
+
+    private var isSettingUp: Bool {
+        switch companionManager.voicePreparationState {
+        case .notStarted, .settingUp:
+            return true
+        case .downloading, .ready, .failed:
+            return false
+        }
+    }
+
+    private var barFraction: Double {
+        switch companionManager.voicePreparationState {
+        case .downloading(let fractionCompleted):
+            return fractionCompleted
+        case .ready:
+            return 1
+        case .notStarted, .settingUp, .failed:
+            return 0
+        }
+    }
+
+    private var leadText: String {
+        if hasFailed {
+            return "The download stopped, probably the internet. Check your connection and try again."
+        }
+        return "I talk right here on your Mac, no cloud, so my voice downloads once first. I'll say hi the moment it lands."
+    }
+
+    private var statusText: String {
+        switch companionManager.voicePreparationState {
+        case .downloading(let fractionCompleted):
+            return "Downloading, \(Int((fractionCompleted * 100).rounded(.down)))% done"
+        case .notStarted:
+            return "Starting the download"
+        case .settingUp:
+            return "Setting it up for your Mac"
+        case .ready:
+            return "Ready"
+        case .failed:
+            return "Download failed"
+        }
+    }
+
+    private var sizeText: String {
+        guard case .downloading(let fractionCompleted) = companionManager.voicePreparationState else {
+            return "about 330 MB"
+        }
+        let downloadedMegabytes = Int((fractionCompleted * Self.approximateVoiceDownloadSizeInMegabytes).rounded(.down))
+        return "\(downloadedMegabytes) of ~\(Int(Self.approximateVoiceDownloadSizeInMegabytes)) MB"
+    }
+}
+
+/// A thin rounded track with a Clicky blue fill. While nothing can be
+/// measured (setting up), a short blue piece slides back and forth instead.
+private struct OnboardingDownloadProgressBar: View {
+    let fractionCompleted: Double
+    let isIndeterminate: Bool
+    let hasFailed: Bool
+
+    private static let barHeight: CGFloat = 8
+    private static let slidingPieceShareOfTrack: CGFloat = 0.28
+    private static let slidingLoopLengthInSeconds: Double = 1.4
+
+    var body: some View {
+        GeometryReader { geometryProxy in
+            let trackWidth = geometryProxy.size.width
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(ClickyPanelStyle.keycapFill)
+
+                if isIndeterminate && !hasFailed {
+                    TimelineView(.animation) { timeline in
+                        let loopProgress = OnboardingSceneTiming.loopProgress(at: timeline.date, loopLengthInSeconds: Self.slidingLoopLengthInSeconds)
+                        // There and back: 0 → 1 → 0 over one loop, eased.
+                        let thereAndBackProgress = loopProgress < 0.5
+                            ? OnboardingSceneTiming.stretch(loopProgress, from: 0, to: 0.5)
+                            : 1 - OnboardingSceneTiming.stretch(loopProgress, from: 0.5, to: 1)
+                        let slidingPieceWidth = trackWidth * Self.slidingPieceShareOfTrack
+                        Capsule()
+                            .fill(ClickyPanelStyle.brandBlue)
+                            .frame(width: slidingPieceWidth)
+                            .offset(x: (trackWidth - slidingPieceWidth) * thereAndBackProgress)
+                    }
+                } else {
+                    Capsule()
+                        .fill(hasFailed ? ClickyPanelStyle.errorText.opacity(0.55) : ClickyPanelStyle.brandBlue)
+                        // Never thinner than a dot, so the bar shows it started.
+                        .frame(width: max(Self.barHeight, trackWidth * CGFloat(min(1, max(0, fractionCompleted)))))
+                        .animation(.easeOut(duration: 0.35), value: fractionCompleted)
+                }
+            }
+        }
+        .frame(height: Self.barHeight)
+        .clipShape(Capsule())
+    }
+}
+
 // MARK: - Where Answers Come From
 
 private struct OnboardingAnswersStepView: View {
@@ -120,7 +282,7 @@ private struct OnboardingAnswersStepView: View {
         let chatGPTSignInManager = companionManager.chatGPTSignInManager
 
         VStack(alignment: .leading, spacing: 0) {
-            OnboardingStage(label: "Setup", dotSteps: OnboardingTourStep.setupStepsWithDots, currentStep: .answers) {
+            OnboardingStage(dotSteps: OnboardingTourStep.setupStepsWithDots, currentStep: .answers) {
                 OnboardingAnswersScene()
             }
 
@@ -134,8 +296,7 @@ private struct OnboardingAnswersStepView: View {
                         readyRow
                     } else if chatGPTSignInManager.isSigningIn {
                         HStack(spacing: 8) {
-                            ProgressView()
-                                .controlSize(.small)
+                            ClickyPenLoopLoader(loaderDiameter: 16)
                             Text("Finish signing in in your browser. I'll wait.")
                                 .font(.system(size: 13))
                                 .foregroundColor(ClickyPanelStyle.secondaryText)
@@ -149,7 +310,7 @@ private struct OnboardingAnswersStepView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("ChatGPT plan usage isn't allowed for Clicky yet.")
                                 .font(.system(size: 12))
-                                .foregroundColor(ClickyPanelStyle.warningText)
+                                .foregroundColor(ClickyPanelStyle.primaryText)
                             OnboardingWideButton(title: "Allow plan usage") {
                                 chatGPTSignInManager.startSignIn(forceConsentScreen: true)
                             }
@@ -315,7 +476,7 @@ private struct OnboardingPermissionsStepView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            OnboardingStage(label: "Setup", dotSteps: OnboardingTourStep.setupStepsWithDots, currentStep: .permissions, stageHeight: 104) {
+            OnboardingStage(dotSteps: OnboardingTourStep.setupStepsWithDots, currentStep: .permissions, stageHeight: 104) {
                 OnboardingPermissionsScene(
                     canHear: isGranted(.microphone),
                     canPoint: isGranted(.accessibility),
@@ -479,8 +640,7 @@ private struct OnboardingPermissionsStepView: View {
             }
         case .testScreenshot:
             if companionManager.isRequestingScreenContent {
-                ProgressView()
-                    .controlSize(.small)
+                ClickyPenLoopLoader(loaderDiameter: 16)
             } else {
                 OnboardingPrimaryButton(title: "Check") {
                     companionManager.requestScreenContentPermission()
@@ -498,7 +658,7 @@ private struct OnboardingPrivacyStepView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            OnboardingStage(label: "Setup", dotSteps: OnboardingTourStep.setupStepsWithDots, currentStep: .privacy) {
+            OnboardingStage(dotSteps: OnboardingTourStep.setupStepsWithDots, currentStep: .privacy) {
                 OnboardingPrivacyScene()
             }
 
@@ -523,9 +683,6 @@ private struct OnboardingPrivacyStepView: View {
                 }
                 .padding(.top, 6)
 
-                OnboardingHairline()
-                    .padding(.top, 4)
-
                 HStack {
                     Text("Show what Clicky sends")
                         .font(.system(size: 13))
@@ -544,7 +701,7 @@ private struct OnboardingPrivacyStepView: View {
                     .fixedSize()
                     .pointerCursor()
                 }
-                .padding(.top, 10)
+                .padding(.top, 14)
                 .help(companionManager.sentScreenImagesReviewMode.explanationForSettings)
             }
             .padding(.horizontal, 22)
@@ -593,7 +750,7 @@ private struct OnboardingShowOffStepView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            OnboardingStage(label: "All set", stageHeight: 120) {
+            OnboardingStage(stageHeight: 120) {
                 OnboardingShowOffScene()
             }
 
@@ -637,7 +794,6 @@ private struct OnboardingPracticeStepView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             OnboardingStage(
-                label: "Your turn",
                 dotSteps: OnboardingTourStep.practiceStepsWithDots,
                 currentStep: onboardingTour.currentStep,
                 stageHeight: 92
@@ -661,7 +817,7 @@ private struct OnboardingPracticeStepView: View {
 
             VStack(alignment: .leading, spacing: 0) {
                 Text(practiceTitle)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(ClickyFonts.display(size: 19))
                     .foregroundColor(ClickyPanelStyle.primaryText)
                 OnboardingLeadText(text: practiceExplanation)
                     .padding(.top, 4)
@@ -732,63 +888,73 @@ private struct OnboardingPracticeStepView: View {
 
 // MARK: - Card Building Blocks
 
-/// The tinted strip at the top of every card: a small label and the step
-/// dots on top, and a tiny scene below that shows what the step is about.
+/// How the stage's scene is playing: when it started, and whether it has
+/// finished (then the scene holds its last frame and stops redrawing).
+private struct OnboardingScenePlayback {
+    var startDate: Date
+    var isPaused: Bool
+
+    /// The last frame, shown at once when Reduce Motion is on.
+    static let finished = OnboardingScenePlayback(startDate: .distantPast, isPaused: true)
+}
+
+private struct OnboardingScenePlaybackKey: EnvironmentKey {
+    static let defaultValue = OnboardingScenePlayback.finished
+}
+
+private extension EnvironmentValues {
+    var onboardingScenePlayback: OnboardingScenePlayback {
+        get { self[OnboardingScenePlaybackKey.self] }
+        set { self[OnboardingScenePlaybackKey.self] = newValue }
+    }
+}
+
+/// The pale blue strip at the top of every card: a tiny scene that shows
+/// what the step is about, and the step dots in the corner during setup.
+/// The scene plays once and holds its last frame (no endless loop); moving
+/// the pointer onto the stage plays it again.
 private struct OnboardingStage<SceneContent: View>: View {
-    let label: String
     var dotSteps: [OnboardingTourStep] = []
     var currentStep: OnboardingTourStep? = nil
     var stageHeight: CGFloat = 112
     @ViewBuilder let scene: () -> SceneContent
 
+    @Environment(\.accessibilityReduceMotion) private var isReduceMotionOn
+    @State private var scenePlayback = OnboardingScenePlayback(startDate: Date(), isPaused: false)
+
+    /// Every scene finishes within this time.
+    private let longestSceneLengthInSeconds: Double = 6.5
+
     var body: some View {
         ZStack(alignment: .top) {
-            OnboardingDotGrid()
-
             scene()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .environment(\.onboardingScenePlayback, isReduceMotionOn ? .finished : scenePlayback)
 
-            HStack(spacing: 7) {
-                ClickyBrandMark(voiceState: .idle)
-                Text(label.uppercased())
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .tracking(0.7)
-                    .foregroundColor(ClickyPanelStyle.brandBlueForText.opacity(0.75))
-                Spacer()
-                if let currentStep, !dotSteps.isEmpty {
+            if let currentStep, !dotSteps.isEmpty {
+                HStack {
+                    Spacer()
                     OnboardingStepDots(dotSteps: dotSteps, currentStep: currentStep)
                 }
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 9)
         }
         .frame(height: stageHeight)
         .frame(maxWidth: .infinity)
-        .background(ClickyPanelStyle.brandBlue.opacity(0.07))
-        .overlay(alignment: .bottom) {
-            OnboardingHairline()
-        }
-    }
-}
-
-/// Faint dots, like graph paper, behind the stage's scene.
-private struct OnboardingDotGrid: View {
-    var body: some View {
-        Canvas { graphicsContext, canvasSize in
-            let dotSpacing: CGFloat = 14
-            let dotDiameter: CGFloat = 1.6
-            var dotX: CGFloat = dotSpacing / 2
-            while dotX < canvasSize.width {
-                var dotY: CGFloat = dotSpacing / 2
-                while dotY < canvasSize.height {
-                    let dotRect = CGRect(x: dotX - dotDiameter / 2, y: dotY - dotDiameter / 2, width: dotDiameter, height: dotDiameter)
-                    graphicsContext.fill(Path(ellipseIn: dotRect), with: .color(ClickyPanelStyle.brandBlue.opacity(0.16)))
-                    dotY += dotSpacing
-                }
-                dotX += dotSpacing
+        .background(ClickyPanelStyle.paperTint)
+        .contentShape(Rectangle())
+        .onHover { isHovering in
+            if isHovering && scenePlayback.isPaused {
+                scenePlayback = OnboardingScenePlayback(startDate: Date(), isPaused: false)
             }
         }
-        .allowsHitTesting(false)
+        .task(id: scenePlayback.startDate) {
+            try? await Task.sleep(nanoseconds: UInt64(longestSceneLengthInSeconds * 1_000_000_000))
+            if !Task.isCancelled {
+                scenePlayback.isPaused = true
+            }
+        }
     }
 }
 
@@ -825,9 +991,59 @@ private struct OnboardingTitleText: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 19, weight: .semibold))
+            .font(ClickyFonts.display(size: 22))
             .foregroundColor(ClickyPanelStyle.primaryText)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// "Hi, I'm Clicky." with Clicky's own pen stroke drawn once under its
+/// name: the one in-text highlight of the app, the same mark Clicky draws
+/// on screen when it underlines something for you.
+private struct OnboardingWelcomeTitle: View {
+    @Environment(\.accessibilityReduceMotion) private var isReduceMotionOn
+    @State private var underlineProgress: CGFloat = 0
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Text("Hi, I\u{2019}m ")
+            Text("Clicky")
+                .overlay(alignment: .bottomLeading) {
+                    OnboardingPenUnderlineShape()
+                        .trim(from: 0, to: underlineProgress)
+                        .stroke(ClickyPanelStyle.brandBlue, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                        .frame(height: 6)
+                        .offset(y: 5)
+                }
+            Text(".")
+        }
+        .font(ClickyFonts.display(size: 24))
+        .foregroundColor(ClickyPanelStyle.primaryText)
+        .accessibilityElement(children: .combine)
+        .onAppear {
+            if isReduceMotionOn {
+                underlineProgress = 1
+            } else {
+                withAnimation(.easeOut(duration: 0.4).delay(0.3)) {
+                    underlineProgress = 1
+                }
+            }
+        }
+    }
+}
+
+/// A quick hand-drawn underline: one stroke that dips a little and lifts
+/// at the end, like a pen, not a ruler.
+private struct OnboardingPenUnderlineShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var penPath = Path()
+        penPath.move(to: CGPoint(x: rect.minX + 1, y: rect.midY + 1))
+        penPath.addCurve(
+            to: CGPoint(x: rect.maxX - 1, y: rect.minY + 1),
+            control1: CGPoint(x: rect.minX + rect.width * 0.35, y: rect.maxY),
+            control2: CGPoint(x: rect.minX + rect.width * 0.7, y: rect.midY + 1)
+        )
+        return penPath
     }
 }
 
@@ -843,31 +1059,20 @@ private struct OnboardingLeadText: View {
     }
 }
 
-private struct OnboardingHairline: View {
-    var body: some View {
-        Rectangle()
-            .fill(ClickyPanelStyle.separator)
-            .frame(height: 1)
-    }
-}
-
 /// The bottom bar of the card: a hint or status on the left, buttons on
-/// the right, like the panel's action bar.
+/// the right, like the panel's action bar. Its fill sets it apart; no rule.
 private struct OnboardingCardFooter<FooterContent: View>: View {
     @ViewBuilder let content: () -> FooterContent
 
     var body: some View {
-        VStack(spacing: 0) {
-            OnboardingHairline()
-            HStack(spacing: 8) {
-                content()
-            }
-            .padding(.leading, 18)
-            .padding(.trailing, 14)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ClickyPanelStyle.actionBarFill)
+        HStack(spacing: 8) {
+            content()
         }
+        .padding(.leading, 18)
+        .padding(.trailing, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ClickyPanelStyle.actionBarFill)
     }
 }
 
@@ -1030,6 +1235,12 @@ private struct OnboardingVoiceDownloadStatus: View {
                     .font(.system(size: 9, weight: .bold))
                     .foregroundColor(ClickyPanelStyle.brandBlue)
                 ClickyStripHintText(text: "Clicky's voice is ready")
+            } else if case .downloading(let fractionCompleted) = companionManager.voicePreparationState {
+                ProgressView()
+                    .controlSize(.mini)
+                ClickyStripHintText(text: "Downloading Clicky's voice · \(Int((fractionCompleted * 100).rounded(.down)))%")
+            } else if companionManager.voicePreparationState == .failed {
+                ClickyStripHintText(text: "Clicky's voice didn't download")
             } else {
                 ProgressView()
                     .controlSize(.mini)
@@ -1041,17 +1252,24 @@ private struct OnboardingVoiceDownloadStatus: View {
 
 // MARK: - Stage Scenes
 
-/// Shared timing for the stage scenes: each one loops over a few seconds
-/// and its parts come in at fixed moments of the loop.
+/// Shared timing for the stage scenes: each one plays once over a few
+/// seconds and its parts come in at fixed moments, then it holds.
 private enum OnboardingSceneTiming {
-    /// How far into the current loop `date` is, from 0 to 1.
+    /// How far through the scene `date` is, from 0 to 1 (1 once it ended).
+    static func playProgress(at date: Date, playback: OnboardingScenePlayback, sceneLengthInSeconds: Double) -> Double {
+        min(1, max(0, date.timeIntervalSince(playback.startDate) / sceneLengthInSeconds))
+    }
+
+    /// Only for "still working" indicators (the voice download), which keep
+    /// moving while the work goes on, like a spinner, and stop when it ends
+    /// or fails: how far into the current cycle `date` is, from 0 to 1.
     static func loopProgress(at date: Date, loopLengthInSeconds: Double) -> Double {
         date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: loopLengthInSeconds) / loopLengthInSeconds
     }
 
     /// 0 before `startProgress`, 1 after `endProgress`, eased in between.
-    static func stretch(_ loopProgress: Double, from startProgress: Double, to endProgress: Double) -> CGFloat {
-        let linearProgress = CGFloat(min(1, max(0, (loopProgress - startProgress) / (endProgress - startProgress))))
+    static func stretch(_ sceneProgress: Double, from startProgress: Double, to endProgress: Double) -> CGFloat {
+        let linearProgress = CGFloat(min(1, max(0, (sceneProgress - startProgress) / (endProgress - startProgress))))
         return linearProgress * linearProgress * (3 - 2 * linearProgress)
     }
 }
@@ -1064,7 +1282,7 @@ private struct OnboardingStageCursor: View {
             .overlay(Triangle().stroke(Color.white, lineWidth: 1.5))
             .frame(width: 15, height: 15)
             .rotationEffect(.degrees(-35))
-            .shadow(color: ClickyPanelStyle.brandBlue.opacity(0.35), radius: 3, x: 0, y: 1)
+            .shadow(color: Color.black.opacity(0.25), radius: 1.5, x: 0, y: 1)
     }
 }
 
@@ -1075,7 +1293,7 @@ private struct OnboardingStagePill: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .font(ClickyFonts.spoken(size: 13))
             .foregroundColor(.white)
             .lineLimit(1)
             .fixedSize()
@@ -1088,7 +1306,8 @@ private struct OnboardingStagePill: View {
 
 /// Welcome: the cursor handwrites "hi", then whispers.
 private struct OnboardingWelcomeScene: View {
-    private static let loopLengthInSeconds: Double = 5.5
+    private static let sceneLengthInSeconds: Double = 5.5
+    @Environment(\.onboardingScenePlayback) private var scenePlayback
 
     /// "hi" in three pen strokes (the h, the i's stem, its dot), in the
     /// scene's 300 × 84 point space.
@@ -1110,11 +1329,10 @@ private struct OnboardingWelcomeScene: View {
     }()
 
     var body: some View {
-        TimelineView(.animation) { timeline in
-            let loopProgress = OnboardingSceneTiming.loopProgress(at: timeline.date, loopLengthInSeconds: Self.loopLengthInSeconds)
-            let penProgress = OnboardingSceneTiming.stretch(loopProgress, from: 0.05, to: 0.45)
-            let pillProgress = OnboardingSceneTiming.stretch(loopProgress, from: 0.5, to: 0.58)
-            let sceneOpacity = 1 - OnboardingSceneTiming.stretch(loopProgress, from: 0.9, to: 0.98)
+        TimelineView(.animation(minimumInterval: nil, paused: scenePlayback.isPaused)) { timeline in
+            let sceneProgress = OnboardingSceneTiming.playProgress(at: timeline.date, playback: scenePlayback, sceneLengthInSeconds: Self.sceneLengthInSeconds)
+            let penProgress = OnboardingSceneTiming.stretch(sceneProgress, from: 0.05, to: 0.45)
+            let pillProgress = OnboardingSceneTiming.stretch(sceneProgress, from: 0.5, to: 0.58)
             let drawnPartOfHi = Self.handwrittenHiPath.trimmedPath(from: 0, to: max(0.001, penProgress))
             let penTip = drawnPartOfHi.currentPoint ?? CGPoint(x: 72, y: 8)
 
@@ -1125,30 +1343,94 @@ private struct OnboardingWelcomeScene: View {
                     .position(x: penTip.x + 8, y: penTip.y + 9)
                 OnboardingStagePill(text: "psst. over here.")
                     .opacity(pillProgress)
-                    .scaleEffect(0.8 + 0.2 * pillProgress, anchor: .bottomLeading)
                     .offset(x: 150, y: 30)
             }
             .frame(width: 300, height: 84, alignment: .topLeading)
-            .opacity(sceneOpacity)
         }
         .padding(.top, 24)
         .allowsHitTesting(false)
     }
 }
 
+/// Voice download: the cursor clears its throat. Sound waves ripple out
+/// from it one after another, and it tries a "testing, testing…". When the
+/// download failed, the waves stop and it shrugs instead.
+private struct OnboardingVoiceDownloadScene: View {
+    let hasFailed: Bool
+
+    private static let loopLengthInSeconds: Double = 2.4
+    private static let soundWaveCount = 3
+
+    var body: some View {
+        // Moves only while the download is going; still after a failure.
+        TimelineView(.animation(minimumInterval: nil, paused: hasFailed)) { timeline in
+            let loopProgress = OnboardingSceneTiming.loopProgress(at: timeline.date, loopLengthInSeconds: Self.loopLengthInSeconds)
+
+            HStack(spacing: 14) {
+                ZStack(alignment: .leading) {
+                    OnboardingStageCursor()
+                        .frame(width: 20, height: 20)
+                    ForEach(0..<Self.soundWaveCount, id: \.self) { soundWaveIndex in
+                        OnboardingSoundWaveArc()
+                            .stroke(
+                                ClickyPanelStyle.brandBlue.opacity(soundWaveOpacity(soundWaveIndex: soundWaveIndex, loopProgress: loopProgress)),
+                                style: StrokeStyle(lineWidth: 3, lineCap: .round)
+                            )
+                            .frame(width: 12 + CGFloat(soundWaveIndex) * 11, height: 16 + CGFloat(soundWaveIndex) * 13)
+                            .offset(x: 22)
+                    }
+                }
+                .frame(width: 70, height: 50, alignment: .leading)
+
+                OnboardingStagePill(text: hasFailed ? "uh. no signal?" : "testing, testing…")
+            }
+            .padding(.top, 22)
+        }
+        .allowsHitTesting(false)
+    }
+
+    /// Each wave lights up a little after the one before it, then they all
+    /// fade together before the loop starts again. Pale and still after a
+    /// failed download.
+    private func soundWaveOpacity(soundWaveIndex: Int, loopProgress: Double) -> Double {
+        if hasFailed {
+            return 0.12
+        }
+        let waveStartProgress = Double(soundWaveIndex) * 0.18
+        let waveLitAmount = Double(OnboardingSceneTiming.stretch(loopProgress, from: waveStartProgress, to: waveStartProgress + 0.25))
+        let allWavesFadedAmount = Double(OnboardingSceneTiming.stretch(loopProgress, from: 0.75, to: 0.95))
+        return 0.15 + 0.85 * waveLitAmount * (1 - allWavesFadedAmount)
+    }
+}
+
+/// The right half of a circle: one ripple of sound.
+private struct OnboardingSoundWaveArc: Shape {
+    func path(in rect: CGRect) -> Path {
+        var soundWavePath = Path()
+        soundWavePath.addArc(
+            center: CGPoint(x: rect.minX, y: rect.midY),
+            radius: rect.height / 2,
+            startAngle: .degrees(-50),
+            endAngle: .degrees(50),
+            clockwise: false
+        )
+        return soundWavePath
+    }
+}
+
 /// Answers: a question, and Clicky typing a (slightly smug) answer.
 private struct OnboardingAnswersScene: View {
-    private static let loopLengthInSeconds: Double = 6
+    private static let sceneLengthInSeconds: Double = 6
+    @Environment(\.onboardingScenePlayback) private var scenePlayback
     private static let questionText = "why is my code all red?"
     private static let answerText = "a missing bracket on line 42. classic."
 
     var body: some View {
-        TimelineView(.animation) { timeline in
-            let loopProgress = OnboardingSceneTiming.loopProgress(at: timeline.date, loopLengthInSeconds: Self.loopLengthInSeconds)
-            let questionProgress = OnboardingSceneTiming.stretch(loopProgress, from: 0.04, to: 0.12)
-            let typingProgress = min(1, max(0, (loopProgress - 0.22) / 0.38))
+        TimelineView(.animation(minimumInterval: nil, paused: scenePlayback.isPaused)) { timeline in
+            let sceneProgress = OnboardingSceneTiming.playProgress(at: timeline.date, playback: scenePlayback, sceneLengthInSeconds: Self.sceneLengthInSeconds)
+            let questionProgress = OnboardingSceneTiming.stretch(sceneProgress, from: 0.04, to: 0.12)
+            let typingProgress = min(1, max(0, (sceneProgress - 0.22) / 0.38))
             let typedCharacterCount = Int((Double(Self.answerText.count) * typingProgress).rounded(.up))
-            let sceneOpacity = 1 - OnboardingSceneTiming.stretch(loopProgress, from: 0.9, to: 0.98)
 
             VStack(alignment: .leading, spacing: 9) {
                 HStack {
@@ -1171,7 +1453,6 @@ private struct OnboardingAnswersScene: View {
                 }
             }
             .frame(width: 330)
-            .opacity(sceneOpacity)
         }
         .padding(.top, 22)
         .allowsHitTesting(false)
@@ -1189,32 +1470,30 @@ private struct OnboardingPermissionsScene: View {
         let switchStates = [("hear", canHear), ("point", canPoint), ("see", canSee)]
         let nextSwitchIndex = switchStates.firstIndex { !$0.1 }
 
-        TimelineView(.animation) { timeline in
-            // A gentle tap-tap bob on the switch to flip next.
-            let bobOffset = CGFloat(abs(sin(timeline.date.timeIntervalSinceReferenceDate * 4)) * 3)
-
-            HStack(spacing: 30) {
-                ForEach(Array(switchStates.enumerated()), id: \.offset) { switchIndex, switchState in
-                    VStack(spacing: 6) {
-                        OnboardingMiniSwitch(isOn: switchState.1)
-                            .overlay(alignment: .bottomTrailing) {
-                                if switchIndex == nextSwitchIndex {
-                                    OnboardingStageCursor()
-                                        .offset(x: 10, y: 12 - bobOffset)
-                                }
+        // The cursor waits beside the next switch to flip (no endless
+        // bobbing) and moves over once that permission is granted.
+        HStack(spacing: 30) {
+            ForEach(Array(switchStates.enumerated()), id: \.offset) { switchIndex, switchState in
+                VStack(spacing: 6) {
+                    OnboardingMiniSwitch(isOn: switchState.1)
+                        .overlay(alignment: .bottomTrailing) {
+                            if switchIndex == nextSwitchIndex {
+                                OnboardingStageCursor()
+                                    .offset(x: 10, y: 11)
+                                    .transition(.opacity)
                             }
-                        Text(switchState.0)
-                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                            .foregroundColor(switchState.1 ? ClickyPanelStyle.brandBlueForText : ClickyPanelStyle.secondaryText)
-                    }
-                }
-                if nextSwitchIndex == nil {
-                    OnboardingStagePill(text: "all ears. and eyes.")
-                        .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                        }
+                    Text(switchState.0)
+                        .font(ClickyFonts.spoken(size: 12))
+                        .foregroundColor(switchState.1 ? ClickyPanelStyle.brandBlueForText : ClickyPanelStyle.secondaryText)
                 }
             }
-            .animation(.spring(response: 0.35, dampingFraction: 0.7), value: nextSwitchIndex)
+            if nextSwitchIndex == nil {
+                OnboardingStagePill(text: "all ears. and eyes.")
+                    .transition(.opacity)
+            }
         }
+        .animation(.easeOut(duration: 0.25), value: nextSwitchIndex)
         .padding(.top, 22)
         .allowsHitTesting(false)
     }
@@ -1234,21 +1513,21 @@ private struct OnboardingMiniSwitch: View {
                 .padding(2)
         }
         .frame(width: 36, height: 21)
-        .animation(.spring(response: 0.3, dampingFraction: 0.65), value: isOn)
+        .animation(.easeOut(duration: 0.2), value: isOn)
     }
 }
 
 /// Privacy: a little login form whose password gets covered before
 /// anything is sent. (hunter2, as tradition demands.)
 private struct OnboardingPrivacyScene: View {
-    private static let loopLengthInSeconds: Double = 5
+    private static let sceneLengthInSeconds: Double = 5
+    @Environment(\.onboardingScenePlayback) private var scenePlayback
 
     var body: some View {
-        TimelineView(.animation) { timeline in
-            let loopProgress = OnboardingSceneTiming.loopProgress(at: timeline.date, loopLengthInSeconds: Self.loopLengthInSeconds)
-            let coverProgress = OnboardingSceneTiming.stretch(loopProgress, from: 0.2, to: 0.45)
-            let pillProgress = OnboardingSceneTiming.stretch(loopProgress, from: 0.5, to: 0.58)
-            let sceneOpacity = 1 - OnboardingSceneTiming.stretch(loopProgress, from: 0.9, to: 0.98)
+        TimelineView(.animation(minimumInterval: nil, paused: scenePlayback.isPaused)) { timeline in
+            let sceneProgress = OnboardingSceneTiming.playProgress(at: timeline.date, playback: scenePlayback, sceneLengthInSeconds: Self.sceneLengthInSeconds)
+            let coverProgress = OnboardingSceneTiming.stretch(sceneProgress, from: 0.2, to: 0.45)
+            let pillProgress = OnboardingSceneTiming.stretch(sceneProgress, from: 0.5, to: 0.58)
             let coverWidth: CGFloat = 62
 
             ZStack(alignment: .topLeading) {
@@ -1283,12 +1562,10 @@ private struct OnboardingPrivacyScene: View {
 
                 OnboardingStagePill(text: "covered before sending")
                     .opacity(pillProgress)
-                    .scaleEffect(0.8 + 0.2 * pillProgress, anchor: .leading)
                     .offset(x: 196, y: 40)
             }
             .font(.system(size: 12, weight: .medium))
             .frame(width: 340, height: 70, alignment: .topLeading)
-            .opacity(sceneOpacity)
         }
         .padding(.top, 24)
         .allowsHitTesting(false)
@@ -1298,15 +1575,15 @@ private struct OnboardingPrivacyScene: View {
 /// Show off: a tiny screen where the cursor circles a line, highlights
 /// another and takes a bow.
 private struct OnboardingShowOffScene: View {
-    private static let loopLengthInSeconds: Double = 5
+    private static let sceneLengthInSeconds: Double = 5
+    @Environment(\.onboardingScenePlayback) private var scenePlayback
 
     var body: some View {
-        TimelineView(.animation) { timeline in
-            let loopProgress = OnboardingSceneTiming.loopProgress(at: timeline.date, loopLengthInSeconds: Self.loopLengthInSeconds)
-            let ringProgress = OnboardingSceneTiming.stretch(loopProgress, from: 0.06, to: 0.4)
-            let highlightProgress = OnboardingSceneTiming.stretch(loopProgress, from: 0.46, to: 0.62)
-            let pillProgress = OnboardingSceneTiming.stretch(loopProgress, from: 0.68, to: 0.76)
-            let sceneOpacity = 1 - OnboardingSceneTiming.stretch(loopProgress, from: 0.9, to: 0.98)
+        TimelineView(.animation(minimumInterval: nil, paused: scenePlayback.isPaused)) { timeline in
+            let sceneProgress = OnboardingSceneTiming.playProgress(at: timeline.date, playback: scenePlayback, sceneLengthInSeconds: Self.sceneLengthInSeconds)
+            let ringProgress = OnboardingSceneTiming.stretch(sceneProgress, from: 0.06, to: 0.4)
+            let highlightProgress = OnboardingSceneTiming.stretch(sceneProgress, from: 0.46, to: 0.62)
+            let pillProgress = OnboardingSceneTiming.stretch(sceneProgress, from: 0.68, to: 0.76)
 
             let ringRect = CGRect(x: 52, y: 22, width: 150, height: 26)
             let drawnPartOfRing = Path(ellipseIn: ringRect).trimmedPath(from: 0, to: max(0.001, ringProgress))
@@ -1335,11 +1612,9 @@ private struct OnboardingShowOffScene: View {
 
                 OnboardingStagePill(text: "ta-da.")
                     .opacity(pillProgress)
-                    .scaleEffect(0.8 + 0.2 * pillProgress, anchor: .leading)
                     .offset(x: 238, y: 18)
             }
             .frame(width: 300, height: 76, alignment: .topLeading)
-            .opacity(sceneOpacity)
         }
         .padding(.top, 26)
         .allowsHitTesting(false)

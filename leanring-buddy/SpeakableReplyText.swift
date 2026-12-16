@@ -42,6 +42,7 @@ enum SpeakableReplyText {
         // Clicky's own tags.
         text = replacingMatches(of: "\\s*\\[POINT:[^\\]]*\\]", in: text, with: "")
         text = replacingMatches(of: "\\s*\\[NEED_SCREEN\\]", in: text, with: "")
+        text = replacingMatches(of: "\\s*\\[DO_IT\\]", in: text, with: "")
 
         // A parenthesized group made only of links, like
         // " ([gao.gov](https://...), [nasa.gov](https://...))". That is how
