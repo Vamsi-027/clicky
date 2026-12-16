@@ -30,6 +30,15 @@ final class GeminiAPI: BuddyChatProvider {
         self.session = URLSession(configuration: configuration)
     }
 
+    private static let geminiAPIHostURL = URL(string: "https://generativelanguage.googleapis.com/")!
+    private let connectionWarmer = ChatConnectionWarmer()
+
+    /// Called when the push-to-talk keys go down: opens the connection
+    /// while the user talks.
+    func warmUpConnection() {
+        connectionWarmer.warmUpConnection(toHostOf: Self.geminiAPIHostURL, using: session)
+    }
+
     func analyzeImageStreaming(
         images: [(data: Data, label: String)],
         systemPrompt: String,
@@ -81,35 +90,65 @@ final class GeminiAPI: BuddyChatProvider {
             requestBody["tools"] = [["google_search": [String: Any]()]]
         }
 
-        var request = URLRequest(url: streamingEndpointURL)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 120
-        // Send the key as a header, not a URL parameter, so it doesn't end up
-        // in logs that record URLs.
-        request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-
-        let requestBodyData = try JSONSerialization.data(withJSONObject: requestBody)
-        request.httpBody = requestBodyData
-        let payloadMB = Double(requestBodyData.count) / 1_048_576.0
-        print("🌐 Gemini streaming request (\(model)): \(String(format: "%.1f", payloadMB))MB, \(images.count) image(s)\(allowWebSearch ? ", web search on" : "")")
-
-        let (byteStream, response) = try await session.bytes(for: request)
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw NSError(domain: "GeminiAPI", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid HTTP response"])
-        }
-
-        guard (200...299).contains(httpResponse.statusCode) else {
-            var errorBodyLines: [String] = []
-            for try await line in byteStream.lines {
-                errorBodyLines.append(line)
+        // The fastest thinking setting this model takes (see
+        // ChatRequestSpeedups.swift). If the model turns it down (400), the
+        // question is sent once more without it and the model remembered.
+        var thinkingConfigToSend = ChatModelThinkingSettings.modelRejectsThinkingSetting(model)
+            ? nil
+            : ChatModelThinkingSettings.geminiThinkingConfig(forModel: model)
+        var successfulByteStream: URLSession.AsyncBytes?
+        while successfulByteStream == nil {
+            var requestBodyForThisAttempt = requestBody
+            if let thinkingConfigToSend {
+                requestBodyForThisAttempt["generationConfig"] = ["thinkingConfig": thinkingConfigToSend]
             }
-            throw NSError(
-                domain: "GeminiAPI",
-                code: httpResponse.statusCode,
-                userInfo: [NSLocalizedDescriptionKey: "API Error (\(httpResponse.statusCode)): \(errorBodyLines.joined(separator: "\n"))"]
-            )
+
+            var request = URLRequest(url: streamingEndpointURL)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 120
+            // Send the key as a header, not a URL parameter, so it doesn't end up
+            // in logs that record URLs.
+            request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+            let requestBodyData = try JSONSerialization.data(withJSONObject: requestBodyForThisAttempt)
+            request.httpBody = requestBodyData
+            let payloadMB = Double(requestBodyData.count) / 1_048_576.0
+            let thinkingDescription = thinkingConfigToSend.map { thinkingConfig in
+                ", thinking \(thinkingConfig.map { "\($0.key) \($0.value)" }.joined(separator: ", "))"
+            } ?? ""
+            print("🌐 Gemini streaming request (\(model)): \(String(format: "%.1f", payloadMB))MB, \(images.count) image(s)\(allowWebSearch ? ", web search on" : "")\(thinkingDescription)")
+
+            let (responseByteStream, response) = try await session.bytes(for: request)
+
+            guard let httpResponse = response as? HTTPURLResponse else {
+                throw NSError(domain: "GeminiAPI", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid HTTP response"])
+            }
+
+            guard (200...299).contains(httpResponse.statusCode) else {
+                var errorBodyLines: [String] = []
+                for try await line in responseByteStream.lines {
+                    errorBodyLines.append(line)
+                }
+                let errorBody = errorBodyLines.joined(separator: "\n")
+                if thinkingConfigToSend != nil
+                    && ChatModelThinkingSettings.errorIsAboutThinkingSetting(statusCode: httpResponse.statusCode, errorText: errorBody) {
+                    print("⚡ \(model) doesn't take that thinking setting; asking again without it")
+                    ChatModelThinkingSettings.rememberModelRejectsThinkingSetting(model)
+                    thinkingConfigToSend = nil
+                    continue
+                }
+                throw NSError(
+                    domain: "GeminiAPI",
+                    code: httpResponse.statusCode,
+                    userInfo: [NSLocalizedDescriptionKey: "API Error (\(httpResponse.statusCode)): \(errorBody)"]
+                )
+            }
+
+            successfulByteStream = responseByteStream
+        }
+        guard let byteStream = successfulByteStream else {
+            throw NSError(domain: "GeminiAPI", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid HTTP response"])
         }
 
         var accumulatedResponseText = ""

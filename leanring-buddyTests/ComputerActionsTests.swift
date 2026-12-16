@@ -105,6 +105,51 @@ struct ComputerActionsTests {
         #expect(ComputerActionReplyParser.actions(fromModelReply: longReply).count == ComputerActionReplyParser.maximumActionsPerReply)
     }
 
+    // MARK: Acting while the reply streams in
+
+    /// Feeds a reply in small pieces, like the model's stream, and collects
+    /// what the splitter hands out along the way.
+    private func actionsHandedOutWhileStreaming(_ modelReply: String, pieceLength: Int) -> [[ComputerAction]] {
+        var streamingSplitter = ComputerActionReplyStreamingSplitter()
+        var actionsPerPiece: [[ComputerAction]] = []
+        var accumulatedReplyText = ""
+        var remainingCharacters = Array(modelReply)
+        while !remainingCharacters.isEmpty {
+            let nextPiece = remainingCharacters.prefix(pieceLength)
+            remainingCharacters.removeFirst(nextPiece.count)
+            accumulatedReplyText += String(nextPiece)
+            actionsPerPiece.append(streamingSplitter.takeNewActions(fromAccumulatedReplyText: accumulatedReplyText, isReplyComplete: false))
+        }
+        actionsPerPiece.append(streamingSplitter.takeNewActions(fromAccumulatedReplyText: accumulatedReplyText, isReplyComplete: true))
+        return actionsPerPiece
+    }
+
+    @Test func streamingHandsOutTheFirstActionBeforeTheReplyEnds() {
+        let modelReply = "```act\nsay(\"on it\")\nopen_url(\"youtube.com\")\nclick(3)\n```"
+        let actionsPerPiece = actionsHandedOutWhileStreaming(modelReply, pieceLength: 4)
+        // The say line is ready long before the last piece arrives.
+        let firstPieceWithAnAction = actionsPerPiece.firstIndex { !$0.isEmpty }
+        #expect(firstPieceWithAnAction != nil)
+        #expect(firstPieceWithAnAction! < actionsPerPiece.count - 3)
+        #expect(actionsPerPiece.flatMap { $0 } == ComputerActionReplyParser.actions(fromModelReply: modelReply))
+    }
+
+    @Test func streamingMatchesTheWholeReplyParser() {
+        let replies = [
+            "click(4)\ndone(\"it's playing\")\nclick(5)",
+            (1...9).map { "click(\($0))" }.joined(separator: "\n"),
+            "Sure, here you go.\n```act\npress(\"cmd+l\")\ntype(\"youtube.com\\n\")\n```\nclick(9)",
+            "```act\nscroll(\"down\")",
+            "no actions at all here",
+        ]
+        for modelReply in replies {
+            for pieceLength in [1, 3, 7, 1000] {
+                let streamedActions = actionsHandedOutWhileStreaming(modelReply, pieceLength: pieceLength).flatMap { $0 }
+                #expect(streamedActions == ComputerActionReplyParser.actions(fromModelReply: modelReply))
+            }
+        }
+    }
+
     // MARK: Keys
 
     @Test func parsesKeyCombinations() {

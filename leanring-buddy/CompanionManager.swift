@@ -298,6 +298,10 @@ final class CompanionManager: ObservableObject {
     /// isn't added to the wait for an answer. Nothing in it is uploaded
     /// until the decider picks what the question needs.
     private var pendingScreenContextSnapshotTask: Task<ScreenContextSnapshot, Error>?
+    /// Times each stage of the question being answered, from letting go of
+    /// the keys (or sending a typed question) to the first word spoken.
+    /// One console line per question (QuestionTimingLog.swift).
+    private var currentQuestionTimingLog: QuestionTimingLog?
 
     /// Looks for secrets (card numbers, keys, codes, password manager
     /// windows, notification banners) on the screens captured at key
@@ -1117,6 +1121,11 @@ final class CompanionManager: ObservableObject {
             // previous question's trail.
             screenHighlightGestureRecorder.startRecording()
 
+            // Open the connection to the chat model now, while the user
+            // talks, so the question doesn't wait on a TLS handshake after
+            // they let go (an idea from Freefall; ChatRequestSpeedups.swift).
+            currentQuestionTimingLog = nil
+            (try? makeChatProviderForCurrentSelection())?.warmUpConnection()
 
             ClickyAnalytics.trackPushToTalkStarted()
 
@@ -1128,6 +1137,7 @@ final class CompanionManager: ObservableObject {
                         // Partial transcripts are hidden (waveform-only UI)
                     },
                     submitDraftText: { [weak self] finalTranscript in
+                        self?.currentQuestionTimingLog?.markStageFinished("transcript")
                         self?.lastTranscript = finalTranscript
                         print("🗣️ Companion received transcript: \(finalTranscript)")
                         ClickyAnalytics.trackUserMessageSent(transcript: finalTranscript)
@@ -1151,9 +1161,13 @@ final class CompanionManager: ObservableObject {
             // transcript, so nothing would use the capture).
             let screenHighlightGesture = screenHighlightGestureRecorder.stopRecording()
             if buddyDictationManager.isDictationInProgress {
+                let questionTimingLog = QuestionTimingLog(startDescription: "letting go of the keys")
+                currentQuestionTimingLog = questionTimingLog
                 let neverSendEntries = neverSendListEntries
                 let screenContextSnapshotTask = Task {
-                    try await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendEntries)
+                    let screenContextSnapshot = try await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendEntries)
+                    questionTimingLog.markStageFinished("screens captured")
+                    return screenContextSnapshot
                 }
                 pendingScreenContextSnapshotTask = screenContextSnapshotTask
 
@@ -1161,7 +1175,9 @@ final class CompanionManager: ObservableObject {
                 if isHidingSensitiveInfoBeforeSending {
                     pendingSensitiveScreenAreasTask = Task {
                         guard let screenContextSnapshot = try? await screenContextSnapshotTask.value else { return [] }
-                        return await Self.findSensitiveScreenAreas(in: screenContextSnapshot)
+                        let sensitiveScreenAreas = await Self.findSensitiveScreenAreas(in: screenContextSnapshot)
+                        questionTimingLog.markStageFinished("secrets check")
+                        return sensitiveScreenAreas
                     }
                 }
 
@@ -1323,7 +1339,7 @@ final class CompanionManager: ObservableObject {
     /// field has focus is written into that field, like the dictation key
     /// does, instead of being answered out loud. Anything else, or no
     /// text field in focus, is a normal question.
-    private func answerOrWriteIntoFocusedField(transcript: String) {
+    private func answerOrWriteIntoFocusedField(transcript: String, checksInstantCommands: Bool = true) {
         // While Clicky is acting in an app, what the user says belongs to
         // that run: "yes", "stop", or a correction.
         if let activeComputerActionRun {
@@ -1335,6 +1351,28 @@ final class CompanionManager: ObservableObject {
         let isNotBusyWithAnotherMode = activeTaskRecorder == nil
             && activeClickAlongWalkthrough == nil
             && activeTaskReplay == nil
+
+        // "Scroll down", "next tab", "open Safari": done right away, with
+        // no model call and nothing uploaded (InstantCommands.swift, from
+        // Freefall). If it can't be done here (no such app, not a
+        // browser, no recent scroll), the words go on as usual below.
+        if checksInstantCommands,
+           isNotBusyWithAnotherMode,
+           isActingInAppsAllowed,
+           pendingScreenHighlightGesture == nil,
+           let instantCommand = InstantCommandParser.instantCommand(forTranscript: transcript) {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if await self.performInstantCommand(instantCommand) {
+                    self.finishInstantCommand(instantCommand, transcript: transcript)
+                } else {
+                    print("⚡ Instant command: couldn't \(instantCommand.shortDescription) here, asking the model instead")
+                    self.answerOrWriteIntoFocusedField(transcript: transcript, checksInstantCommands: false)
+                }
+            }
+            return
+        }
+
         let mightBeWriteRequest = isNotBusyWithAnotherMode
             && DictationWriteRequestDetector.isPushToTalkWriteRequest(transcript)
         // "Search for the Dune trailer and play it": do it in the apps.
@@ -1745,24 +1783,53 @@ final class CompanionManager: ObservableObject {
             )
             computerActionPanelManager.updateStatus("Thinking about the next step")
 
-            let modelReply: String
+            // Each action runs as soon as its line arrives, while the model
+            // is still writing the next ones (an idea from Freefall). When
+            // an action changes the screen, the rest of the reply is
+            // dropped and the stream stopped, as before.
+            let streamingComputerActions = startStreamingComputerActions(
+                chatProvider: chatProvider,
+                screenCaptures: screenCaptures,
+                userPrompt: userPrompt
+            )
+            var performedActionCount = 0
+            var replyEndedTheRun = false
             do {
-                modelReply = try await askModelForNextComputerActions(
-                    chatProvider: chatProvider,
-                    screenCaptures: screenCaptures,
-                    userPrompt: userPrompt
-                )
+                actionLoop: for try await computerAction in streamingComputerActions.actions {
+                    guard isStillRunning(computerActionRun) else { break actionLoop }
+                    if computerActionRun.modelTurnCount == 1 && performedActionCount == 0 {
+                        currentQuestionTimingLog?.markStageFinished("first action")
+                        currentQuestionTimingLog?.printSummaryOnce()
+                    }
+                    performedActionCount += 1
+                    let stepOutcome = await performComputerAction(computerAction, in: computerActionRun, userAlreadyConfirmed: false)
+                    switch stepOutcome {
+                    case .keepGoing:
+                        continue
+                    case .lookAgain:
+                        break actionLoop
+                    case .waitForUser, .finished:
+                        replyEndedTheRun = true
+                        break actionLoop
+                    }
+                }
             } catch {
+                streamingComputerActions.stop()
                 guard isStillRunning(computerActionRun) else { return }
                 print("⚠️ Do it: the model request failed: \(error)")
-                finishComputerActionRun(computerActionRun, spokenLine: "sorry, i couldn't reach the model just now.", reasonForLogs: "model request failed")
-                return
+                if performedActionCount == 0 {
+                    finishComputerActionRun(computerActionRun, spokenLine: "sorry, i couldn't reach the model just now.", reasonForLogs: "model request failed")
+                    return
+                }
+                // Some of the reply was already done: look again and go on.
+                continue
             }
+            streamingComputerActions.stop()
+            print("🤖 Do it: turn \(computerActionRun.modelTurnCount) reply (\(performedActionCount) action(s) done):\n\(streamingComputerActions.replyTextSoFar())")
+            if replyEndedTheRun { return }
             guard isStillRunning(computerActionRun) else { return }
-            print("🤖 Do it: turn \(computerActionRun.modelTurnCount) reply:\n\(modelReply)")
 
-            let computerActions = ComputerActionReplyParser.actions(fromModelReply: modelReply)
-            if computerActions.isEmpty {
+            if performedActionCount == 0 {
                 computerActionRun.unusableReplyCount += 1
                 if computerActionRun.unusableReplyCount >= 2 {
                     finishComputerActionRun(computerActionRun, spokenLine: "i'm not sure how to do that one here.", reasonForLogs: "no usable actions twice")
@@ -1770,19 +1837,6 @@ final class CompanionManager: ObservableObject {
                 }
                 computerActionRun.stepsSoFar.append("(your last reply had no action lines; answer with a ```act block)")
                 continue
-            }
-
-            actionLoop: for computerAction in computerActions {
-                guard isStillRunning(computerActionRun) else { return }
-                let stepOutcome = await performComputerAction(computerAction, in: computerActionRun, userAlreadyConfirmed: false)
-                switch stepOutcome {
-                case .keepGoing:
-                    continue
-                case .lookAgain:
-                    break actionLoop
-                case .waitForUser, .finished:
-                    return
-                }
             }
         }
     }
@@ -1829,37 +1883,92 @@ final class CompanionManager: ObservableObject {
         }
     }
 
-    /// One model turn, text only back, with a time limit.
-    private func askModelForNextComputerActions(
+    /// One model turn of a Do it for me run, streaming: its actions come
+    /// out one by one as their lines arrive. `stop()` ends the request
+    /// (and its 45 second limit) early.
+    private struct StreamingComputerActions {
+        let actions: AsyncThrowingStream<ComputerAction, Error>
+        let modelRequestTask: Task<String, Error>
+        let timeoutTask: Task<Void, Never>
+        let replyTextHolder: ComputerActionReplyTextHolder
+
+        func stop() {
+            modelRequestTask.cancel()
+            timeoutTask.cancel()
+        }
+
+        @MainActor func replyTextSoFar() -> String {
+            replyTextHolder.accumulatedReplyText
+        }
+    }
+
+    /// The reply so far and the splitter that hands out its lines, kept on
+    /// the main actor while the stream comes in.
+    @MainActor private final class ComputerActionReplyTextHolder {
+        var accumulatedReplyText = ""
+        var streamingSplitter = ComputerActionReplyStreamingSplitter()
+    }
+
+    private func startStreamingComputerActions(
         chatProvider: any BuddyChatProvider,
         screenCaptures: [CompanionScreenCapture],
         userPrompt: String
-    ) async throws -> String {
+    ) -> StreamingComputerActions {
         let images = screenCaptures.map { screenCapture in
             (data: screenCapture.imageData, label: screenCapture.label)
         }
+        let (actionStream, actionContinuation) = AsyncThrowingStream<ComputerAction, Error>.makeStream()
+        let replyTextHolder = ComputerActionReplyTextHolder()
+
         let modelRequestTask = Task<String, Error> { @MainActor in
-            let (modelReply, _) = try await chatProvider.analyzeImageStreaming(
-                images: images,
-                systemPrompt: ComputerActionPrompt.systemPrompt(),
-                conversationHistory: [],
-                userPrompt: userPrompt,
-                onTextChunk: { _ in }
-            )
-            return modelReply
+            do {
+                let (modelReply, _) = try await chatProvider.analyzeImageStreaming(
+                    images: images,
+                    systemPrompt: ComputerActionPrompt.systemPrompt(),
+                    conversationHistory: [],
+                    userPrompt: userPrompt,
+                    onTextChunk: { accumulatedReplyText in
+                        replyTextHolder.accumulatedReplyText = accumulatedReplyText
+                        let newActions = replyTextHolder.streamingSplitter.takeNewActions(
+                            fromAccumulatedReplyText: accumulatedReplyText,
+                            isReplyComplete: false
+                        )
+                        for newAction in newActions {
+                            actionContinuation.yield(newAction)
+                        }
+                    }
+                )
+                replyTextHolder.accumulatedReplyText = modelReply
+                let lastActions = replyTextHolder.streamingSplitter.takeNewActions(
+                    fromAccumulatedReplyText: modelReply,
+                    isReplyComplete: true
+                )
+                for lastAction in lastActions {
+                    actionContinuation.yield(lastAction)
+                }
+                actionContinuation.finish()
+                return modelReply
+            } catch {
+                actionContinuation.finish(throwing: error)
+                throw error
+            }
+        }
+        // A run stopped mid-reply (Escape, Stop) stops the request too.
+        actionContinuation.onTermination = { _ in
+            modelRequestTask.cancel()
         }
         let timeoutTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(45))
+            guard !Task.isCancelled else { return }
             modelRequestTask.cancel()
         }
-        defer {
-            timeoutTask.cancel()
-        }
-        return try await withTaskCancellationHandler {
-            try await modelRequestTask.value
-        } onCancel: {
-            modelRequestTask.cancel()
-        }
+
+        return StreamingComputerActions(
+            actions: actionStream,
+            modelRequestTask: modelRequestTask,
+            timeoutTask: timeoutTask,
+            replyTextHolder: replyTextHolder
+        )
     }
 
     /// Does one action. Anything that can't be undone waits for a yes
@@ -2572,6 +2681,7 @@ final class CompanionManager: ObservableObject {
                     )
                 }
                 let decisionMilliseconds = Int(Date().timeIntervalSince(decisionStartDate) * 1000)
+                currentQuestionTimingLog?.markStageFinished("screen decision")
 
                 // Secrets found on these screens (usually already done,
                 // since the search started at key release).
@@ -2589,6 +2699,7 @@ final class CompanionManager: ObservableObject {
                     }
                     let sensitiveAreaWaitMilliseconds = Int(Date().timeIntervalSince(sensitiveAreaWaitStartDate) * 1000)
                     print("🔒 Auto-hide: waited \(sensitiveAreaWaitMilliseconds) ms for the secrets check")
+                    currentQuestionTimingLog?.markStageFinished("secrets check")
                 }
                 guard !Task.isCancelled else { return }
 
@@ -3144,6 +3255,8 @@ final class CompanionManager: ObservableObject {
     func putCursorInTypedQuestionField() {
         menuBarPanelPage = .chat
         typedQuestionFieldFocusRequestCount += 1
+        // The user is about to type a question: open the connection now.
+        (try? makeChatProviderForCurrentSelection())?.warmUpConnection()
     }
 
     func setSpeakingTypedAnswers(_ isEnabled: Bool) {
@@ -3170,6 +3283,7 @@ final class CompanionManager: ObservableObject {
     func askTypedQuestion(_ typedQuestionText: String) {
         guard !onboardingTour.isBlockingPushToTalk else { return }
         print("⌨️ Typing: \"\(typedQuestionText)\"")
+        currentQuestionTimingLog = QuestionTimingLog(startDescription: "sending the typed question")
 
         // Same clean slate as pressing push-to-talk.
         transientHideTask?.cancel()
@@ -4278,6 +4392,90 @@ final class CompanionManager: ObservableObject {
         RecordedTaskStore.appendRunLogEntry(runLogEntry, toTaskFolder: RecordedTaskStore.taskFolderURL(forTaskIdentifier: taskReplay.savedTask.id))
     }
 
+    // MARK: - Instant Commands
+
+    /// The last instant scroll, so "again" / "a little more" can repeat it.
+    private var lastInstantScrollDirection: ComputerActionScrollDirection?
+    private var lastInstantScrollStepCount = InstantCommandParser.defaultScrollStepCount
+    private var lastInstantScrollDate: Date?
+
+    /// Does an instant command. Returns false when it can't be done here,
+    /// so the words go to the model instead.
+    private func performInstantCommand(_ instantCommand: InstantCommand) async -> Bool {
+        switch instantCommand {
+        case .scroll(let direction, let scrollStepCount):
+            await performInstantScroll(direction: direction, scrollStepCount: scrollStepCount)
+            return true
+
+        case .repeatLastScroll(let isHalfAsMuch):
+            guard let scrollToRepeat = InstantCommandParser.scrollToRepeat(
+                lastScrollDirection: lastInstantScrollDirection,
+                lastScrollStepCount: lastInstantScrollStepCount,
+                lastScrollDate: lastInstantScrollDate,
+                isHalfAsMuch: isHalfAsMuch
+            ) else { return false }
+            await performInstantScroll(direction: scrollToRepeat.direction, scrollStepCount: scrollToRepeat.scrollStepCount)
+            return true
+
+        case .pressKeys(let keyCombinationText, let onlyInWebBrowser):
+            if onlyInWebBrowser {
+                let frontBundleIdentifier = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+                let isWebBrowserInFront = ScreenCaptureExclusion.chromiumBrowserBundleIdentifiers.contains(frontBundleIdentifier)
+                    || ComputerActionScreenReader.webBrowserBundleIdentifiers.contains(frontBundleIdentifier)
+                guard isWebBrowserInFront else { return false }
+            }
+            guard let keyCombination = ComputerActionKeyCombination.parse(keyCombinationText) else { return false }
+            ComputerActionPerformer.pressKeys(keyCombination)
+            return true
+
+        case .openApplication(let spokenApplicationName):
+            return await ComputerActionAppOpener.openApplication(named: spokenApplicationName) != nil
+
+        case .openWebAddress(let addressText):
+            guard let webAddress = ComputerActionAddressRules.webAddress(from: addressText) else { return false }
+            let isOnNeverSendList = neverSendListEntries.contains { neverSendEntry in
+                NeverSendList.isWebsiteEntry(neverSendEntry) && NeverSendList.websiteEntry(neverSendEntry, matchesAddress: webAddress)
+            }
+            // The model path explains why it won't open it.
+            guard !isOnNeverSendList else { return false }
+            return await ComputerActionAppOpener.openWebAddress(webAddress)
+        }
+    }
+
+    /// Scrolls whatever is under the mouse, where the user is looking.
+    /// Off the main thread, since the scroll waits a little between steps.
+    private func performInstantScroll(direction: ComputerActionScrollDirection, scrollStepCount: Int) async {
+        let mouseLocationInCoreGraphicsCoordinates = CGEvent(source: nil)?.location ?? .zero
+        await Task.detached(priority: .userInitiated) {
+            ComputerActionPerformer.scroll(
+                atCoreGraphicsPoint: mouseLocationInCoreGraphicsCoordinates,
+                direction: direction,
+                scrollStepCount: scrollStepCount
+            )
+        }.value
+        lastInstantScrollDirection = direction
+        lastInstantScrollStepCount = scrollStepCount
+        lastInstantScrollDate = Date()
+    }
+
+    /// Nothing else runs for this request: drop the screenshots taken at
+    /// key release (nothing is uploaded), note it, and go back to idle.
+    private func finishInstantCommand(_ instantCommand: InstantCommand, transcript: String) {
+        discardPendingKeyReleaseCaptures()
+        currentResponseTask?.cancel()
+        speechSynthesisProvider.stopPlayback()
+        currentQuestionTimingLog?.markStageFinished("instant command done")
+        currentQuestionTimingLog?.printSummaryOnce()
+        print("⚡ Instant command: \(instantCommand.shortDescription) for \"\(transcript)\", no model call")
+        let chatHistoryEntryIdentifier = companionChatHistory.addQuestion(transcript, wasTypedInPanel: false)
+        companionChatHistory.finishAnswer(
+            forEntryWithIdentifier: chatHistoryEntryIdentifier,
+            withNoteFromClicky: "Done right away: \(instantCommand.shortDescription)."
+        )
+        voiceState = .idle
+        scheduleTransientHideIfNeeded()
+    }
+
     // MARK: - Watch Me Do This (Task Recording)
 
     /// Push-to-talk captures the screens at key release; a transcript that
@@ -4966,10 +5164,14 @@ final class CompanionManager: ObservableObject {
 
         // A quiet typed answer still plays its drawing, on the timing the
         // voice would have had, just without sound.
+        let questionTimingLog = currentQuestionTimingLog
         let speechStream: any BuddySpeechStream
         if speaksReplyAloud {
             speechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: { [weak self] in
-                guard let self, self.voiceState == .processing else { return }
+                guard let self else { return }
+                questionTimingLog?.markStageFinished("first voice")
+                questionTimingLog?.printSummaryOnce()
+                guard self.voiceState == .processing else { return }
                 self.voiceState = .responding
             })
         } else {
@@ -4985,8 +5187,10 @@ final class CompanionManager: ObservableObject {
         let requestStartDate = Date()
         let totalImageKilobytes = screenCaptures.reduce(0) { kilobytesSoFar, screenCapture in kilobytesSoFar + screenCapture.imageData.count / 1024 }
         print("📤 Sending the question with \(screenCaptures.count) image(s), \(totalImageKilobytes) KB")
+        questionTimingLog?.markStageFinished("request sent")
         let handleAccumulatedReplyText: @MainActor @Sendable (String) -> Void = { accumulatedReplyText in
             if !replyTextArrivalTracker.hasReceivedAnyText {
+                questionTimingLog?.markStageFinished("first reply text")
                 // Long silences (a page tour sends up to 8 images) show up here.
                 print("📥 First reply text after \(String(format: "%.1f", Date().timeIntervalSince(requestStartDate))) s")
             }
@@ -5017,6 +5221,11 @@ final class CompanionManager: ObservableObject {
                 onTextChunk: handleAccumulatedReplyText
             )
             fullResponseText = streamedReply.text
+            questionTimingLog?.markStageFinished("reply finished")
+            if !speaksReplyAloud {
+                // No voice to wait for: the answer is the text.
+                questionTimingLog?.printSummaryOnce()
+            }
             print("📥 Reply finished after \(String(format: "%.1f", Date().timeIntervalSince(requestStartDate))) s, \(fullResponseText.count) characters")
         } catch {
             // Web search depends on the model, the plan or the account

@@ -42,6 +42,14 @@ class ClaudeAPI: BuddyChatProvider {
         self.session = Self.makeURLSession()
     }
 
+    private let connectionWarmer = ChatConnectionWarmer()
+
+    /// Called when the push-to-talk keys go down: opens the connection to
+    /// the Worker or to Anthropic while the user talks.
+    func warmUpConnection() {
+        connectionWarmer.warmUpConnection(toHostOf: apiURL, using: session)
+    }
+
     private static func makeURLSession() -> URLSession {
         // Use .default instead of .ephemeral so TLS session tickets are cached.
         // Ephemeral sessions do a full TLS handshake on every request, which causes

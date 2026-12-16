@@ -549,13 +549,15 @@ nonisolated enum ComputerActionPerformer {
         keyUpEvent.post(tap: .cgSessionEventTap)
     }
 
-    /// Scrolls whatever is under the point, about two thirds of a screen.
-    static func scroll(atCoreGraphicsPoint scrollPoint: CGPoint, direction: ComputerActionScrollDirection) {
+    /// Scrolls whatever is under the point. Five steps of 120 pixels is
+    /// about two thirds of a screen; instant commands ("scroll down a
+    /// bit") pass fewer or more.
+    static func scroll(atCoreGraphicsPoint scrollPoint: CGPoint, direction: ComputerActionScrollDirection, scrollStepCount: Int = 5) {
         let mouseLocationBeforeScroll = CGEvent(source: nil)?.location
         CGWarpMouseCursorPosition(scrollPoint)
         Thread.sleep(forTimeInterval: 0.05)
         let scrollStepInPixels: Int32 = 120
-        for _ in 0..<5 {
+        for _ in 0..<max(1, scrollStepCount) {
             let verticalPixels: Int32
             let horizontalPixels: Int32
             switch direction {
