@@ -121,6 +121,25 @@ enum PhononVoiceCatalog {
         ("en_gb_", "British"),
     ]
 
+    /// The pack's voice files carry no gender, so it comes from Gradium's
+    /// own voice list (huggingface.co/gradium/phonon-voices, December 2026):
+    /// 13 female and 12 male English voices. A voice missing here is listed
+    /// under "Other".
+    private static let femaleVoiceNames: Set<String> = [
+        "Zoey", "Juniper", "Everly", "Harper", "Hadley", "Delia",
+        "Maeve", "Freya", "Pippa", "Elodie-Rose", "Imogen", "Lottie", "Bryony",
+    ]
+    private static let maleVoiceNames: Set<String> = [
+        "Easton", "Micah", "Trevor", "Russell", "Preston", "Miles",
+        "Alfie", "Hugh", "Edwin", "Spencer", "Toby", "Teddy",
+    ]
+
+    private static func genderName(forVoiceName voiceName: String) -> String {
+        if femaleVoiceNames.contains(voiceName) { return "Female" }
+        if maleVoiceNames.contains(voiceName) { return "Male" }
+        return "Other"
+    }
+
     /// nil for anything that isn't an English catalog voice.
     static func englishVoiceOption(forVoiceIdentifier voiceIdentifier: String) -> SpokenVoiceOption? {
         for (voiceIdentifierPrefix, accentName) in accentNameForVoiceIdentifierPrefix
@@ -129,23 +148,21 @@ enum PhononVoiceCatalog {
                 .dropFirst(voiceIdentifierPrefix.count)
                 .replacingOccurrences(of: "_", with: " ")
             guard !voiceName.isEmpty else { return nil }
-            return SpokenVoiceOption(voiceIdentifier: voiceIdentifier, displayName: voiceName, accentName: accentName)
+            return SpokenVoiceOption(
+                voiceIdentifier: voiceIdentifier,
+                displayName: voiceName,
+                genderName: genderName(forVoiceName: voiceName),
+                accentName: accentName
+            )
         }
         return nil
     }
 
-    /// English voices only, without duplicates, American first, then by name.
+    /// English voices only, without duplicates, in menu order (American,
+    /// then British; female, then male; then by name).
     static func englishVoiceOptions(fromVoiceIdentifiers voiceIdentifiers: [String]) -> [SpokenVoiceOption] {
         let englishVoiceOptions = Set(voiceIdentifiers).compactMap { englishVoiceOption(forVoiceIdentifier: $0) }
-        let accentNamesInMenuOrder = accentNameForVoiceIdentifierPrefix.map(\.accentName)
-        return englishVoiceOptions.sorted { firstVoiceOption, secondVoiceOption in
-            let firstAccentPosition = accentNamesInMenuOrder.firstIndex(of: firstVoiceOption.accentName) ?? 0
-            let secondAccentPosition = accentNamesInMenuOrder.firstIndex(of: secondVoiceOption.accentName) ?? 0
-            if firstAccentPosition != secondAccentPosition {
-                return firstAccentPosition < secondAccentPosition
-            }
-            return firstVoiceOption.displayName < secondVoiceOption.displayName
-        }
+        return SpokenVoiceOption.sortedForMenu(englishVoiceOptions)
     }
 }
 
@@ -160,12 +177,12 @@ final class ParadeeVoiceEngine: OnDeviceVoiceEngine {
     /// Paradee's four English voices. Heart, Kokoro's warm American female
     /// voice, is the one Clicky had before Phonon. The British voices fetch
     /// a small British word list the first time they speak.
-    static let englishVoiceOptions: [SpokenVoiceOption] = [
-        SpokenVoiceOption(voiceIdentifier: ParadeeVoice.afHeart.rawValue, displayName: "Heart", accentName: "American"),
-        SpokenVoiceOption(voiceIdentifier: ParadeeVoice.amPuck.rawValue, displayName: "Puck", accentName: "American"),
-        SpokenVoiceOption(voiceIdentifier: ParadeeVoice.bfIsabella.rawValue, displayName: "Isabella", accentName: "British"),
-        SpokenVoiceOption(voiceIdentifier: ParadeeVoice.bmFable.rawValue, displayName: "Fable", accentName: "British"),
-    ]
+    static let englishVoiceOptions: [SpokenVoiceOption] = SpokenVoiceOption.sortedForMenu([
+        SpokenVoiceOption(voiceIdentifier: ParadeeVoice.afHeart.rawValue, displayName: "Heart", genderName: "Female", accentName: "American"),
+        SpokenVoiceOption(voiceIdentifier: ParadeeVoice.amPuck.rawValue, displayName: "Puck", genderName: "Male", accentName: "American"),
+        SpokenVoiceOption(voiceIdentifier: ParadeeVoice.bfIsabella.rawValue, displayName: "Isabella", genderName: "Female", accentName: "British"),
+        SpokenVoiceOption(voiceIdentifier: ParadeeVoice.bmFable.rawValue, displayName: "Fable", genderName: "Male", accentName: "British"),
+    ])
 
     private static let defaultVoice: ParadeeVoice = .afHeart
 

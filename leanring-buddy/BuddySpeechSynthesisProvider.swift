@@ -108,10 +108,39 @@ struct SpokenVoiceOption: Identifiable, Hashable {
     let voiceIdentifier: String
     /// The name shown in the menu, e.g. "Zoey".
     let displayName: String
-    /// "American" or "British", used to group the menu.
+    /// "Female" or "Male" (as the voice's maker lists it), the menu's second
+    /// grouping. "Other" for a voice whose gender isn't known.
+    let genderName: String
+    /// "American" or "British", the menu's first grouping.
     let accentName: String
 
     var id: String { voiceIdentifier }
+
+    /// The menu groups voices under titles like "American, Female".
+    var menuSectionTitle: String { "\(accentName), \(genderName)" }
+
+    /// American before British; within each, female, then male, then
+    /// anything else; then by name.
+    static func sortedForMenu(_ voiceOptions: [SpokenVoiceOption]) -> [SpokenVoiceOption] {
+        let genderNamesInMenuOrder = ["Female", "Male"]
+        let accentNamesInMenuOrder = ["American", "British"]
+        func position(of name: String, in namesInOrder: [String]) -> Int {
+            namesInOrder.firstIndex(of: name) ?? namesInOrder.count
+        }
+        return voiceOptions.sorted { firstVoiceOption, secondVoiceOption in
+            let firstAccentPosition = position(of: firstVoiceOption.accentName, in: accentNamesInMenuOrder)
+            let secondAccentPosition = position(of: secondVoiceOption.accentName, in: accentNamesInMenuOrder)
+            if firstAccentPosition != secondAccentPosition {
+                return firstAccentPosition < secondAccentPosition
+            }
+            let firstGenderPosition = position(of: firstVoiceOption.genderName, in: genderNamesInMenuOrder)
+            let secondGenderPosition = position(of: secondVoiceOption.genderName, in: genderNamesInMenuOrder)
+            if firstGenderPosition != secondGenderPosition {
+                return firstGenderPosition < secondGenderPosition
+            }
+            return firstVoiceOption.displayName < secondVoiceOption.displayName
+        }
+    }
 }
 
 /// How far along getting the voice ready is. On first launch the voice

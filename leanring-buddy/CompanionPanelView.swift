@@ -469,8 +469,9 @@ struct CompanionPanelView: View {
         }
     }
 
-    /// A pop-up menu of voices grouped by accent (American, then British),
-    /// with a check next to the one in use.
+    /// A pop-up menu of voices grouped by accent, then gender ("American,
+    /// Female", "American, Male", "British, Female", …), with a check next
+    /// to the one in use. The options arrive already in that order.
     private func voicePickerRow(
         title: String,
         spokenVoiceRole: SpokenVoiceRole,
@@ -479,9 +480,9 @@ struct CompanionPanelView: View {
         subtitle: String?,
         helpText: String
     ) -> some View {
-        let accentNamesInMenuOrder = voiceOptions.reduce(into: [String]()) { accentNames, voiceOption in
-            if !accentNames.contains(voiceOption.accentName) {
-                accentNames.append(voiceOption.accentName)
+        let menuSectionTitlesInOrder = voiceOptions.reduce(into: [String]()) { menuSectionTitles, voiceOption in
+            if !menuSectionTitles.contains(voiceOption.menuSectionTitle) {
+                menuSectionTitles.append(voiceOption.menuSectionTitle)
             }
         }
         let selectedVoiceDisplayName = voiceOptions
@@ -493,9 +494,9 @@ struct CompanionPanelView: View {
 
         return PanelRow(title: title, subtitle: subtitle) {
             Menu {
-                ForEach(accentNamesInMenuOrder, id: \.self) { accentName in
-                    Section(accentName) {
-                        ForEach(voiceOptions.filter { $0.accentName == accentName }) { voiceOption in
+                ForEach(menuSectionTitlesInOrder, id: \.self) { menuSectionTitle in
+                    Section(menuSectionTitle) {
+                        ForEach(voiceOptions.filter { $0.menuSectionTitle == menuSectionTitle }) { voiceOption in
                             Button(action: {
                                 companionManager.chooseVoice(voiceOption, for: spokenVoiceRole)
                             }) {
