@@ -32,9 +32,17 @@ protocol BuddyChatProvider: AnyObject {
         allowWebSearch: Bool,
         onTextChunk: @MainActor @Sendable (String) -> Void
     ) async throws -> (text: String, duration: TimeInterval)
+
+    /// Opens the connection to the provider's API ahead of the question
+    /// (called when the push-to-talk keys go down), so the handshake is
+    /// done while the user is still talking. Best effort; errors ignored.
+    func warmUpConnection()
 }
 
 extension BuddyChatProvider {
+    /// Providers without a warm-up do nothing.
+    func warmUpConnection() {}
+
     /// The usual request, without web search.
     func analyzeImageStreaming(
         images: [(data: Data, label: String)],

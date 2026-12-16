@@ -48,6 +48,22 @@ final class OpenAIResponsesAPI: BuddyChatProvider {
         self.session = URLSession(configuration: configuration)
     }
 
+    private let connectionWarmer = ChatConnectionWarmer()
+
+    /// Called when the push-to-talk keys go down: opens the connection
+    /// while the user talks. On the ChatGPT plan it also renews an access
+    /// token that is about to expire, so that doesn't wait until the
+    /// question is sent.
+    func warmUpConnection() {
+        connectionWarmer.warmUpConnection(toHostOf: Self.responsesEndpointURL, using: session)
+        if isUsingChatGPTPlan {
+            let bearerCredentialProvider = self.bearerCredentialProvider
+            Task {
+                _ = try? await bearerCredentialProvider()
+            }
+        }
+    }
+
     func analyzeImageStreaming(
         images: [(data: Data, label: String)],
         systemPrompt: String,
@@ -92,7 +108,7 @@ final class OpenAIResponsesAPI: BuddyChatProvider {
         ])
         inputMessages.append(["role": "user", "content": currentTurnContentParts])
 
-        var requestBody: [String: Any] = [
+        var baseRequestBody: [String: Any] = [
             "model": model,
             "instructions": systemPrompt,
             "input": inputMessages,
@@ -102,34 +118,62 @@ final class OpenAIResponsesAPI: BuddyChatProvider {
         if allowWebSearch {
             // OpenAI's hosted web search tool. The model decides whether to
             // search; results come back as ordinary output text.
-            requestBody["tools"] = [["type": "web_search"]]
+            baseRequestBody["tools"] = [["type": "web_search"]]
         }
 
-        var request = URLRequest(url: Self.responsesEndpointURL)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 120
-        request.setValue("Bearer \(bearerCredential)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-
-        let requestBodyData = try JSONSerialization.data(withJSONObject: requestBody)
-        request.httpBody = requestBodyData
-        let payloadMB = Double(requestBodyData.count) / 1_048_576.0
-        print("🌐 OpenAI Responses streaming request (\(isUsingChatGPTPlan ? "ChatGPT plan" : "API key"), \(model)): \(String(format: "%.1f", payloadMB))MB, \(images.count) image(s)\(allowWebSearch ? ", web search on" : "")")
-
-        let (byteStream, response) = try await session.bytes(for: request)
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw NSError(domain: "OpenAIResponsesAPI", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid HTTP response"])
-        }
-
-        guard (200...299).contains(httpResponse.statusCode) else {
-            var errorBodyLines: [String] = []
-            for try await line in byteStream.lines {
-                errorBodyLines.append(line)
+        // Ask for the lowest reasoning effort so the first word comes
+        // sooner (see ChatRequestSpeedups.swift). A model that doesn't
+        // take the field (an older non-reasoning model) answers 400; then
+        // the question is sent once more without it, and the model is
+        // remembered so later questions skip it.
+        var includesReasoningSetting = !ChatModelThinkingSettings.modelRejectsThinkingSetting(model)
+        var successfulByteStream: URLSession.AsyncBytes?
+        var successfulHTTPResponse: HTTPURLResponse?
+        while successfulByteStream == nil {
+            var requestBody = baseRequestBody
+            if includesReasoningSetting {
+                requestBody["reasoning"] = ["effort": ChatModelThinkingSettings.openAIReasoningEffort]
             }
-            let errorBody = errorBodyLines.joined(separator: "\n")
-            throw makeError(statusCode: httpResponse.statusCode, errorDetails: Self.parseJSONObject(errorBody), rawErrorText: errorBody)
+
+            var request = URLRequest(url: Self.responsesEndpointURL)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 120
+            request.setValue("Bearer \(bearerCredential)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+
+            let requestBodyData = try JSONSerialization.data(withJSONObject: requestBody)
+            request.httpBody = requestBodyData
+            let payloadMB = Double(requestBodyData.count) / 1_048_576.0
+            print("🌐 OpenAI Responses streaming request (\(isUsingChatGPTPlan ? "ChatGPT plan" : "API key"), \(model)): \(String(format: "%.1f", payloadMB))MB, \(images.count) image(s)\(allowWebSearch ? ", web search on" : "")\(includesReasoningSetting ? ", reasoning \(ChatModelThinkingSettings.openAIReasoningEffort)" : "")")
+
+            let (responseByteStream, response) = try await session.bytes(for: request)
+
+            guard let responseAsHTTPResponse = response as? HTTPURLResponse else {
+                throw NSError(domain: "OpenAIResponsesAPI", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid HTTP response"])
+            }
+
+            guard (200...299).contains(responseAsHTTPResponse.statusCode) else {
+                var errorBodyLines: [String] = []
+                for try await line in responseByteStream.lines {
+                    errorBodyLines.append(line)
+                }
+                let errorBody = errorBodyLines.joined(separator: "\n")
+                if includesReasoningSetting
+                    && ChatModelThinkingSettings.errorIsAboutThinkingSetting(statusCode: responseAsHTTPResponse.statusCode, errorText: errorBody) {
+                    print("⚡ \(model) doesn't take a reasoning effort; asking again without it")
+                    ChatModelThinkingSettings.rememberModelRejectsThinkingSetting(model)
+                    includesReasoningSetting = false
+                    continue
+                }
+                throw makeError(statusCode: responseAsHTTPResponse.statusCode, errorDetails: Self.parseJSONObject(errorBody), rawErrorText: errorBody)
+            }
+
+            successfulByteStream = responseByteStream
+            successfulHTTPResponse = responseAsHTTPResponse
+        }
+        guard let byteStream = successfulByteStream, let httpResponse = successfulHTTPResponse else {
+            throw NSError(domain: "OpenAIResponsesAPI", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid HTTP response"])
         }
 
         var accumulatedResponseText = ""
