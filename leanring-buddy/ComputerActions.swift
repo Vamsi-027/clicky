@@ -338,6 +338,55 @@ nonisolated enum ComputerActionReplyParser {
     }
 }
 
+// MARK: - Streaming replies
+
+/// Hands out the actions of a streaming reply as soon as each line is
+/// complete, so Do it for me can act on the first line while the model
+/// is still writing the rest (Freefall runs each command line the
+/// moment it is complete; https://github.com/walidboulanouar/freefall,
+/// MIT). Gives the same actions, in the same order and with the same
+/// limits, as `actions(fromModelReply:)` on the finished reply.
+nonisolated struct ComputerActionReplyStreamingSplitter {
+    private var handedOutLineCount = 0
+    private(set) var handedOutActionCount = 0
+    private(set) var hasHandedOutLastAction = false
+
+    /// The actions whose lines became complete since the last call.
+    /// Pass `isReplyComplete` on the last call so a final line without
+    /// a newline (or a reply with no ``` block at all) is handed out.
+    mutating func takeNewActions(fromAccumulatedReplyText accumulatedReplyText: String, isReplyComplete: Bool) -> [ComputerAction] {
+        guard !hasHandedOutLastAction else { return [] }
+
+        // Only whole lines while the reply streams in.
+        let textWithCompleteLines: String
+        if isReplyComplete {
+            textWithCompleteLines = accumulatedReplyText
+        } else {
+            guard let lastLineBreakIndex = accumulatedReplyText.lastIndex(of: "\n") else { return [] }
+            textWithCompleteLines = String(accumulatedReplyText[..<lastLineBreakIndex])
+            // Without a ``` block yet, the lines might be plain words
+            // before the block: wait for the block (or the whole reply).
+            guard textWithCompleteLines.contains("```") else { return [] }
+        }
+
+        let linesSoFar = ComputerActionReplyParser.linesToParse(in: textWithCompleteLines)
+        guard linesSoFar.count > handedOutLineCount else { return [] }
+
+        var newActions: [ComputerAction] = []
+        for replyLine in linesSoFar[handedOutLineCount...] {
+            handedOutLineCount += 1
+            guard let parsedAction = ComputerActionReplyParser.parseLine(replyLine) else { continue }
+            newActions.append(parsedAction)
+            handedOutActionCount += 1
+            if parsedAction.endsTheRun || handedOutActionCount >= ComputerActionReplyParser.maximumActionsPerReply {
+                hasHandedOutLastAction = true
+                break
+            }
+        }
+        return newActions
+    }
+}
+
 // MARK: - Key names
 
 /// "cmd+shift+t", "return", "⌘L", "space" → a key code and modifier flags.

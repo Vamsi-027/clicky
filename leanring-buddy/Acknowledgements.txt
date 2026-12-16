@@ -10,9 +10,10 @@ Contents
   3. PostHog iOS/macOS SDK (MIT)
   4. PLCrashReporter (MIT) and protobuf-c (BSD)
   5. FluidAudio (Apache License 2.0) and the works it includes
-  6. Kokoro-82M voice model (Apache License 2.0)
+  6. Voice models: Phonon 31M, Paradee 8M and Kokoro-82M (Apache License 2.0)
   7. Apache License, Version 2.0 (full text)
   8. Shantell Sans font (SIL Open Font License 1.1)
+  9. Freefall (MIT)
 
 
 ================================================================================
@@ -410,15 +411,27 @@ MIT <https://opensource.org/license/mit>.
 
 
 ================================================================================
-6. Kokoro-82M voice model (Apache License 2.0)
+6. Voice models: Phonon 31M, Paradee 8M and Kokoro-82M (Apache License 2.0)
 ================================================================================
 
-Clicky's voice is the Kokoro-82M text-to-speech model and its af_heart voice,
-by hexgrad (https://huggingface.co/hexgrad/Kokoro-82M), in the Core ML
-conversion by FluidInference (https://huggingface.co/FluidInference/kokoro-82m-coreml).
-The model is not part of this app: Clicky downloads it from Hugging Face on
-first launch. It is licensed under the Apache License, Version 2.0
+None of these models is part of this app: Clicky downloads them from Hugging
+Face on first launch. Each is licensed under the Apache License, Version 2.0
 (full text in section 7).
+
+Clicky's main voice is Phonon 31M (phonon-31m-en) by Gradium
+(https://huggingface.co/gradium/phonon-31m-en, https://gradium.ai/phonon),
+with its en_us_Zoey catalog voice, in the Core ML conversion by FluidInference
+(https://huggingface.co/FluidInference/pocket-tts-coreml, phonon/phonon-31m-en).
+
+Clicky's backup voice is Paradee-8M v1.3 by Sahil Mahendrakar
+(https://huggingface.co/sahilmahendrakar/Paradee-8M-v1.3), a distillation of
+Kokoro-82M, with Kokoro's af_heart voice, in the Core ML conversion by
+FluidInference (https://huggingface.co/FluidInference/paradee-8m-coreml).
+
+Paradee reads English through Kokoro's English text frontend (spelling-to-sound
+model and lexicon), downloaded from the Kokoro-82M Core ML conversion by
+FluidInference (https://huggingface.co/FluidInference/kokoro-82m-coreml).
+Kokoro-82M is by hexgrad (https://huggingface.co/hexgrad/Kokoro-82M).
 
 This toolkit's optional adapted generator uses the optimized Core ML graph from
 mattmireles/kokoro-coreml (Apache License 2.0).
@@ -754,3 +767,36 @@ INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
 DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
+
+
+================================================================================
+9. Freefall (MIT)
+================================================================================
+
+Source: https://github.com/walidboulanouar/freefall
+Clicky's instant commands (InstantCommands.swift), the thinking settings
+for Gemini models (ChatRequestSpeedups.swift), acting on each line of a
+reply as it streams in, and the per-stage timing log are based on
+Freefall's code and ideas.
+
+MIT License
+
+Copyright (c) 2026 Freefall contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

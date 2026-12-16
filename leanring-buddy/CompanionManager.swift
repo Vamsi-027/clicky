@@ -55,7 +55,7 @@ final class CompanionManager: ObservableObject {
     var menuBarIconFrameProvider: (@MainActor () -> CGRect?)?
 
     /// Whether the on-device voice model has finished downloading and
-    /// loading. Shown on the tour card while it downloads (about 330 MB).
+    /// loading. Shown on the tour card while it downloads (about 171 MB).
     @Published private(set) var isVoiceReadyToSpeak = false
 
     /// Where the voice download stands, for the tour's download bar.
@@ -255,7 +255,7 @@ final class CompanionManager: ObservableObject {
             }
     }
 
-    /// Speaks Claude's replies aloud. On-device (Kokoro), so no proxy route.
+    /// Speaks Claude's replies aloud. On-device (Phonon, Paradee as backup), so no proxy route.
     private lazy var speechSynthesisProvider: any BuddySpeechSynthesisProvider = {
         return BuddySpeechSynthesisProviderFactory.makeDefaultProvider()
     }()
@@ -298,6 +298,10 @@ final class CompanionManager: ObservableObject {
     /// isn't added to the wait for an answer. Nothing in it is uploaded
     /// until the decider picks what the question needs.
     private var pendingScreenContextSnapshotTask: Task<ScreenContextSnapshot, Error>?
+    /// Times each stage of the question being answered, from letting go of
+    /// the keys (or sending a typed question) to the first word spoken.
+    /// One console line per question (QuestionTimingLog.swift).
+    private var currentQuestionTimingLog: QuestionTimingLog?
 
     /// Looks for secrets (card numbers, keys, codes, password manager
     /// windows, notification banners) on the screens captured at key
@@ -418,6 +422,61 @@ final class CompanionManager: ObservableObject {
     func setPlayingDrawingSounds(_ isEnabled: Bool) {
         isPlayingDrawingSounds = isEnabled
         UserDefaults.standard.set(isEnabled, forKey: Self.playDrawingSoundsUserDefaultsKey)
+    }
+
+    // MARK: Voice settings (settings panel, Voice section)
+
+    /// The voice replies are spoken in ("en_us_Zoey" for Phonon, or a
+    /// Paradee voice on macOS 14), and Paradee's backup voice. Each voice
+    /// engine saves its own choice in UserDefaults.
+    @Published private(set) var selectedReplyVoiceIdentifier: String = ""
+    @Published private(set) var selectedBackupVoiceIdentifier: String = ""
+    @Published private(set) var replyVoiceOptions: [SpokenVoiceOption] = []
+    @Published private(set) var backupVoiceOptions: [SpokenVoiceOption] = []
+
+    /// macOS 15+: Phonon speaks and Paradee is the backup, so there are two
+    /// voices to pick. macOS 14: Paradee is the only voice.
+    var hasSeparateBackupVoice: Bool {
+        speechSynthesisProvider.hasSeparateBackupVoice
+    }
+
+    /// Reads the chosen voices and the lists to pick from. Called when the
+    /// Voice section appears and when the voice finishes loading (Phonon's
+    /// full list is only known then).
+    func refreshVoiceSettings() {
+        selectedReplyVoiceIdentifier = speechSynthesisProvider.selectedVoiceIdentifier(for: .replyVoice)
+        selectedBackupVoiceIdentifier = speechSynthesisProvider.selectedVoiceIdentifier(for: .backupVoice)
+        Task { [weak self] in
+            guard let self else { return }
+            let latestReplyVoiceOptions = await self.speechSynthesisProvider.availableVoiceOptions(for: .replyVoice)
+            let latestBackupVoiceOptions = await self.speechSynthesisProvider.availableVoiceOptions(for: .backupVoice)
+            if self.replyVoiceOptions != latestReplyVoiceOptions {
+                self.replyVoiceOptions = latestReplyVoiceOptions
+            }
+            if self.backupVoiceOptions != latestBackupVoiceOptions {
+                self.backupVoiceOptions = latestBackupVoiceOptions
+            }
+            // Loading may have reset a saved voice the model doesn't have.
+            self.selectedReplyVoiceIdentifier = self.speechSynthesisProvider.selectedVoiceIdentifier(for: .replyVoice)
+        }
+    }
+
+    /// Picking a voice in the menu uses it from the next sentence on and
+    /// says a short line in it, so the choice can be heard right away.
+    func chooseVoice(_ spokenVoiceOption: SpokenVoiceOption, for spokenVoiceRole: SpokenVoiceRole) {
+        speechSynthesisProvider.setSelectedVoiceIdentifier(spokenVoiceOption.voiceIdentifier, for: spokenVoiceRole)
+        refreshVoiceSettings()
+        playVoiceSample(for: spokenVoiceRole)
+    }
+
+    /// Says a short line in that voice. Skipped while Clicky is listening or
+    /// answering, so a sample never cuts off a reply.
+    func playVoiceSample(for spokenVoiceRole: SpokenVoiceRole) {
+        guard voiceState == .idle else {
+            print("🔊 TTS: voice sample skipped, Clicky is busy (\(voiceState))")
+            return
+        }
+        speechSynthesisProvider.playVoiceSample(for: spokenVoiceRole)
     }
 
     // MARK: Do it for me settings (ComputerActions.swift)
@@ -1117,6 +1176,11 @@ final class CompanionManager: ObservableObject {
             // previous question's trail.
             screenHighlightGestureRecorder.startRecording()
 
+            // Open the connection to the chat model now, while the user
+            // talks, so the question doesn't wait on a TLS handshake after
+            // they let go (an idea from Freefall; ChatRequestSpeedups.swift).
+            currentQuestionTimingLog = nil
+            (try? makeChatProviderForCurrentSelection())?.warmUpConnection()
 
             ClickyAnalytics.trackPushToTalkStarted()
 
@@ -1128,6 +1192,7 @@ final class CompanionManager: ObservableObject {
                         // Partial transcripts are hidden (waveform-only UI)
                     },
                     submitDraftText: { [weak self] finalTranscript in
+                        self?.currentQuestionTimingLog?.markStageFinished("transcript")
                         self?.lastTranscript = finalTranscript
                         print("🗣️ Companion received transcript: \(finalTranscript)")
                         ClickyAnalytics.trackUserMessageSent(transcript: finalTranscript)
@@ -1151,9 +1216,13 @@ final class CompanionManager: ObservableObject {
             // transcript, so nothing would use the capture).
             let screenHighlightGesture = screenHighlightGestureRecorder.stopRecording()
             if buddyDictationManager.isDictationInProgress {
+                let questionTimingLog = QuestionTimingLog(startDescription: "letting go of the keys")
+                currentQuestionTimingLog = questionTimingLog
                 let neverSendEntries = neverSendListEntries
                 let screenContextSnapshotTask = Task {
-                    try await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendEntries)
+                    let screenContextSnapshot = try await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendEntries)
+                    questionTimingLog.markStageFinished("screens captured")
+                    return screenContextSnapshot
                 }
                 pendingScreenContextSnapshotTask = screenContextSnapshotTask
 
@@ -1161,7 +1230,9 @@ final class CompanionManager: ObservableObject {
                 if isHidingSensitiveInfoBeforeSending {
                     pendingSensitiveScreenAreasTask = Task {
                         guard let screenContextSnapshot = try? await screenContextSnapshotTask.value else { return [] }
-                        return await Self.findSensitiveScreenAreas(in: screenContextSnapshot)
+                        let sensitiveScreenAreas = await Self.findSensitiveScreenAreas(in: screenContextSnapshot)
+                        questionTimingLog.markStageFinished("secrets check")
+                        return sensitiveScreenAreas
                     }
                 }
 
@@ -1323,7 +1394,7 @@ final class CompanionManager: ObservableObject {
     /// field has focus is written into that field, like the dictation key
     /// does, instead of being answered out loud. Anything else, or no
     /// text field in focus, is a normal question.
-    private func answerOrWriteIntoFocusedField(transcript: String) {
+    private func answerOrWriteIntoFocusedField(transcript: String, checksInstantCommands: Bool = true) {
         // While Clicky is acting in an app, what the user says belongs to
         // that run: "yes", "stop", or a correction.
         if let activeComputerActionRun {
@@ -1335,6 +1406,28 @@ final class CompanionManager: ObservableObject {
         let isNotBusyWithAnotherMode = activeTaskRecorder == nil
             && activeClickAlongWalkthrough == nil
             && activeTaskReplay == nil
+
+        // "Scroll down", "next tab", "open Safari": done right away, with
+        // no model call and nothing uploaded (InstantCommands.swift, from
+        // Freefall). If it can't be done here (no such app, not a
+        // browser, no recent scroll), the words go on as usual below.
+        if checksInstantCommands,
+           isNotBusyWithAnotherMode,
+           isActingInAppsAllowed,
+           pendingScreenHighlightGesture == nil,
+           let instantCommand = InstantCommandParser.instantCommand(forTranscript: transcript) {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if await self.performInstantCommand(instantCommand) {
+                    self.finishInstantCommand(instantCommand, transcript: transcript)
+                } else {
+                    print("⚡ Instant command: couldn't \(instantCommand.shortDescription) here, asking the model instead")
+                    self.answerOrWriteIntoFocusedField(transcript: transcript, checksInstantCommands: false)
+                }
+            }
+            return
+        }
+
         let mightBeWriteRequest = isNotBusyWithAnotherMode
             && DictationWriteRequestDetector.isPushToTalkWriteRequest(transcript)
         // "Search for the Dune trailer and play it": do it in the apps.
@@ -1745,24 +1838,53 @@ final class CompanionManager: ObservableObject {
             )
             computerActionPanelManager.updateStatus("Thinking about the next step")
 
-            let modelReply: String
+            // Each action runs as soon as its line arrives, while the model
+            // is still writing the next ones (an idea from Freefall). When
+            // an action changes the screen, the rest of the reply is
+            // dropped and the stream stopped, as before.
+            let streamingComputerActions = startStreamingComputerActions(
+                chatProvider: chatProvider,
+                screenCaptures: screenCaptures,
+                userPrompt: userPrompt
+            )
+            var performedActionCount = 0
+            var replyEndedTheRun = false
             do {
-                modelReply = try await askModelForNextComputerActions(
-                    chatProvider: chatProvider,
-                    screenCaptures: screenCaptures,
-                    userPrompt: userPrompt
-                )
+                actionLoop: for try await computerAction in streamingComputerActions.actions {
+                    guard isStillRunning(computerActionRun) else { break actionLoop }
+                    if computerActionRun.modelTurnCount == 1 && performedActionCount == 0 {
+                        currentQuestionTimingLog?.markStageFinished("first action")
+                        currentQuestionTimingLog?.printSummaryOnce()
+                    }
+                    performedActionCount += 1
+                    let stepOutcome = await performComputerAction(computerAction, in: computerActionRun, userAlreadyConfirmed: false)
+                    switch stepOutcome {
+                    case .keepGoing:
+                        continue
+                    case .lookAgain:
+                        break actionLoop
+                    case .waitForUser, .finished:
+                        replyEndedTheRun = true
+                        break actionLoop
+                    }
+                }
             } catch {
+                streamingComputerActions.stop()
                 guard isStillRunning(computerActionRun) else { return }
                 print("⚠️ Do it: the model request failed: \(error)")
-                finishComputerActionRun(computerActionRun, spokenLine: "sorry, i couldn't reach the model just now.", reasonForLogs: "model request failed")
-                return
+                if performedActionCount == 0 {
+                    finishComputerActionRun(computerActionRun, spokenLine: "sorry, i couldn't reach the model just now.", reasonForLogs: "model request failed")
+                    return
+                }
+                // Some of the reply was already done: look again and go on.
+                continue
             }
+            streamingComputerActions.stop()
+            print("🤖 Do it: turn \(computerActionRun.modelTurnCount) reply (\(performedActionCount) action(s) done):\n\(streamingComputerActions.replyTextSoFar())")
+            if replyEndedTheRun { return }
             guard isStillRunning(computerActionRun) else { return }
-            print("🤖 Do it: turn \(computerActionRun.modelTurnCount) reply:\n\(modelReply)")
 
-            let computerActions = ComputerActionReplyParser.actions(fromModelReply: modelReply)
-            if computerActions.isEmpty {
+            if performedActionCount == 0 {
                 computerActionRun.unusableReplyCount += 1
                 if computerActionRun.unusableReplyCount >= 2 {
                     finishComputerActionRun(computerActionRun, spokenLine: "i'm not sure how to do that one here.", reasonForLogs: "no usable actions twice")
@@ -1770,19 +1892,6 @@ final class CompanionManager: ObservableObject {
                 }
                 computerActionRun.stepsSoFar.append("(your last reply had no action lines; answer with a ```act block)")
                 continue
-            }
-
-            actionLoop: for computerAction in computerActions {
-                guard isStillRunning(computerActionRun) else { return }
-                let stepOutcome = await performComputerAction(computerAction, in: computerActionRun, userAlreadyConfirmed: false)
-                switch stepOutcome {
-                case .keepGoing:
-                    continue
-                case .lookAgain:
-                    break actionLoop
-                case .waitForUser, .finished:
-                    return
-                }
             }
         }
     }
@@ -1829,37 +1938,92 @@ final class CompanionManager: ObservableObject {
         }
     }
 
-    /// One model turn, text only back, with a time limit.
-    private func askModelForNextComputerActions(
+    /// One model turn of a Do it for me run, streaming: its actions come
+    /// out one by one as their lines arrive. `stop()` ends the request
+    /// (and its 45 second limit) early.
+    private struct StreamingComputerActions {
+        let actions: AsyncThrowingStream<ComputerAction, Error>
+        let modelRequestTask: Task<String, Error>
+        let timeoutTask: Task<Void, Never>
+        let replyTextHolder: ComputerActionReplyTextHolder
+
+        func stop() {
+            modelRequestTask.cancel()
+            timeoutTask.cancel()
+        }
+
+        @MainActor func replyTextSoFar() -> String {
+            replyTextHolder.accumulatedReplyText
+        }
+    }
+
+    /// The reply so far and the splitter that hands out its lines, kept on
+    /// the main actor while the stream comes in.
+    @MainActor private final class ComputerActionReplyTextHolder {
+        var accumulatedReplyText = ""
+        var streamingSplitter = ComputerActionReplyStreamingSplitter()
+    }
+
+    private func startStreamingComputerActions(
         chatProvider: any BuddyChatProvider,
         screenCaptures: [CompanionScreenCapture],
         userPrompt: String
-    ) async throws -> String {
+    ) -> StreamingComputerActions {
         let images = screenCaptures.map { screenCapture in
             (data: screenCapture.imageData, label: screenCapture.label)
         }
+        let (actionStream, actionContinuation) = AsyncThrowingStream<ComputerAction, Error>.makeStream()
+        let replyTextHolder = ComputerActionReplyTextHolder()
+
         let modelRequestTask = Task<String, Error> { @MainActor in
-            let (modelReply, _) = try await chatProvider.analyzeImageStreaming(
-                images: images,
-                systemPrompt: ComputerActionPrompt.systemPrompt(),
-                conversationHistory: [],
-                userPrompt: userPrompt,
-                onTextChunk: { _ in }
-            )
-            return modelReply
+            do {
+                let (modelReply, _) = try await chatProvider.analyzeImageStreaming(
+                    images: images,
+                    systemPrompt: ComputerActionPrompt.systemPrompt(),
+                    conversationHistory: [],
+                    userPrompt: userPrompt,
+                    onTextChunk: { accumulatedReplyText in
+                        replyTextHolder.accumulatedReplyText = accumulatedReplyText
+                        let newActions = replyTextHolder.streamingSplitter.takeNewActions(
+                            fromAccumulatedReplyText: accumulatedReplyText,
+                            isReplyComplete: false
+                        )
+                        for newAction in newActions {
+                            actionContinuation.yield(newAction)
+                        }
+                    }
+                )
+                replyTextHolder.accumulatedReplyText = modelReply
+                let lastActions = replyTextHolder.streamingSplitter.takeNewActions(
+                    fromAccumulatedReplyText: modelReply,
+                    isReplyComplete: true
+                )
+                for lastAction in lastActions {
+                    actionContinuation.yield(lastAction)
+                }
+                actionContinuation.finish()
+                return modelReply
+            } catch {
+                actionContinuation.finish(throwing: error)
+                throw error
+            }
+        }
+        // A run stopped mid-reply (Escape, Stop) stops the request too.
+        actionContinuation.onTermination = { _ in
+            modelRequestTask.cancel()
         }
         let timeoutTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(45))
+            guard !Task.isCancelled else { return }
             modelRequestTask.cancel()
         }
-        defer {
-            timeoutTask.cancel()
-        }
-        return try await withTaskCancellationHandler {
-            try await modelRequestTask.value
-        } onCancel: {
-            modelRequestTask.cancel()
-        }
+
+        return StreamingComputerActions(
+            actions: actionStream,
+            modelRequestTask: modelRequestTask,
+            timeoutTask: timeoutTask,
+            replyTextHolder: replyTextHolder
+        )
     }
 
     /// Does one action. Anything that can't be undone waits for a yes
@@ -2297,7 +2461,7 @@ final class CompanionManager: ObservableObject {
     pointing and drawing on screen:
     you have a small blue triangle cursor that can fly to things on screen, and a pen that draws on top of the user's screen while you talk, like a teacher sketching on a whiteboard. use them whenever showing would genuinely help: the user asks how to do something, is looking for a menu or button, needs help navigating an app, or asks about something specific on screen. err on the side of showing, because it makes your help way more concrete.
 
-    don't point or draw when it would be pointless, like a general knowledge question, a conversation that has nothing to do with the screen, or something obvious they're already looking at. never draw when no screenshot was sent.
+    don't point or draw when it would be pointless, like a general knowledge question, a conversation that has nothing to do with the screen, or something obvious they're already looking at. never mark up the screen when no screenshot was sent (a whiteboard, below, is fine without one).
 
     when you show something, write your whole reply as one drawing block and nothing else. it starts with ```draw on its own line and ends with ``` on its own line. each line inside is exactly one of these calls:
     - say("words")  spoken aloud. everything you want to say goes in say lines. the marks after a say line are drawn while it's being spoken, so put each say right before the marks it talks about.
@@ -2315,9 +2479,58 @@ final class CompanionManager: ObservableObject {
     - check(x, y)  a green check mark on something right or done.
     - cross(x, y)  a red cross on something wrong, like the line with the bug.
     - spotlight(x, y, width, height)  dims everything else on screen so this box stands out. at most one per answer.
+    - zoom(x, y, width, height, "label")  a magnifier: clicky puts an enlarged picture of that box in a lens card beside it, joined by a line. use it for something small that's hard to see, like a tiny icon, a toolbar button, a status light or fine print. keep the box tight around the thing (under about 200 by 150 pixels). one or two per answer.
+    - callout(x, y, width, height, "words")  labels a part of the screen with a numbered badge (1, 2, 3... in the order you write them) and lists its words in a legend card that clicky puts on calm space. use callouts, not lots of rings and labels, when you name several parts of one window, like "what's everything in this toolbar?" or a tour of an app. two to six per answer, two to five words each, and say each one as you add it.
     - onScreen(n)  the marks after this go on screen image n (from its label). only needed when it isn't the cursor's screen.
 
     any mark can also take named options at the end: id: "name" to refer to it later, color: "red" (blue, red, green, orange, purple or yellow; blue is the default), and screen: n for just that mark. later lines can change a named mark: color("name", "green") recolors it and erase("name") removes it, for example circle the wrong setting in red, then once you've explained the fix, color it green. clear() erases everything.
+
+    whiteboard: when an idea is easier to see than to hear (how something works, the steps of a process, how parts connect, a comparison, a simple trend), open a whiteboard and sketch a small diagram on it while you talk, like a teacher at a board. clicky puts a white card on a calm part of the screen; you don't pick where. it works even when no screenshot was sent. don't use it for a one-line fact or when pointing at the real screen answers the question.
+    - board("title", cols: 3, rows: 2)  opens the card with a short title (two to five words) and a grid for its boxes: cols across, rows down (each 1 to 6; pick the smallest grid that fits your boxes, e.g. cols: 4, rows: 1 for four steps in a row). everything up to endBoard() is on the board.
+    - node("name", "words", col: 2, row: 1)  a box with one to four words in it. "name" is a short id you use to refer to it later. clicky sizes and places it in that grid cell (col and row count from 1); leave col and row out and it takes the next free cell, left to right, then the next row. its words are handwritten in.
+      optional shape: "cloud" (the internet, an online service), "database" (stored data), "person" (the user, a customer), "document" (a file, a page), "diamond" (a yes/no decision), "circle" (a state or a step), "pill" (an action); plain box otherwise. optional icon: one word, like "server", "lock", "phone", "mail", "key", "folder", "globe", "gear", "chart", "cart", "wifi", "clock", "search", "ai". e.g. node("db", "orders", shape: "database", icon: "lock"). pick shapes that make the picture read at a glance, not a different shape for every box.
+    - group("label", "name1", "name2", ...)  a dashed area around boxes that belong together, like "your mac" and "the internet", with its name in the corner. write it after those boxes. keep grouped boxes in neighbouring cells.
+    - link("from", "to", "label")  an arrow from one box to another, edge to edge. the label (optional, one to three words) sits on the arrow. if another box is in the way, clicky bends the arrow around it.
+    - flow("from", "to", "what")  the best part: a dot travels from one box to the other twice while you say that line, carrying "what" (a request, the page, a key), and the box it reaches lights up. it draws the link too if there isn't one yet. use it for every step where something moves.
+    - focus("name")  lights up one box for a moment, while you talk about it.
+    - tie("name", x, y, width, height, "label")  only when a screenshot was sent: rings the real thing on the user's screen (screenshot pixels, like ring) and draws an arrow to it from the box, so the idea connects to their own app. use it when a box stands for something they can see.
+    charts and math (on a board; if none is open, a chart opens one named after its title). give real numbers you know or can read; never invent data:
+    - bars("title", "label", 40, "label", 75, ...)  a bar chart, bars growing one by one with their numbers on top. up to 12 bars. add unit: "%" (or "$", "GB", "ms") to show units.
+    - trend("title", "jan", 3, "feb", 5, ...)  a line chart over time, drawn left to right.
+    - pie("title", "rent", 40, "food", 25, ...)  a pie that sweeps round, each slice named with its share. six slices at most.
+    - table("plan | price | storage", "free | $0 | 5 GB", "pro | $10 | 2 TB")  a compare table written row by row; the first row is the header. up to 7 rows of 4 cells. a cell that says yes or no becomes a green check or a red cross, good for pros and cons.
+    - formula("a^2 + b^2 = c^2")  a formula set neatly: ^ raises (x^{n+1} for more than one character), _ lowers (a_1), and sqrt, pi, theta, <=, >=, !=, ->, * become real symbols.
+    - each of these fills the whole board, or one grid cell with col: and row:, so one chart can sit beside a few boxes. formula can also take board coordinates first: formula(300, 300, "...").
+    - you can also put label, write, check, cross and trace on the board in board coordinates (600 wide, 360 tall, (0, 0) at the top-left).
+
+    longer lessons: when the user asks to be taught something, wants it explained in detail or step by step, or it truly has several parts, teach it as a short lesson on the board instead of cramming one page:
+    - board("title", pages: 3)  says how many pages the lesson has, so each page shows "1 of 3" in its corner. two to four pages.
+    - page("title")  turns to the next page when your next say line starts: the old page fades and a fresh card takes its place. the grid resets (give cols: and rows: again if needed), and earlier box names are gone.
+    - steps("open settings", "click wi-fi", "pick your network")  a numbered list of up to seven short steps (two to six words each), written one by one. it fills the board, or one cell with col: and row:.
+    - tick(2)  ticks off step 2 with a green check. say each step, then tick it, so the list fills in as you talk.
+    - recap("point one", "point two", "point three")  ends the lesson on a last page titled recap with the key points, each with a check. two to four points.
+    - a lesson still keeps each say line short. use one idea per page: a diagram, a chart, a table, a formula or a step list.
+    - endBoard()  marks after it go back on the screenshot (only needed if you then mark the real screen).
+    - links bend around boxes in the way, but a tidy diagram links boxes in neighbouring cells.
+    - one board per answer (a lesson turns its pages instead), three to six boxes a page, in reading order. put each say line right before the boxes, flows and focus it talks about, so the diagram builds up and moves as you speak.
+
+    example, user asks how a website loads:
+    ```draw
+    say("here's what happens when you open a website")
+    board("loading a website", cols: 3, rows: 2)
+    node("browser", "your browser", col: 1, row: 2, icon: "browser")
+    node("dns", "dns server", col: 2, row: 1, shape: "cloud")
+    node("server", "web server", col: 3, row: 2, icon: "server")
+    say("first your browser asks a dns server where the site lives")
+    flow("browser", "dns", "where is it?")
+    say("the dns server sends back the address")
+    flow("dns", "browser", "the address")
+    say("then your browser asks that web server for the page")
+    flow("browser", "server", "request")
+    say("and the page comes back to draw on your screen")
+    flow("server", "browser", "the page")
+    focus("browser")
+    ```
 
     coordinates are integer pixels of the screenshot image, with (0, 0) at its top-left, x to the right and y down. the images are labeled with their pixel dimensions; use those as the coordinate space. a cropped window works the same: use its own pixels and its screen number.
 
@@ -2572,6 +2785,7 @@ final class CompanionManager: ObservableObject {
                     )
                 }
                 let decisionMilliseconds = Int(Date().timeIntervalSince(decisionStartDate) * 1000)
+                currentQuestionTimingLog?.markStageFinished("screen decision")
 
                 // Secrets found on these screens (usually already done,
                 // since the search started at key release).
@@ -2589,6 +2803,7 @@ final class CompanionManager: ObservableObject {
                     }
                     let sensitiveAreaWaitMilliseconds = Int(Date().timeIntervalSince(sensitiveAreaWaitStartDate) * 1000)
                     print("🔒 Auto-hide: waited \(sensitiveAreaWaitMilliseconds) ms for the secrets check")
+                    currentQuestionTimingLog?.markStageFinished("secrets check")
                 }
                 guard !Task.isCancelled else { return }
 
@@ -3144,6 +3359,8 @@ final class CompanionManager: ObservableObject {
     func putCursorInTypedQuestionField() {
         menuBarPanelPage = .chat
         typedQuestionFieldFocusRequestCount += 1
+        // The user is about to type a question: open the connection now.
+        (try? makeChatProviderForCurrentSelection())?.warmUpConnection()
     }
 
     func setSpeakingTypedAnswers(_ isEnabled: Bool) {
@@ -3170,6 +3387,7 @@ final class CompanionManager: ObservableObject {
     func askTypedQuestion(_ typedQuestionText: String) {
         guard !onboardingTour.isBlockingPushToTalk else { return }
         print("⌨️ Typing: \"\(typedQuestionText)\"")
+        currentQuestionTimingLog = QuestionTimingLog(startDescription: "sending the typed question")
 
         // Same clean slate as pressing push-to-talk.
         transientHideTask?.cancel()
@@ -4278,6 +4496,90 @@ final class CompanionManager: ObservableObject {
         RecordedTaskStore.appendRunLogEntry(runLogEntry, toTaskFolder: RecordedTaskStore.taskFolderURL(forTaskIdentifier: taskReplay.savedTask.id))
     }
 
+    // MARK: - Instant Commands
+
+    /// The last instant scroll, so "again" / "a little more" can repeat it.
+    private var lastInstantScrollDirection: ComputerActionScrollDirection?
+    private var lastInstantScrollStepCount = InstantCommandParser.defaultScrollStepCount
+    private var lastInstantScrollDate: Date?
+
+    /// Does an instant command. Returns false when it can't be done here,
+    /// so the words go to the model instead.
+    private func performInstantCommand(_ instantCommand: InstantCommand) async -> Bool {
+        switch instantCommand {
+        case .scroll(let direction, let scrollStepCount):
+            await performInstantScroll(direction: direction, scrollStepCount: scrollStepCount)
+            return true
+
+        case .repeatLastScroll(let isHalfAsMuch):
+            guard let scrollToRepeat = InstantCommandParser.scrollToRepeat(
+                lastScrollDirection: lastInstantScrollDirection,
+                lastScrollStepCount: lastInstantScrollStepCount,
+                lastScrollDate: lastInstantScrollDate,
+                isHalfAsMuch: isHalfAsMuch
+            ) else { return false }
+            await performInstantScroll(direction: scrollToRepeat.direction, scrollStepCount: scrollToRepeat.scrollStepCount)
+            return true
+
+        case .pressKeys(let keyCombinationText, let onlyInWebBrowser):
+            if onlyInWebBrowser {
+                let frontBundleIdentifier = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+                let isWebBrowserInFront = ScreenCaptureExclusion.chromiumBrowserBundleIdentifiers.contains(frontBundleIdentifier)
+                    || ComputerActionScreenReader.webBrowserBundleIdentifiers.contains(frontBundleIdentifier)
+                guard isWebBrowserInFront else { return false }
+            }
+            guard let keyCombination = ComputerActionKeyCombination.parse(keyCombinationText) else { return false }
+            ComputerActionPerformer.pressKeys(keyCombination)
+            return true
+
+        case .openApplication(let spokenApplicationName):
+            return await ComputerActionAppOpener.openApplication(named: spokenApplicationName) != nil
+
+        case .openWebAddress(let addressText):
+            guard let webAddress = ComputerActionAddressRules.webAddress(from: addressText) else { return false }
+            let isOnNeverSendList = neverSendListEntries.contains { neverSendEntry in
+                NeverSendList.isWebsiteEntry(neverSendEntry) && NeverSendList.websiteEntry(neverSendEntry, matchesAddress: webAddress)
+            }
+            // The model path explains why it won't open it.
+            guard !isOnNeverSendList else { return false }
+            return await ComputerActionAppOpener.openWebAddress(webAddress)
+        }
+    }
+
+    /// Scrolls whatever is under the mouse, where the user is looking.
+    /// Off the main thread, since the scroll waits a little between steps.
+    private func performInstantScroll(direction: ComputerActionScrollDirection, scrollStepCount: Int) async {
+        let mouseLocationInCoreGraphicsCoordinates = CGEvent(source: nil)?.location ?? .zero
+        await Task.detached(priority: .userInitiated) {
+            ComputerActionPerformer.scroll(
+                atCoreGraphicsPoint: mouseLocationInCoreGraphicsCoordinates,
+                direction: direction,
+                scrollStepCount: scrollStepCount
+            )
+        }.value
+        lastInstantScrollDirection = direction
+        lastInstantScrollStepCount = scrollStepCount
+        lastInstantScrollDate = Date()
+    }
+
+    /// Nothing else runs for this request: drop the screenshots taken at
+    /// key release (nothing is uploaded), note it, and go back to idle.
+    private func finishInstantCommand(_ instantCommand: InstantCommand, transcript: String) {
+        discardPendingKeyReleaseCaptures()
+        currentResponseTask?.cancel()
+        speechSynthesisProvider.stopPlayback()
+        currentQuestionTimingLog?.markStageFinished("instant command done")
+        currentQuestionTimingLog?.printSummaryOnce()
+        print("⚡ Instant command: \(instantCommand.shortDescription) for \"\(transcript)\", no model call")
+        let chatHistoryEntryIdentifier = companionChatHistory.addQuestion(transcript, wasTypedInPanel: false)
+        companionChatHistory.finishAnswer(
+            forEntryWithIdentifier: chatHistoryEntryIdentifier,
+            withNoteFromClicky: "Done right away: \(instantCommand.shortDescription)."
+        )
+        voiceState = .idle
+        scheduleTransientHideIfNeeded()
+    }
+
     // MARK: - Watch Me Do This (Task Recording)
 
     /// Push-to-talk captures the screens at key release; a transcript that
@@ -4966,10 +5268,14 @@ final class CompanionManager: ObservableObject {
 
         // A quiet typed answer still plays its drawing, on the timing the
         // voice would have had, just without sound.
+        let questionTimingLog = currentQuestionTimingLog
         let speechStream: any BuddySpeechStream
         if speaksReplyAloud {
             speechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: { [weak self] in
-                guard let self, self.voiceState == .processing else { return }
+                guard let self else { return }
+                questionTimingLog?.markStageFinished("first voice")
+                questionTimingLog?.printSummaryOnce()
+                guard self.voiceState == .processing else { return }
                 self.voiceState = .responding
             })
         } else {
@@ -4985,8 +5291,10 @@ final class CompanionManager: ObservableObject {
         let requestStartDate = Date()
         let totalImageKilobytes = screenCaptures.reduce(0) { kilobytesSoFar, screenCapture in kilobytesSoFar + screenCapture.imageData.count / 1024 }
         print("📤 Sending the question with \(screenCaptures.count) image(s), \(totalImageKilobytes) KB")
+        questionTimingLog?.markStageFinished("request sent")
         let handleAccumulatedReplyText: @MainActor @Sendable (String) -> Void = { accumulatedReplyText in
             if !replyTextArrivalTracker.hasReceivedAnyText {
+                questionTimingLog?.markStageFinished("first reply text")
                 // Long silences (a page tour sends up to 8 images) show up here.
                 print("📥 First reply text after \(String(format: "%.1f", Date().timeIntervalSince(requestStartDate))) s")
             }
@@ -5017,6 +5325,11 @@ final class CompanionManager: ObservableObject {
                 onTextChunk: handleAccumulatedReplyText
             )
             fullResponseText = streamedReply.text
+            questionTimingLog?.markStageFinished("reply finished")
+            if !speaksReplyAloud {
+                // No voice to wait for: the answer is the text.
+                questionTimingLog?.printSummaryOnce()
+            }
             print("📥 Reply finished after \(String(format: "%.1f", Date().timeIntervalSince(requestStartDate))) s, \(fullResponseText.count) characters")
         } catch {
             // Web search depends on the model, the plan or the account
@@ -5334,7 +5647,7 @@ final class CompanionManager: ObservableObject {
 
 
             screen for this question:
-            clicky decided this question doesn't need the user's screen, so no screenshot was sent. answer from what you know and don't pretend to see the screen. if you truly can't answer without seeing the user's screen, reply with exactly \(fullScreenRequestTag) and nothing else, and clicky will send it. otherwise end with [POINT:none].
+            clicky decided this question doesn't need the user's screen, so no screenshot was sent. answer from what you know and don't pretend to see the screen. if you truly can't answer without seeing the user's screen, reply with exactly \(fullScreenRequestTag) and nothing else, and clicky will send it. if a small diagram would explain the idea better, you may answer with a drawing block that uses a whiteboard (board, node with shapes and icons, group, link, flow, focus, bars, trend, pie, table, formula…) and no other marks (no tie, since there is no screenshot). otherwise end with [POINT:none].
             """
         }
 
@@ -5937,6 +6250,10 @@ final class CompanionManager: ObservableObject {
         let voiceIsReadyNow = speechSynthesisProvider.isReadyToSpeak
         if isVoiceReadyToSpeak != voiceIsReadyNow {
             isVoiceReadyToSpeak = voiceIsReadyNow
+            // Phonon's full voice list can be read now.
+            if voiceIsReadyNow {
+                refreshVoiceSettings()
+            }
         }
     }
 

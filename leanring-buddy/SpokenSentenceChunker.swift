@@ -3,7 +3,7 @@
 //  leanring-buddy
 //
 //  Splits a reply that is still streaming in into pieces that can be spoken
-//  on their own. Kokoro needs a whole sentence (or clause) before it can
+//  on their own. The voice model needs a whole sentence (or clause) before it can
 //  make audio, because it plans the timing and intonation of the full piece
 //  at once, so we hand it one finished sentence at a time instead of waiting
 //  for the whole reply. Same idea as the sentence chunker inside Google
@@ -144,7 +144,7 @@ struct SpokenSentenceChunker {
     }
 
     /// Trims the chunk and drops it if it has nothing to say (only spaces or
-    /// punctuation), since Kokoro would produce silence for it anyway.
+    /// punctuation), since the voice would produce silence for it anyway.
     private static func speakableVersion(of chunkText: String) -> String? {
         let trimmedChunkText = chunkText.trimmingCharacters(in: .whitespacesAndNewlines)
         let containsLetterOrDigit = trimmedChunkText.contains { $0.isLetter || $0.isNumber }
