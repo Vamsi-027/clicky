@@ -5860,16 +5860,21 @@ final class CompanionManager: ObservableObject {
         }
     }
 
-    /// Speaks a hardcoded error message using macOS system TTS when the
-    /// Claude request fails (for example, the Worker is unreachable or out of
-    /// credits). Uses NSSpeechSynthesizer so it works without any
-    /// other speech engine.
+    /// Speaks an error message (for example, the ChatGPT plan's usage
+    /// limit was reached, or the Worker is unreachable) in Clicky's own
+    /// on-device voice, the same one that speaks answers. Clicky never
+    /// switches to the robotic macOS system voice for errors: if its voice
+    /// isn't loaded yet, the reason is only shown in the panel's history.
     private func speakCreditsErrorFallback(
         utterance: String = "Sorry, I couldn't get an answer right now. Please try again in a moment."
     ) {
-        let synthesizer = NSSpeechSynthesizer()
-        synthesizer.startSpeaking(utterance)
-        voiceState = .responding
+        guard speechSynthesisProvider.isReadyToSpeak else {
+            print("⚠️ Companion response error not spoken: Clicky's voice isn't ready yet")
+            return
+        }
+        let errorSpeechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: {})
+        errorSpeechStream.pushText(utterance)
+        errorSpeechStream.finishInput()
     }
 
     // MARK: - Point Tag Parsing
