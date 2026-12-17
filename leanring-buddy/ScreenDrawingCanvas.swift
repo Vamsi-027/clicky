@@ -1292,11 +1292,17 @@ struct ScreenDrawingMarksView: View {
                     // A box changing in place: the old one fades out while
                     // the new one pops in and is written in again.
                     var revealProgressForShape = revealProgress
+                    var pictureMorphForShape: ScreenDrawingPictureMorph?
                     if let changeStartDate = mark.changeStartDate, let shapeBeforeChange = mark.shapeBeforeChange {
                         let changeProgress = ScreenDrawingBoardChangeTiming.progress(
                             secondsSinceChange: drawingDate.timeIntervalSince(changeStartDate)
                         )
-                        if changeProgress < 1 {
+                        if changeProgress < 1,
+                           let pictureMorph = ScreenDrawingPictureMorph(from: shapeBeforeChange, to: mark.shape, changeProgress: changeProgress) {
+                            // A moving picture (the aperture, the photo)
+                            // changes itself instead of fading out.
+                            pictureMorphForShape = pictureMorph
+                        } else if changeProgress < 1 {
                             let oldShapeOpacity = ScreenDrawingBoardChangeTiming.oldShapeOpacity(changeProgress: changeProgress)
                             if oldShapeOpacity > 0 {
                                 var oldShapeContext = markContext
@@ -1323,6 +1329,7 @@ struct ScreenDrawingMarksView: View {
                         inkColor: Self.swiftUIColor(for: mark.inkColor),
                         revealProgress: revealProgressForShape,
                         canvasSize: canvasSize,
+                        pictureMorph: pictureMorphForShape,
                         in: markContext
                     )
                 }
@@ -1366,6 +1373,7 @@ struct ScreenDrawingMarksView: View {
         inkColor penColor: Color,
         revealProgress: Double,
         canvasSize: CGSize,
+        pictureMorph: ScreenDrawingPictureMorph? = nil,
         in graphicsContext: GraphicsContext
     ) {
         if let strokePath = ScreenDrawingMarkPathBuilder.strokePath(for: viewShape, wobbleSeed: wobbleSeed) {
@@ -1526,7 +1534,7 @@ struct ScreenDrawingMarksView: View {
 
         case .node(let rect, let text, let style, let iconSymbolName, let look):
             if let iconSymbolName, ScreenDrawingBoardPictureNode.isPicture(style: style, hasIcon: true) {
-                drawPictureNode(rect: rect, text: text, symbolName: iconSymbolName, look: look, revealProgress: revealProgress, in: graphicsContext)
+                drawPictureNode(rect: rect, text: text, symbolName: iconSymbolName, look: look, revealProgress: revealProgress, pictureMorph: pictureMorph, in: graphicsContext)
                 return
             }
             // A pale wash of the ink inside the box's shape, then a small
@@ -1917,18 +1925,52 @@ struct ScreenDrawingMarksView: View {
     /// The explainer look for a box with an icon: a big picture (a yellow
     /// sun, a navy lens) that pops in, and its name written in under it
     /// from left to right. No outline.
-    private func drawPictureNode(rect: CGRect, text: String, symbolName: String, look: ScreenDrawingBoardPictureLook, revealProgress: Double, in graphicsContext: GraphicsContext) {
+    private func drawPictureNode(
+        rect: CGRect,
+        text: String,
+        symbolName: String,
+        look: ScreenDrawingBoardPictureLook,
+        revealProgress: Double,
+        pictureMorph: ScreenDrawingPictureMorph? = nil,
+        in graphicsContext: GraphicsContext
+    ) {
         let nameFontSize = rect.height < 70 ? Self.boardNodeSmallFontSize : Self.boardNodeFontSize
-        let resolvedName = graphicsContext.resolve(
-            Text(text)
-                .font(ClickyFonts.spoken(size: nameFontSize))
-                .foregroundColor(Self.boardInkColor)
-        )
+        func resolvedNameText(_ nameText: String) -> GraphicsContext.ResolvedText {
+            graphicsContext.resolve(
+                Text(nameText)
+                    .font(ClickyFonts.spoken(size: nameFontSize))
+                    .foregroundColor(Self.boardInkColor)
+            )
+        }
+        let resolvedName = resolvedNameText(text)
         let nameSize = resolvedName.measure(in: CGSize(width: rect.width + 24, height: 200))
         let pictureNodeParts = ScreenDrawingBoardPictureNode.parts(of: rect, nameHeight: nameSize.height, gap: 6)
 
-        let pictureProgress = min(1, revealProgress / 0.55)
-        if pictureProgress > 0, NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) != nil {
+        // A moving picture changing in place stays fully drawn while it
+        // changes; otherwise the picture pops in first.
+        let pictureProgress = pictureMorph == nil ? min(1, revealProgress / 0.55) : 1
+        let easedPictureProgress = 1 - pow(1 - pictureProgress, 3)
+        let popScale = CGFloat(0.7 + 0.3 * easedPictureProgress)
+        if pictureProgress > 0, let illustrationName = ScreenDrawingIllustrations.illustrationName(forSymbolName: symbolName) {
+            // The detailed flat picture, like the launch video's explainer.
+            var illustrationState = ScreenDrawingIllustrations.state(forNodeText: text, look: look)
+            if let pictureMorph {
+                illustrationState = pictureMorph.stateBeforeChange.interpolated(
+                    to: illustrationState,
+                    fraction: CGFloat(pictureMorph.easedMotionProgress)
+                )
+            }
+            var pictureContext = graphicsContext
+            pictureContext.opacity *= min(1, pictureProgress * 1.6)
+            if !ScreenDrawingIllustrations.showsDimLookItself(illustrationName: illustrationName) {
+                pictureContext.opacity *= look.pictureOpacity
+            }
+            pictureContext.translateBy(x: pictureNodeParts.picture.midX, y: pictureNodeParts.picture.midY)
+            let unitScale = pictureNodeParts.picture.width / 100 * popScale
+            pictureContext.scaleBy(x: unitScale, y: unitScale)
+            pictureContext.translateBy(x: -50, y: -50)
+            drawIllustration(named: illustrationName, state: illustrationState, in: pictureContext)
+        } else if pictureProgress > 0, NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) != nil {
             let pictureColor = ScreenDrawingBoardPictureNode.naturalColorHex(forSymbolName: symbolName).map { Color(hex: $0) }
                 ?? Self.boardPictureInkColor
             // The symbol is set as text with an explicit color: a template
@@ -1947,8 +1989,6 @@ struct ScreenDrawingMarksView: View {
                 pictureNodeParts.picture.width / max(1, symbolSize.width),
                 pictureNodeParts.picture.height / max(1, symbolSize.height)
             )
-            let easedPictureProgress = 1 - pow(1 - pictureProgress, 3)
-            let popScale = CGFloat(0.7 + 0.3 * easedPictureProgress)
             var pictureContext = graphicsContext
             pictureContext.opacity *= min(1, pictureProgress * 1.6) * look.pictureOpacity
             pictureContext.translateBy(x: pictureNodeParts.picture.midX, y: pictureNodeParts.picture.midY)
@@ -1956,7 +1996,21 @@ struct ScreenDrawingMarksView: View {
             pictureContext.draw(resolvedPicture, at: .zero, anchor: .center)
         }
 
-        let nameProgress = max(0, min(1, (revealProgress - 0.45) / 0.55))
+        // While a moving picture changes, its old name fades out and the
+        // new one is written in after it.
+        if let pictureMorph, pictureMorph.oldNameOpacity > 0 {
+            let resolvedOldName = resolvedNameText(pictureMorph.textBeforeChange)
+            let oldNameSize = resolvedOldName.measure(in: CGSize(width: rect.width + 24, height: 200))
+            var oldNameContext = graphicsContext
+            oldNameContext.opacity *= pictureMorph.oldNameOpacity
+            oldNameContext.draw(resolvedOldName, in: CGRect(
+                x: rect.midX - oldNameSize.width / 2,
+                y: pictureNodeParts.name.minY,
+                width: oldNameSize.width,
+                height: oldNameSize.height
+            ))
+        }
+        let nameProgress = pictureMorph?.newNameProgress ?? max(0, min(1, (revealProgress - 0.45) / 0.55))
         guard nameProgress > 0 else { return }
         let nameRect = CGRect(
             x: rect.midX - nameSize.width / 2,
@@ -1972,6 +2026,89 @@ struct ScreenDrawingMarksView: View {
             height: nameRect.height + 8
         )))
         nameContext.draw(resolvedName, in: nameRect)
+    }
+
+    /// One detailed picture in its 100x100 box (the context is already
+    /// moved and scaled there): the moving aperture, or the picture's
+    /// layers back to front, with the photo darkened by its state.
+    private func drawIllustration(named illustrationName: String, state illustrationState: ScreenDrawingIllustrationState, in graphicsContext: GraphicsContext) {
+        if illustrationName == "aperture" {
+            drawAperture(openness: illustrationState.apertureOpenness, in: graphicsContext)
+            return
+        }
+        guard let layers = ScreenDrawingIllustrations.layersByIllustrationName[illustrationName],
+              let layerPaths = ScreenDrawingIllustrations.parsedPathsByIllustrationName[illustrationName] else { return }
+        for (layer, layerPath) in zip(layers, layerPaths) {
+            guard let layerPath else { continue }
+            var layerContext = graphicsContext
+            layerContext.opacity *= layer.opacity
+            if let strokeHex = layer.strokeHex {
+                layerContext.stroke(
+                    layerPath,
+                    with: .color(Color(hex: strokeHex)),
+                    style: StrokeStyle(lineWidth: layer.lineWidth, lineCap: .round, lineJoin: .round)
+                )
+                continue
+            }
+            guard let fillHex = layer.fillHex else { continue }
+            if layer.castsShadow {
+                layerContext.addFilter(.shadow(color: Color(hex: "#1B2A4A").opacity(0.22), radius: 2.2, x: 0, y: 2))
+            }
+            if let fillBottomHex = layer.fillBottomHex {
+                let layerBounds = layerPath.boundingRect
+                layerContext.fill(layerPath, with: .linearGradient(
+                    Gradient(colors: [Color(hex: fillHex), Color(hex: fillBottomHex)]),
+                    startPoint: CGPoint(x: layerBounds.midX, y: layerBounds.minY),
+                    endPoint: CGPoint(x: layerBounds.midX, y: layerBounds.maxY)
+                ))
+            } else {
+                layerContext.fill(layerPath, with: .color(Color(hex: fillHex)))
+            }
+        }
+        if illustrationName == "photo", illustrationState.photoDarkness > 0 {
+            var darkeningContext = graphicsContext
+            darkeningContext.opacity *= Double(illustrationState.photoDarkness)
+            darkeningContext.fill(
+                Path(ScreenDrawingIllustrations.photoPictureArea),
+                with: .color(Color(hex: ScreenDrawingIllustrations.photoDarkeningHex))
+            )
+        }
+    }
+
+    /// The lens's aperture: a navy disc, every other blade a step lighter,
+    /// thin blade edges in a pinwheel, and the cream opening, sized by how
+    /// open it is.
+    private func drawAperture(openness: CGFloat, in graphicsContext: GraphicsContext) {
+        let apertureGeometry = ScreenDrawingApertureGeometry(openness: openness)
+        let center = ScreenDrawingApertureGeometry.center
+        let rimRadius = ScreenDrawingApertureGeometry.rimRadius
+        let rimRect = CGRect(x: center.x - rimRadius, y: center.y - rimRadius, width: rimRadius * 2, height: rimRadius * 2)
+        graphicsContext.fill(Path(ellipseIn: rimRect), with: .color(Color(hex: ScreenDrawingIllustrations.apertureBodyHex)))
+        for bladeOutline in apertureGeometry.lighterBladeOutlines {
+            var bladePath = Path()
+            bladePath.addLines(bladeOutline)
+            bladePath.closeSubpath()
+            graphicsContext.fill(bladePath, with: .color(Color(hex: ScreenDrawingIllustrations.apertureLighterBladeHex)))
+        }
+        for bladeEdge in apertureGeometry.bladeEdges {
+            var edgePath = Path()
+            edgePath.move(to: bladeEdge.start)
+            edgePath.addLine(to: bladeEdge.end)
+            graphicsContext.stroke(
+                edgePath,
+                with: .color(Color(hex: ScreenDrawingIllustrations.apertureBladeEdgeHex).opacity(0.9)),
+                style: StrokeStyle(lineWidth: 1.1, lineCap: .round)
+            )
+        }
+        var openingPath = Path()
+        openingPath.addLines(apertureGeometry.openingCorners)
+        openingPath.closeSubpath()
+        graphicsContext.fill(openingPath, with: .color(Color(hex: ScreenDrawingIllustrations.apertureOpeningHex)))
+        graphicsContext.stroke(
+            Path(ellipseIn: rimRect),
+            with: .color(Color(hex: ScreenDrawingIllustrations.apertureRimHex)),
+            lineWidth: 1.4
+        )
     }
 
     // MARK: - Charts, Tables And Formulas

@@ -337,19 +337,19 @@ nonisolated enum ScreenDrawingBoardIcons {
         "clock": "clock.fill", "time": "clock.fill", "calendar": "calendar",
         "bolt": "bolt.fill", "fast": "bolt.fill", "power": "bolt.fill", "battery": "battery.100",
         "chart": "chart.bar.fill", "graph": "chart.line.uptrend.xyaxis", "search": "magnifyingglass",
-        "image": "photo.fill", "photo": "photo.fill", "video": "play.rectangle.fill", "music": "music.note",
+        "image": "photo.fill", "photo": "photo.fill", "picture": "photo.fill", "landscape": "photo.fill", "mountain": "photo.fill", "video": "play.rectangle.fill", "music": "music.note",
         "brain": "brain.head.profile", "ai": "sparkles", "idea": "lightbulb.fill", "book": "book.fill",
         "home": "house.fill", "house": "house.fill", "location": "mappin.and.ellipse", "map": "map.fill",
         "check": "checkmark.circle.fill", "warning": "exclamationmark.triangle.fill", "error": "xmark.octagon.fill",
         "download": "arrow.down.circle.fill", "upload": "arrow.up.circle.fill", "sync": "arrow.triangle.2.circlepath",
         "printer": "printer.fill", "camera": "camera.fill", "mic": "mic.fill", "speaker": "speaker.wave.2.fill",
         "sun": "sun.max.fill", "light": "sun.max.fill", "sunlight": "sun.max.fill", "day": "sun.max.fill",
-        "bulb": "lightbulb.fill", "lamp": "lightbulb.fill", "moon": "moon.fill", "night": "moon.fill", "star": "star.fill",
+        "bulb": "lightbulb.fill", "lightbulb": "lightbulb.fill", "lamp": "lightbulb.fill", "moon": "moon.fill", "night": "moon.fill", "star": "star.fill",
         "aperture": "camera.aperture", "lens": "camera.aperture", "shutter": "camera.aperture", "eye": "eye.fill", "see": "eye.fill",
         "water": "drop.fill", "drop": "drop.fill", "rain": "cloud.rain.fill", "snow": "snowflake", "wind": "wind",
         "leaf": "leaf.fill", "plant": "leaf.fill", "tree": "tree.fill", "flower": "camera.macro",
         "fire": "flame.fill", "heat": "flame.fill", "flame": "flame.fill", "energy": "bolt.fill",
-        "heart": "heart.fill", "love": "heart.fill", "health": "heart.fill", "bird": "bird.fill", "fish": "fish.fill", "animal": "pawprint.fill",
+        "heart": "heart.fill", "love": "heart.fill", "health": "heart.fill", "bird": "bird.fill", "heron": "bird.fill", "fish": "fish.fill", "animal": "pawprint.fill",
         "earth": "globe.americas.fill", "world": "globe.americas.fill", "planet": "globe.americas.fill",
         "atom": "atom", "science": "atom", "lab": "flask.fill", "flask": "flask.fill", "temperature": "thermometer.medium",
         "car": "car.fill", "plane": "airplane", "train": "tram.fill", "bike": "bicycle", "truck": "box.truck.fill", "package": "shippingbox.fill", "box": "shippingbox.fill",
@@ -388,7 +388,7 @@ nonisolated enum ScreenDrawingBoardIcons {
 nonisolated enum ScreenDrawingBoardPictureNode {
 
     /// The picture's size on a full-size board, in board units.
-    static let pictureSizeInUnits: CGFloat = 64
+    static let pictureSizeInUnits: CGFloat = 84
     /// Space between the picture and its name.
     static let nameGapInUnits: CGFloat = 8
 

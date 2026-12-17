@@ -77,13 +77,13 @@ struct ScreenDrawingRichDiagramTests {
         let withoutIcon = ScreenDrawingBoardDiagramLayout.boxFrameInBoardUnits(text: "dns server here", cell: cell, columnCount: 3, rowCount: 2)
         let withIcon = ScreenDrawingBoardDiagramLayout.boxFrameInBoardUnits(text: "dns server here", cell: cell, columnCount: 3, rowCount: 2, hasIcon: true)
         #expect(withoutIcon.height == 44)
-        // 15 letters on one line (16 fit): 15 x 9 + 16 wide; the 64 unit
+        // 15 letters on one line (16 fit): 15 x 9 + 16 wide; the 84 unit
         // picture, an 8 unit gap, one 21 unit line and 6 to spare tall.
-        #expect(withIcon == CGRect(x: 100 - 75.5, y: 90 - 49.5, width: 151, height: 99))
+        #expect(withIcon == CGRect(x: 100 - 75.5, y: 90 - 59.5, width: 151, height: 119))
         // A decision keeps its diamond even with an icon.
         let decision = ScreenDrawingBoardDiagramLayout.boxFrameInBoardUnits(text: "ok?", cell: cell, columnCount: 3, rowCount: 2, hasIcon: true, style: .diamond)
         #expect(!ScreenDrawingBoardPictureNode.isPicture(style: .diamond, hasIcon: true))
-        #expect(decision.height != 99)
+        #expect(decision.height != 119)
     }
 
     @Test func aPictureShrinksToFitAShortCell() {
