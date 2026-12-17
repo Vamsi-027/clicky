@@ -79,6 +79,11 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
     /// corner, and (when there is room in the legend) a row in the legend
     /// card at `legendRowRect` with the same number and `text`.
     case callout(rect: CGRect, number: Int, text: String, legendRowRect: CGRect?)
+    /// ask("..."): the question in a navy pill above a whiteboard card.
+    case questionPill(rect: CGRect, text: String)
+    /// The soft, blurred copy of the screen behind a whiteboard card
+    /// (`ScreenDrawingBoardBackdrop`), kept in the zoom picture store.
+    case boardBackdrop(rect: CGRect, pictureIdentifier: Int)
 
     /// The same shape in a display overlay's view coordinates (top-left
     /// origin of that display).
@@ -149,6 +154,10 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return .zoom(sourceRect: viewRect(sourceRect), lensRect: viewRect(lensRect), pictureIdentifier: pictureIdentifier, label: label)
         case .callout(let rect, let number, let text, let legendRowRect):
             return .callout(rect: viewRect(rect), number: number, text: text, legendRowRect: legendRowRect.map(viewRect))
+        case .questionPill(let rect, let text):
+            return .questionPill(rect: viewRect(rect), text: text)
+        case .boardBackdrop(let rect, let pictureIdentifier):
+            return .boardBackdrop(rect: viewRect(rect), pictureIdentifier: pictureIdentifier)
         }
     }
 
@@ -219,6 +228,10 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return .zoom(sourceRect: movedRect(sourceRect), lensRect: lensRect, pictureIdentifier: pictureIdentifier, label: label)
         case .callout(let rect, let number, let text, let legendRowRect):
             return .callout(rect: movedRect(rect), number: number, text: text, legendRowRect: legendRowRect)
+        case .questionPill(let rect, let text):
+            return .questionPill(rect: movedRect(rect), text: text)
+        case .boardBackdrop(let rect, let pictureIdentifier):
+            return .boardBackdrop(rect: movedRect(rect), pictureIdentifier: pictureIdentifier)
         }
     }
 
@@ -281,6 +294,10 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return label.map { "zoomed in on \"\($0)\"" } ?? "zoomed in on something small"
         case .callout(_, let number, let text, _):
             return "callout \(number): \"\(text.prefix(40))\""
+        case .questionPill(_, let text):
+            return "asked \"\(text.prefix(60))\" above the board"
+        case .boardBackdrop:
+            return "softened the screen behind the board"
         }
     }
 
@@ -349,6 +366,10 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
         case .callout(let rect, _, _, let legendRowRect):
             let calloutBounds = rect.insetBy(dx: -20, dy: -20)
             return legendRowRect.map { calloutBounds.union($0.insetBy(dx: -8, dy: -8)) } ?? calloutBounds
+        case .questionPill(let rect, _):
+            return rect.insetBy(dx: -24, dy: -12)
+        case .boardBackdrop(let rect, _):
+            return rect
         }
     }
 
@@ -384,6 +405,16 @@ nonisolated struct ScreenDrawingMark: Identifiable, Sendable {
     /// looked like before, faded out while the new one comes in.
     var shapeBeforeChange: ScreenDrawingMarkShape? = nil
     var changeStartDate: Date? = nil
+    /// On a whiteboard: the board's drawing area (AppKit), so the mark moves
+    /// with the board's camera and pans with a page turn.
+    var boardContentRect: CGRect? = nil
+    /// A thing on a turned page: slides in from the right as it arrives.
+    var slidesInWithPageTurn = false
+    /// The question pill and the soft scene behind the card stay through a
+    /// page turn.
+    var staysThroughPageTurns = false
+    /// Set when a page turn fades this mark: it pans off to the left too.
+    var slidesAwayWhileErasing = false
 
     var revealEndDate: Date {
         drawStartDate.addingTimeInterval(revealDurationInSeconds)
@@ -406,6 +437,9 @@ final class ScreenDrawingCanvas: ObservableObject {
     @Published private(set) var isAnimating = false
     /// Set while the drawing fades away.
     @Published private(set) var erasingStartDate: Date?
+    /// Every whiteboard camera move (zoom("lens"), zoomOut()) since the
+    /// drawing started, oldest first.
+    @Published private(set) var boardCameraMoves: [ScreenDrawingBoardCameraMove] = []
 
     static let eraseDurationInSeconds: TimeInterval = 0.45
     /// Marks erase themselves this long after the last one finished drawing
@@ -451,7 +485,10 @@ final class ScreenDrawingCanvas: ObservableObject {
         drawStartDate: Date,
         revealDurationInSeconds: TimeInterval,
         inkColor: ScreenDrawingInkColor = .blue,
-        markIdentifier: String? = nil
+        markIdentifier: String? = nil,
+        boardContentRect: CGRect? = nil,
+        slidesInWithPageTurn: Bool = false,
+        staysThroughPageTurns: Bool = false
     ) {
         // A new mark while the old drawing is fading: drop the old one now.
         if erasingStartDate != nil {
@@ -466,7 +503,10 @@ final class ScreenDrawingCanvas: ObservableObject {
             revealDurationInSeconds: revealDurationInSeconds,
             wobbleSeed: UInt64(nextMarkIdentifier) &* 2_654_435_761 &+ UInt64(Date().timeIntervalSince1970 * 1000),
             inkColor: inkColor,
-            markIdentifier: markIdentifier
+            markIdentifier: markIdentifier,
+            boardContentRect: boardContentRect,
+            slidesInWithPageTurn: slidesInWithPageTurn,
+            staysThroughPageTurns: staysThroughPageTurns
         ))
         // Links' dashes keep flowing while the drawing is up, so the
         // overlay keeps redrawing (an erase sets its own end).
@@ -474,7 +514,10 @@ final class ScreenDrawingCanvas: ObservableObject {
             if case .link = mark.shape { return true }
             return false
         }
-        let lastRevealEndDate = marks.map(\.revealEndDate).max() ?? Date()
+        var lastRevealEndDate = marks.map(\.revealEndDate).max() ?? Date()
+        if slidesInWithPageTurn {
+            lastRevealEndDate = max(lastRevealEndDate, drawStartDate.addingTimeInterval(ScreenDrawingBoardPagePan.slideInDurationInSeconds))
+        }
         if hasFlowingLinks {
             flowingLinksAnimationEndDate = Date().addingTimeInterval(60)
         }
@@ -504,12 +547,19 @@ final class ScreenDrawingCanvas: ObservableObject {
     /// scheduled to start later. Used when a page tour scrolls on: the old
     /// marks belong to the part of the page scrolling away, the queued ones
     /// to the part arriving.
-    func eraseMarksAlreadyStarted() {
+    /// With `slidingBoardContentAway` (a lesson turning its page), the
+    /// board's things pan off to the left as they fade, and the question
+    /// pill and the soft scene behind the card stay.
+    func eraseMarksAlreadyStarted(slidingBoardContentAway: Bool = false) {
         let eraseStartDate = Date()
         var didFindMark = false
         for markIndex in marks.indices where marks[markIndex].drawStartDate <= eraseStartDate
             && marks[markIndex].individualErasingStartDate == nil {
+            if slidingBoardContentAway && marks[markIndex].staysThroughPageTurns {
+                continue
+            }
             marks[markIndex].individualErasingStartDate = eraseStartDate
+            marks[markIndex].slidesAwayWhileErasing = slidingBoardContentAway && marks[markIndex].boardContentRect != nil
             didFindMark = true
         }
         guard didFindMark else { return }
@@ -584,7 +634,10 @@ final class ScreenDrawingCanvas: ObservableObject {
             markIdentifier: oldMark.markIdentifier,
             individualErasingStartDate: nil,
             shapeBeforeChange: oldMark.shape,
-            changeStartDate: changeStartDate
+            changeStartDate: changeStartDate,
+            boardContentRect: oldMark.boardContentRect,
+            slidesInWithPageTurn: oldMark.slidesInWithPageTurn,
+            staysThroughPageTurns: oldMark.staysThroughPageTurns
         )
         animateUntil(max(
             changeStartDate.addingTimeInterval(ScreenDrawingBoardChangeTiming.durationInSeconds),
@@ -594,12 +647,34 @@ final class ScreenDrawingCanvas: ObservableObject {
         return true
     }
 
+    /// Pushes the board's camera into `targetRect` (AppKit), or pulls it
+    /// back to the whole board when nil, easing over 0.9 s from wherever it is.
+    func moveBoardCamera(boardContentRect: CGRect, toTargetRect targetRect: CGRect?) {
+        let moveStartDate = Date()
+        let movesOnThisBoard = boardCameraMoves.filter { $0.boardContentRect == boardContentRect }
+        // Pulling back when the camera is already on the whole board does nothing.
+        if targetRect == nil, movesOnThisBoard.last?.targetRect == nil {
+            return
+        }
+        boardCameraMoves.append(ScreenDrawingBoardCameraMove(
+            boardContentRect: boardContentRect,
+            targetRect: targetRect,
+            startDate: moveStartDate
+        ))
+        animateUntil(max(
+            moveStartDate.addingTimeInterval(ScreenDrawingBoardCamera.moveDurationInSeconds),
+            marks.map(\.revealEndDate).max() ?? moveStartDate
+        ))
+        scheduleAutomaticErase()
+    }
+
     func removeAllMarksNow() {
         automaticEraseTask?.cancel()
         finishErasingTask?.cancel()
         screenChangeWatchTask?.cancel()
         screenChangeWatchTask = nil
         marks.removeAll()
+        boardCameraMoves.removeAll()
         erasingStartDate = nil
         flowingLinksAnimationEndDate = nil
         keepsMarksUntilErased = false
@@ -780,7 +855,8 @@ nonisolated enum ScreenDrawingMarkPathBuilder {
             return path
         case .callout(let rect, _, _, _):
             return Path(roundedRect: rect.insetBy(dx: -4, dy: -4), cornerRadius: 8, style: .continuous)
-        case .label, .stepNumber, .write, .sticky, .spotlight, .board, .flowDot, .boxGlow, .chart, .table, .formula, .stepList:
+        case .label, .stepNumber, .write, .sticky, .spotlight, .board, .flowDot, .boxGlow, .chart, .table, .formula, .stepList,
+             .questionPill, .boardBackdrop:
             return nil
         }
     }
@@ -1273,10 +1349,14 @@ struct ScreenDrawingMarksView: View {
                 // Spotlights first, so the dimming sits under every other
                 // mark, then whiteboard cards, so their marks sit on them,
                 // then groups, so their boxes sit inside them.
-                let marksInDrawingOrder = screenDrawingCanvas.marks.filter { Self.isSpotlight($0.shape) }
+                // The soft scene behind a card goes under everything.
+                let marksInDrawingOrder = screenDrawingCanvas.marks.filter { Self.isBackdrop($0.shape) }
+                    + screenDrawingCanvas.marks.filter { Self.isSpotlight($0.shape) }
                     + screenDrawingCanvas.marks.filter { Self.isBoard($0.shape) }
                     + screenDrawingCanvas.marks.filter { Self.isGroup($0.shape) }
-                    + screenDrawingCanvas.marks.filter { !Self.isSpotlight($0.shape) && !Self.isBoard($0.shape) && !Self.isGroup($0.shape) }
+                    + screenDrawingCanvas.marks.filter {
+                        !Self.isBackdrop($0.shape) && !Self.isSpotlight($0.shape) && !Self.isBoard($0.shape) && !Self.isGroup($0.shape)
+                    }
 
                 for mark in marksInDrawingOrder {
                     let revealProgress = mark.revealProgress(at: drawingDate)
@@ -1288,6 +1368,18 @@ struct ScreenDrawingMarksView: View {
 
                     var markContext = graphicsContext
                     markContext.opacity *= markOpacity
+
+                    // On a whiteboard: the page pans and the camera pushes
+                    // in, both inside the card.
+                    if let boardContentRect = mark.boardContentRect {
+                        applyBoardScene(
+                            boardContentRect: boardContentRect,
+                            mark: mark,
+                            viewShape: viewShape,
+                            drawingDate: drawingDate,
+                            to: &markContext
+                        )
+                    }
 
                     // A box changing in place: the old one fades out while
                     // the new one pops in and is written in again.
@@ -1343,6 +1435,101 @@ struct ScreenDrawingMarksView: View {
             return true
         }
         return false
+    }
+
+    private static func isBackdrop(_ markShape: ScreenDrawingMarkShape) -> Bool {
+        if case .boardBackdrop = markShape {
+            return true
+        }
+        return false
+    }
+
+    private static func viewRect(_ appKitRect: CGRect, screenFrame: CGRect) -> CGRect {
+        CGRect(
+            x: appKitRect.minX - screenFrame.minX,
+            y: screenFrame.maxY - appKitRect.maxY,
+            width: appKitRect.width,
+            height: appKitRect.height
+        )
+    }
+
+    /// The box a mark is about, for telling whether the camera is on it.
+    private static func cameraTargetRect(of viewShape: ScreenDrawingMarkShape) -> CGRect? {
+        switch viewShape {
+        case .node(let rect, _, _, _, _), .boxGlow(let rect):
+            return rect
+        default:
+            return nil
+        }
+    }
+
+    /// Moves a whiteboard mark with its board: a page turn pans it (off to
+    /// the left while the old page fades, in from the right on the new
+    /// page), and the camera scales the board around the box it pushed
+    /// into, blurring and fading everything else. Both stay inside the
+    /// card, below its title.
+    private func applyBoardScene(
+        boardContentRect: CGRect,
+        mark: ScreenDrawingMark,
+        viewShape: ScreenDrawingMarkShape,
+        drawingDate: Date,
+        to markContext: inout GraphicsContext
+    ) {
+        let viewBoardContentRect = Self.viewRect(boardContentRect, screenFrame: screenFrame)
+
+        var pageTurnOffset: CGFloat = 0
+        if mark.slidesAwayWhileErasing, let erasingStartDate = mark.individualErasingStartDate {
+            pageTurnOffset = ScreenDrawingBoardPagePan.outgoingOffset(
+                secondsSinceTurn: drawingDate.timeIntervalSince(erasingStartDate),
+                eraseDurationInSeconds: ScreenDrawingCanvas.eraseDurationInSeconds,
+                boardWidth: viewBoardContentRect.width
+            )
+        } else if mark.slidesInWithPageTurn {
+            let incoming = ScreenDrawingBoardPagePan.incoming(
+                secondsSinceStart: drawingDate.timeIntervalSince(mark.drawStartDate),
+                boardWidth: viewBoardContentRect.width
+            )
+            pageTurnOffset = incoming.offset
+            markContext.opacity *= incoming.opacity
+        }
+
+        let cameraMovesOnThisBoard = screenDrawingCanvas.boardCameraMoves
+            .filter { $0.boardContentRect == boardContentRect }
+            .map { cameraMove in
+                ScreenDrawingBoardCameraMove(
+                    boardContentRect: viewBoardContentRect,
+                    targetRect: cameraMove.targetRect.map { Self.viewRect($0, screenFrame: screenFrame) },
+                    startDate: cameraMove.startDate
+                )
+            }
+        let cameraShot: ScreenDrawingBoardCameraShot? = cameraMovesOnThisBoard.isEmpty
+            ? nil
+            : ScreenDrawingBoardCamera.shot(at: drawingDate, moves: cameraMovesOnThisBoard, boardContentRect: viewBoardContentRect)
+        let isPushedIn = cameraShot?.isPushedIn == true
+        guard abs(pageTurnOffset) > 0.5 || isPushedIn else { return }
+
+        // Inside the card only, so nothing slides or zooms over its edge
+        // or its title.
+        let cardPadding = ScreenDrawingBoard.cardPaddingInPoints
+        let insideCardRect = CGRect(
+            x: viewBoardContentRect.minX - cardPadding + 2,
+            y: viewBoardContentRect.minY - 6,
+            width: viewBoardContentRect.width + (cardPadding - 2) * 2,
+            height: viewBoardContentRect.height + 6 + cardPadding - 2
+        )
+        markContext.clip(to: Path(roundedRect: insideCardRect, cornerRadius: 14, style: .continuous))
+        if abs(pageTurnOffset) > 0.5 {
+            markContext.translateBy(x: pageTurnOffset, y: 0)
+        }
+        guard let cameraShot, isPushedIn else { return }
+        markContext.translateBy(x: viewBoardContentRect.midX, y: viewBoardContentRect.midY)
+        markContext.scaleBy(x: cameraShot.scale, y: cameraShot.scale)
+        markContext.translateBy(x: -cameraShot.focusPoint.x, y: -cameraShot.focusPoint.y)
+        if !ScreenDrawingBoardCamera.isCameraTarget(markRect: Self.cameraTargetRect(of: viewShape), targetRect: cameraShot.targetRect) {
+            let closeness = cameraShot.closeness
+            markContext.opacity *= 1 - ScreenDrawingBoardCamera.backgroundFadeAmount * Double(closeness)
+            markContext.addFilter(.blur(radius: ScreenDrawingBoardCamera.backgroundBlurRadiusInPoints * closeness))
+        }
     }
 
     private static func isGroup(_ markShape: ScreenDrawingMarkShape) -> Bool {
@@ -1757,10 +1944,62 @@ struct ScreenDrawingMarksView: View {
                 )
             }
 
+        case .questionPill(let rect, let text):
+            drawQuestionPill(rect: rect, text: text, revealProgress: revealProgress, in: graphicsContext)
+
+        case .boardBackdrop(let rect, let pictureIdentifier):
+            guard let softScenePicture = ScreenDrawingZoomPictureStore.picture(forIdentifier: pictureIdentifier) else { return }
+            var backdropContext = graphicsContext
+            backdropContext.opacity *= ScreenDrawingSceneEasing.easeOut(revealProgress)
+            backdropContext.draw(Image(decorative: softScenePicture, scale: 1).interpolation(.medium), in: rect)
+
         case .pointRing, .highlight, .underline, .check, .cross:
             return
         }
     }
+
+    /// The question above a whiteboard: a navy pill opens from the middle,
+    /// then the words are written in from left to right.
+    private func drawQuestionPill(rect: CGRect, text: String, revealProgress: Double, in graphicsContext: GraphicsContext) {
+        let sidePadding = ScreenDrawingQuestionPillLayout.sidePaddingInPoints
+        let resolvedQuestion = graphicsContext.resolve(
+            Text(text)
+                .font(ClickyFonts.display(size: ScreenDrawingQuestionPillLayout.fontSize))
+                .foregroundColor(.white)
+        )
+        let questionSize = resolvedQuestion.measure(in: CGSize(width: max(40, rect.width - sidePadding * 2), height: rect.height))
+        let fullPillWidth = min(rect.width, questionSize.width + sidePadding * 2)
+        let openProgress = ScreenDrawingSceneEasing.easeOut(min(1, revealProgress / 0.3))
+        let currentPillWidth = max(rect.height, fullPillWidth * CGFloat(openProgress))
+        let pillRect = CGRect(x: rect.midX - currentPillWidth / 2, y: rect.minY, width: currentPillWidth, height: rect.height)
+        let pillPath = Path(roundedRect: pillRect, cornerRadius: rect.height / 2, style: .continuous)
+
+        var pillContext = graphicsContext
+        pillContext.opacity *= min(1, revealProgress * 5)
+        pillContext.drawLayer { shadowContext in
+            shadowContext.addFilter(.shadow(color: .black.opacity(0.2), radius: 10, x: 0, y: 4))
+            shadowContext.fill(pillPath, with: .color(Self.questionPillColor))
+        }
+
+        let writeProgress = max(0, min(1, (revealProgress - 0.3) / 0.7))
+        guard writeProgress > 0 else { return }
+        let questionRect = CGRect(
+            x: rect.midX - questionSize.width / 2,
+            y: rect.midY - questionSize.height / 2,
+            width: questionSize.width,
+            height: questionSize.height
+        )
+        var questionContext = pillContext
+        questionContext.clip(to: Path(CGRect(
+            x: questionRect.minX - 2,
+            y: questionRect.minY - 4,
+            width: (questionRect.width + 4) * CGFloat(writeProgress),
+            height: questionRect.height + 8
+        )))
+        questionContext.draw(resolvedQuestion, in: questionRect)
+    }
+
+    private static let questionPillColor = Color(hex: "#0E1C36")
 
     // MARK: - Zoom And Callouts
 
@@ -1947,12 +2186,18 @@ struct ScreenDrawingMarksView: View {
         let pictureNodeParts = ScreenDrawingBoardPictureNode.parts(of: rect, nameHeight: nameSize.height, gap: 6)
 
         // A moving picture changing in place stays fully drawn while it
-        // changes; otherwise the picture pops in first.
-        let pictureProgress = pictureMorph == nil ? min(1, revealProgress / 0.55) : 1
-        let easedPictureProgress = 1 - pow(1 - pictureProgress, 3)
+        // changes; otherwise the picture builds up first, layer by layer.
+        let pictureProgress = pictureMorph == nil ? min(1, revealProgress / ScreenDrawingPictureBuild.pictureShareOfReveal) : 1
+        let easedPictureProgress = ScreenDrawingSceneEasing.easeOut(pictureProgress)
         let popScale = CGFloat(0.7 + 0.3 * easedPictureProgress)
-        if pictureProgress > 0, let illustrationName = ScreenDrawingIllustrations.illustrationName(forSymbolName: symbolName) {
-            // The detailed flat picture, like the launch video's explainer.
+        var heroIllustrationName: String?
+        if case .symbol(let pictureSymbolName) = ScreenDrawingPictureReference(storedName: symbolName) {
+            heroIllustrationName = ScreenDrawingIllustrations.illustrationName(forSymbolName: pictureSymbolName)
+        }
+        let pictureArt = ScreenDrawingPictureLookup.art(forStoredName: symbolName)
+        if pictureProgress > 0, heroIllustrationName == "aperture" || pictureArt != nil {
+            // The detailed flat picture, like the launch video's explainer:
+            // a hand-made one, one from the library or one the model drew.
             var illustrationState = ScreenDrawingIllustrations.state(forNodeText: text, look: look)
             if let pictureMorph {
                 illustrationState = pictureMorph.stateBeforeChange.interpolated(
@@ -1961,15 +2206,24 @@ struct ScreenDrawingMarksView: View {
                 )
             }
             var pictureContext = graphicsContext
-            pictureContext.opacity *= min(1, pictureProgress * 1.6)
-            if !ScreenDrawingIllustrations.showsDimLookItself(illustrationName: illustrationName) {
+            let showsDimLookItself = heroIllustrationName.map { ScreenDrawingIllustrations.showsDimLookItself(illustrationName: $0) } ?? false
+            if !showsDimLookItself {
                 pictureContext.opacity *= look.pictureOpacity
             }
             pictureContext.translateBy(x: pictureNodeParts.picture.midX, y: pictureNodeParts.picture.midY)
-            let unitScale = pictureNodeParts.picture.width / 100 * popScale
+            let unitScale = pictureNodeParts.picture.width / 100
             pictureContext.scaleBy(x: unitScale, y: unitScale)
             pictureContext.translateBy(x: -50, y: -50)
-            drawIllustration(named: illustrationName, state: illustrationState, in: pictureContext)
+            if heroIllustrationName == "aperture" {
+                // The aperture is drawn from its geometry: it pops in whole.
+                pictureContext.opacity *= min(1, pictureProgress * 1.6)
+                pictureContext.translateBy(x: 50, y: 50)
+                pictureContext.scaleBy(x: popScale, y: popScale)
+                pictureContext.translateBy(x: -50, y: -50)
+                drawAperture(openness: illustrationState.apertureOpenness, in: pictureContext)
+            } else if let pictureArt {
+                drawPictureArt(pictureArt, state: illustrationState, buildProgress: pictureProgress, in: pictureContext)
+            }
         } else if pictureProgress > 0, NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) != nil {
             let pictureColor = ScreenDrawingBoardPictureNode.naturalColorHex(forSymbolName: symbolName).map { Color(hex: $0) }
                 ?? Self.boardPictureInkColor
@@ -2010,7 +2264,7 @@ struct ScreenDrawingMarksView: View {
                 height: oldNameSize.height
             ))
         }
-        let nameProgress = pictureMorph?.newNameProgress ?? max(0, min(1, (revealProgress - 0.45) / 0.55))
+        let nameProgress = pictureMorph?.newNameProgress ?? max(0, min(1, (revealProgress - 0.6) / 0.4))
         guard nameProgress > 0 else { return }
         let nameRect = CGRect(
             x: rect.midX - nameSize.width / 2,
@@ -2029,19 +2283,32 @@ struct ScreenDrawingMarksView: View {
     }
 
     /// One detailed picture in its 100x100 box (the context is already
-    /// moved and scaled there): the moving aperture, or the picture's
-    /// layers back to front, with the photo darkened by its state.
-    private func drawIllustration(named illustrationName: String, state illustrationState: ScreenDrawingIllustrationState, in graphicsContext: GraphicsContext) {
-        if illustrationName == "aperture" {
-            drawAperture(openness: illustrationState.apertureOpenness, in: graphicsContext)
-            return
-        }
-        guard let layers = ScreenDrawingIllustrations.layersByIllustrationName[illustrationName],
-              let layerPaths = ScreenDrawingIllustrations.parsedPathsByIllustrationName[illustrationName] else { return }
-        for (layer, layerPath) in zip(layers, layerPaths) {
-            guard let layerPath else { continue }
+    /// moved and scaled there): its layers back to front, each arriving a
+    /// beat after the one behind it (`ScreenDrawingPictureBuild`; a few
+    /// hand-made parts turn, drop or grow into place once), with the photo
+    /// darkened by its state.
+    private func drawPictureArt(
+        _ pictureArt: ScreenDrawingPictureArt,
+        state illustrationState: ScreenDrawingIllustrationState,
+        buildProgress: Double,
+        in graphicsContext: GraphicsContext
+    ) {
+        let layerCount = pictureArt.layers.count
+        for (layerIndex, layerAndPath) in zip(pictureArt.layers, pictureArt.layerPaths).enumerated() {
+            let layer = layerAndPath.0
+            guard let layerPath = layerAndPath.1 else { continue }
+            let layerProgress = buildProgress >= 1
+                ? 1
+                : ScreenDrawingPictureBuild.layerProgress(layerIndex: layerIndex, layerCount: layerCount, buildProgress: buildProgress)
+            guard layerProgress > 0 else { continue }
             var layerContext = graphicsContext
             layerContext.opacity *= layer.opacity
+            if layerProgress < 1 {
+                let partMotion = ScreenDrawingPictureBuild.partMotion(illustrationName: pictureArt.heroName, layerIndex: layerIndex)
+                let arrival = ScreenDrawingPictureBuild.transform(for: partMotion, layerProgress: layerProgress)
+                layerContext.opacity *= arrival.opacity
+                layerContext.concatenate(arrival.transform)
+            }
             if let strokeHex = layer.strokeHex {
                 layerContext.stroke(
                     layerPath,
@@ -2054,20 +2321,21 @@ struct ScreenDrawingMarksView: View {
             if layer.castsShadow {
                 layerContext.addFilter(.shadow(color: Color(hex: "#1B2A4A").opacity(0.22), radius: 2.2, x: 0, y: 2))
             }
+            let fillStyle = FillStyle(eoFill: layer.usesEvenOddFill)
             if let fillBottomHex = layer.fillBottomHex {
                 let layerBounds = layerPath.boundingRect
                 layerContext.fill(layerPath, with: .linearGradient(
                     Gradient(colors: [Color(hex: fillHex), Color(hex: fillBottomHex)]),
                     startPoint: CGPoint(x: layerBounds.midX, y: layerBounds.minY),
                     endPoint: CGPoint(x: layerBounds.midX, y: layerBounds.maxY)
-                ))
+                ), style: fillStyle)
             } else {
-                layerContext.fill(layerPath, with: .color(Color(hex: fillHex)))
+                layerContext.fill(layerPath, with: .color(Color(hex: fillHex)), style: fillStyle)
             }
         }
-        if illustrationName == "photo", illustrationState.photoDarkness > 0 {
+        if pictureArt.heroName == "photo", illustrationState.photoDarkness > 0 {
             var darkeningContext = graphicsContext
-            darkeningContext.opacity *= Double(illustrationState.photoDarkness)
+            darkeningContext.opacity *= Double(illustrationState.photoDarkness) * min(1, buildProgress * 1.5)
             darkeningContext.fill(
                 Path(ScreenDrawingIllustrations.photoPictureArea),
                 with: .color(Color(hex: ScreenDrawingIllustrations.photoDarkeningHex))

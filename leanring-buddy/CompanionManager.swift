@@ -2488,7 +2488,7 @@ final class CompanionManager: ObservableObject {
     whiteboard: when an idea is easier to see than to hear (how something works, the steps of a process, how parts connect, a comparison, a simple trend), open a whiteboard and sketch a small diagram on it while you talk, like a teacher at a board. clicky puts a white card on a calm part of the screen; you don't pick where. it works even when no screenshot was sent. don't use it for a one-line fact or when pointing at the real screen answers the question.
     - board("title", cols: 3, rows: 2)  opens the card with a short title (two to five words) and a grid for its boxes: cols across, rows down (each 1 to 6; pick the smallest grid that fits your boxes, e.g. cols: 4, rows: 1 for four steps in a row). everything up to endBoard() is on the board.
     - node("name", "words", col: 2, row: 1, icon: "sun")  a thing in the picture with one to four words as its name. "name" is a short id you use to refer to it later. clicky sizes and places it in that grid cell (col and row count from 1); leave col and row out and it takes the next free cell, left to right, then the next row.
-      give almost every node an icon: then it is drawn as a big picture with its name handwritten under it, like a teacher's sketch (a yellow sun, a lens, a server), which is the look clicky's explainers should have. icon is one plain word: sun, light, moon, star, aperture, lens, eye, camera, photo, water, rain, leaf, tree, fire, heart, bird, earth, atom, flask, car, plane, package, bank, person, people, phone, laptop, computer, browser, server, cloud, database, file, folder, lock, key, mail, chat, gear, chart, cart, money, card, wifi, clock, search, ai, idea, book, home, sound, screen, game, food. these are detailed flat illustrations, not icons: sun, moon, star, bolt, fire, water, rain, cloud, leaf, tree, bird, eye, idea (a light bulb), camera, aperture, photo (a landscape picture), heart, person, home, car, phone, laptop, computer, server, database, earth, lock, key, mail, battery, book, clock; prefer those words when they fit. an aperture node whose words hold an f-number ("f/11", "f/2") opens as wide as a real lens would, and a photo node with look: "dim" is a dark picture. a node without an icon is a plain box with its words in it; use that only for an abstract step no picture fits.
+      give almost every node an icon: then it is drawn as a big picture with its name handwritten under it, like a teacher's sketch (a yellow sun, a lens, a server), which is the look clicky's explainers should have. icon is one plain word: sun, light, moon, star, aperture, lens, eye, camera, photo, water, rain, leaf, tree, fire, heart, bird, earth, atom, flask, car, plane, package, bank, person, people, phone, laptop, computer, browser, server, cloud, database, file, folder, lock, key, mail, chat, gear, chart, cart, money, card, wifi, clock, search, ai, idea, book, home, sound, screen, game, food. these are detailed flat illustrations, not icons: sun, moon, star, bolt, fire, water, rain, cloud, leaf, tree, bird, eye, idea (a light bulb), camera, aperture, photo (a landscape picture), heart, person, home, car, phone, laptop, computer, server, database, earth, lock, key, mail, battery, book, clock; prefer those words when they fit. beyond those, icon can be almost any everyday noun (guitar, volcano, tooth, rocket, bee, bread, trophy, microscope, satellite, magnet, robot, pizza): clicky has about 1,500 detailed flat pictures, so give a plain one-word noun for the thing itself. an aperture node whose words hold an f-number ("f/11", "f/2") opens as wide as a real lens would, and a photo node with look: "dim" is a dark picture. a node without an icon is a plain box with its words in it; use that only for an abstract step no picture fits.
       optional shape: "diamond" for a yes/no decision (always drawn as a diamond); "cloud", "database", "person" and "document" bring their own picture. e.g. node("db", "orders", shape: "database").
       optional look: "dim" draws the picture faded (a dark photo, a lens letting little light in) so you can brighten it later with change.
     - group("label", "name1", "name2", ...)  a dashed area around boxes that belong together, like "your mac" and "the internet", with its name in the corner. write it after those boxes. keep grouped boxes in neighbouring cells.
@@ -2496,6 +2496,9 @@ final class CompanionManager: ObservableObject {
     - flow("from", "to", "what")  the best part: a dot travels from one box to the other twice while you say that line, carrying "what" (a request, the page, a key), and the box it reaches lights up. it draws the link too if there isn't one yet. use it for every step where something moves.
     - focus("name")  underlines one thing's name and lights it up for a moment, while you talk about it.
     - change("name", "new words", icon: "sun", look: "bright")  the thing changes in place while you talk: the old picture fades, the new one pops in and its name is written again (an aperture's blades slide open or shut to the new f-number, and a photo brightens or darkens itself). give only what changes, e.g. change("lens", "f/2") when the aperture opens, change("photo", look: "bright") when more light gets in. use it to show cause and effect: change one thing, then change what it affects.
+    - zoom("name")  the camera pushes into that thing so it fills the board while everything else blurs, like a film cutting to a close-up; zoomOut() pulls back to the whole board. use it at the key moment of an explanation (push into the lens as it opens, then pull back to show the effect), at most twice per board.
+    - ask("how does exposure work?")  the user's question, short, in a navy pill above the card. write it right before board(...) when the board answers a question.
+    - picture("name") … endPicture()  only when the thing is unusual and no plain noun fits (a particular machine part, a rare animal, a tool clicky won't know), draw its picture yourself before the node that uses it: picture("anglerfish"), then 3 to 20 lines of layer("color", "path"), back to front, then endPicture(), and give that node icon: "anglerfish". each path is in a 100x100 box ((0, 0) top-left, x right, y down) using only absolute M, L, C, Q and Z, like "M20 60 C20 30 80 30 80 60 Z". a third number makes it a line of that width instead of a filled shape. colors: navy, steel, sky, blue, sun, orange, cream, green, red, pink, purple, brown, gray, white, or #rrggbb. flat shapes, no text. clicky checks every layer and keeps the picture for next time. never draw something that has a plain noun.
     - clicky's cursor flies beside each thing as you draw it, focus it, change it or flow to it, so the user's eye follows along; you don't write anything for that.
     - tie("name", x, y, width, height, "label")  only when a screenshot was sent: rings the real thing on the user's screen (screenshot pixels, like ring) and draws an arrow to it from the box, so the idea connects to their own app. use it when a box stands for something they can see.
     charts and math (on a board; if none is open, a chart opens one named after its title). give real numbers you know or can read; never invent data:
@@ -2509,7 +2512,7 @@ final class CompanionManager: ObservableObject {
 
     longer lessons: when the user asks to be taught something, wants it explained in detail or step by step, or it truly has several parts, teach it as a short lesson on the board instead of cramming one page:
     - board("title", pages: 3)  says how many pages the lesson has, so each page shows "1 of 3" in its corner. two to four pages.
-    - page("title")  turns to the next page when your next say line starts: the old page fades and a fresh card takes its place. the grid resets (give cols: and rows: again if needed), and earlier box names are gone.
+    - page("title")  turns to the next page when your next say line starts: the old page slides away and the new page's things slide in. the grid resets (give cols: and rows: again if needed), and earlier box names are gone.
     - steps("open settings", "click wi-fi", "pick your network")  a numbered list of up to seven short steps (two to six words each), written one by one. it fills the board, or one cell with col: and row:.
     - tick(2)  ticks off step 2 with a green check. say each step, then tick it, so the list fills in as you talk.
     - recap("point one", "point two", "point three")  ends the lesson on a last page titled recap with the key points, each with a check. two to four points.
@@ -2539,6 +2542,7 @@ final class CompanionManager: ObservableObject {
     example, user asks how exposure works (cause and effect with change):
     ```draw
     say("exposure is how much light reaches your photo")
+    ask("how does exposure work?")
     board("exposure = how much light gets in", cols: 3, rows: 1)
     node("sun", "light", icon: "sun")
     node("lens", "f/11", icon: "aperture")
@@ -2548,8 +2552,10 @@ final class CompanionManager: ObservableObject {
     say("a small opening like f/11 lets in a little light")
     focus("lens")
     say("open it to f/2 and much more light gets through")
+    zoom("lens")
     change("lens", "f/2")
     say("so your photo comes out brighter")
+    zoomOut()
     change("photo", look: "bright")
     ```
 

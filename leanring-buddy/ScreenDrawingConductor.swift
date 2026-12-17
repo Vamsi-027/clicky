@@ -140,6 +140,14 @@ final class ScreenDrawingConductor {
         /// talking about (no bubble) while it is drawn, like in the launch
         /// video, instead of the pen waiting for a point(...) flight.
         var cursorRidesAlong = false
+        /// On a whiteboard: the board's drawing area, so the camera and a
+        /// page turn move this mark with the board.
+        var boardContentFrame: CGRect? = nil
+        /// A thing on a turned page: it slides in from the right.
+        var slidesInWithPageTurn = false
+        /// The question pill and the soft scene behind the card stay when
+        /// the lesson turns its page.
+        var staysThroughPageTurns = false
     }
 
     private let speechStream: any BuddySpeechStream
@@ -209,6 +217,16 @@ final class ScreenDrawingConductor {
     /// "from→to" for every link drawn on the open board, so flow(...)
     /// draws the link first only when there isn't one.
     private var linkedBoardBoxPairs: Set<String> = []
+    /// ask("...") written before board(...): shown when the board opens.
+    private var pendingQuestionText: String?
+    /// picture("heron") … endPicture(): the picture being written, its
+    /// checked layers, and how many layers failed the checks.
+    private var pictureBeingDrawn: (name: String, checkedLayers: [ScreenDrawingDrawnPicture.Layer], rejectedLayerCount: Int)?
+    /// Pictures the model drew in this reply (they win over the library).
+    private var drawnPictureNamesThisReply: Set<String> = []
+    /// The box the board's camera is pushed into (AppKit), so the cursor
+    /// rides beside things where they appear through the camera.
+    private var boardCameraTargetFrame: CGRect?
 
     /// Walkthrough: the control this reply's target(...) rings, which the
     /// user is asked to click next. The last target in a reply wins.
@@ -259,6 +277,9 @@ final class ScreenDrawingConductor {
         self.shouldPlayPenSounds = shouldPlayPenSounds
         self.scrollPageToPosition = scrollPageToPosition
         self.streamedReplySpeechFeeder = StreamedReplySpeechFeeder(speechStream: speechStream)
+        // The picture library is read once, in the background, before the
+        // first board needs it.
+        ScreenDrawingPictureLibrary.shared.preloadInBackground()
 
         // Lines are handled one at a time, in order, because placing a mark
         // can wait briefly on Accessibility (snapping).
@@ -300,6 +321,7 @@ final class ScreenDrawingConductor {
         scriptLineContinuation.finish()
         await scriptLineProcessingTask?.value
         guard !Task.isCancelled else { return "" }
+        finishDrawnPictureIfAny()
 
         // A script with marks but no say(...) at all: draw them now.
         if spokenLineBeats.isEmpty && !marksBeforeFirstSpokenLine.isEmpty {
@@ -363,7 +385,48 @@ final class ScreenDrawingConductor {
     }
 
     private func handleCommand(_ command: ScreenDrawingCommand, markOptions: ScreenDrawingMarkOptions) async {
+        // A picture the model forgot to close ends at the next other line.
         switch command {
+        case .pictureLayer, .pictureEnd:
+            break
+        default:
+            finishDrawnPictureIfAny()
+        }
+
+        switch command {
+        case .pictureStart(let pictureName):
+            pictureBeingDrawn = (pictureName, [], 0)
+        case .pictureLayer(let colorText, let pathData, let strokeWidth):
+            guard var currentPicture = pictureBeingDrawn else {
+                print("✏️ Screen drawing: layer(...) outside picture(...) was skipped")
+                return
+            }
+            if currentPicture.checkedLayers.count >= ScreenDrawingDrawnPictureRules.maximumLayerCount {
+                currentPicture.rejectedLayerCount += 1
+            } else if let checkedLayer = ScreenDrawingDrawnPictureRules.validatedLayer(
+                colorText: colorText,
+                pathData: pathData,
+                strokeWidth: strokeWidth
+            ) {
+                currentPicture.checkedLayers.append(checkedLayer)
+            } else {
+                currentPicture.rejectedLayerCount += 1
+            }
+            pictureBeingDrawn = currentPicture
+        case .pictureEnd:
+            finishDrawnPictureIfAny()
+        case .boardQuestion(let questionText):
+            let cleanedQuestion = ScreenDrawingQuestionPillLayout.cleanedQuestion(questionText)
+            guard !cleanedQuestion.isEmpty else { return }
+            if let activeBoardLayout {
+                addQuestionPill(cleanedQuestion, boardLayout: activeBoardLayout)
+            } else {
+                pendingQuestionText = cleanedQuestion
+            }
+        case .boardCameraPush(let boxName):
+            moveBoardCamera(intoBoxNamed: boxName)
+        case .boardCameraPullBack:
+            moveBoardCamera(intoBoxNamed: nil)
         case .say(let spokenText):
             startSpokenLine(spokenText)
         case .onScreen(let screenNumber):
@@ -467,6 +530,10 @@ final class ScreenDrawingConductor {
         )?.pageTourScrollPosition != nil
         placedMark.inkColor = markOptions.inkColor ?? Self.defaultInkColor(for: placedShape)
         placedMark.markIdentifier = markOptions.markIdentifier
+        if let activeBoardLayout, Self.movesWithBoardCamera(placedShape) {
+            placedMark.boardContentFrame = activeBoardLayout.drawingAreaFrame
+            placedMark.slidesInWithPageTurn = boardPageNumber > 1
+        }
         if case .clickTarget(_, _, _, _, let targetLabel) = command,
            case .ring(let targetRect, _) = placedShape {
             walkthroughClickTarget = WalkthroughClickTarget(
@@ -478,6 +545,116 @@ final class ScreenDrawingConductor {
         }
         markDescriptionsForModel.append(placedShape.descriptionForModel)
         addPlacedMark(placedMark)
+
+        // The question written before the board goes up with it.
+        if case .board = placedShape, let activeBoardLayout, let pendingQuestionText {
+            self.pendingQuestionText = nil
+            addQuestionPill(pendingQuestionText, boardLayout: activeBoardLayout)
+        }
+    }
+
+    /// Things drawn inside the board's drawing area move with its camera
+    /// and its page turns; the card itself, its question, the soft scene
+    /// behind it and a tie (which points out at the real screen) don't.
+    nonisolated static func movesWithBoardCamera(_ markShape: ScreenDrawingMarkShape) -> Bool {
+        switch markShape {
+        case .board, .questionPill, .boardBackdrop, .tie, .spotlight:
+            return false
+        default:
+            return true
+        }
+    }
+
+    /// ask("..."): the question in a navy pill above the open card.
+    private func addQuestionPill(_ questionText: String, boardLayout: ScreenDrawingBoardLayout) {
+        let pillShape = ScreenDrawingMarkShape.questionPill(
+            rect: ScreenDrawingQuestionPillLayout.frame(
+                forQuestion: questionText,
+                cardFrame: boardLayout.cardFrame,
+                displayFrame: boardLayout.displayFrame
+            ),
+            text: questionText
+        )
+        markDescriptionsForModel.append(pillShape.descriptionForModel)
+        var pillMark = PlacedMark(shape: pillShape, displayFrame: boardLayout.displayFrame, cursorTarget: nil, cursorLabel: nil)
+        pillMark.staysThroughPageTurns = true
+        addPlacedMark(pillMark)
+        print("✏️ Screen drawing: question pill \"\(questionText.prefix(40))\"")
+    }
+
+    /// zoom("lens") pushes the camera into that box when its turn in the
+    /// voice comes; zoomOut() (nil) pulls back to the whole board.
+    private func moveBoardCamera(intoBoxNamed boxName: String?) {
+        guard let activeBoardLayout else {
+            print("✏️ Screen drawing: a camera move outside a board was skipped")
+            return
+        }
+        var targetBoxFrame: CGRect?
+        if let boxName {
+            guard let targetBox = boardBoxFrame(named: boxName) else { return }
+            targetBoxFrame = targetBox.frame
+            markDescriptionsForModel.append("zoomed in on \"\(targetBox.name)\"")
+        } else {
+            markDescriptionsForModel.append("zoomed back out")
+        }
+        let boardContentFrame = activeBoardLayout.drawingAreaFrame
+        boardCameraTargetFrame = targetBoxFrame
+        addPlacedMark(PlacedMark(
+            shape: nil, displayFrame: .zero, cursorTarget: nil, cursorLabel: nil,
+            canvasActionAtStart: { screenDrawingCanvas in
+                screenDrawingCanvas.moveBoardCamera(boardContentRect: boardContentFrame, toTargetRect: targetBoxFrame)
+            },
+            // The next thing waits for the camera to arrive.
+            holdsFollowingMarksForSeconds: ScreenDrawingBoardCamera.moveDurationInSeconds * 0.6
+        ))
+        print("✏️ Screen drawing: camera \(boxName.map { "pushes into \"\($0)\"" } ?? "pulls back")")
+    }
+
+    /// Where a spot on the open board appears once the camera has moved
+    /// (unchanged when it isn't pushed in).
+    private func spotThroughBoardCamera(_ boardSpot: CGPoint) -> CGPoint {
+        guard let activeBoardLayout, let boardCameraTargetFrame else { return boardSpot }
+        let boardContentFrame = activeBoardLayout.drawingAreaFrame
+        let settledShot = ScreenDrawingBoardCamera.settledShot(
+            for: ScreenDrawingBoardCameraMove(boardContentRect: boardContentFrame, targetRect: boardCameraTargetFrame, startDate: Date()),
+            boardContentRect: boardContentFrame
+        )
+        return ScreenDrawingBoardCamera.pointThroughCamera(boardSpot, shot: settledShot, boardContentRect: boardContentFrame)
+    }
+
+    /// endPicture(): keeps the picture if enough of it passed the checks,
+    /// for this reply and later ones.
+    private func finishDrawnPictureIfAny() {
+        guard let finishedDrawing = pictureBeingDrawn else { return }
+        pictureBeingDrawn = nil
+        guard let drawnPicture = ScreenDrawingDrawnPictureRules.finishedPicture(
+            name: finishedDrawing.name,
+            checkedLayers: finishedDrawing.checkedLayers
+        ) else {
+            print("✏️ Screen drawing: drawn picture \"\(finishedDrawing.name)\" skipped (\(finishedDrawing.checkedLayers.count) good layers, \(finishedDrawing.rejectedLayerCount) failed the checks)")
+            return
+        }
+        ScreenDrawingDrawnPictureStore.shared.save(drawnPicture)
+        drawnPictureNamesThisReply.insert(drawnPicture.name)
+        print("✏️ Screen drawing: drew a picture \"\(drawnPicture.name)\" (\(drawnPicture.layers.count) layers, \(finishedDrawing.rejectedLayerCount) dropped)")
+    }
+
+    /// Where a box's picture comes from (hero, this reply's drawing, the
+    /// library, an earlier drawing, then an SF Symbol), as the node stores it.
+    private func pictureStoredName(forIconWord iconWord: String?, boxStyle: ScreenDrawingBoardBoxStyle? = nil) -> String? {
+        // A diamond keeps its shape and shows a small symbol beside its
+        // words, so it only takes an SF Symbol this Mac has.
+        if boxStyle == .diamond {
+            return ScreenDrawingBoardIcons.symbolName(forIconWord: iconWord)
+                .flatMap { symbolName in NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) == nil ? nil : symbolName }
+        }
+        return ScreenDrawingPictureLookup.pictureReference(
+            forIconWord: iconWord,
+            drawnThisReply: drawnPictureNamesThisReply,
+            libraryPictureName: { ScreenDrawingPictureLibrary.shared.pictureName(forIconWord: $0) },
+            hasCachedDrawnPicture: { ScreenDrawingDrawnPictureStore.shared.hasPicture(named: $0) },
+            symbolExists: { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil }
+        )?.storedName
     }
 
     /// Check marks are green and crosses red unless the model picks a
@@ -606,7 +783,10 @@ final class ScreenDrawingConductor {
                 drawStartDate: penStartDate,
                 revealDurationInSeconds: Self.revealDuration(for: markShape),
                 inkColor: placedMark.inkColor,
-                markIdentifier: placedMark.markIdentifier
+                markIdentifier: placedMark.markIdentifier,
+                boardContentRect: placedMark.boardContentFrame,
+                slidesInWithPageTurn: placedMark.slidesInWithPageTurn,
+                staysThroughPageTurns: placedMark.staysThroughPageTurns
             )
             if placedMark.isWalkthroughClickTarget {
                 screenDrawingCanvas.keepsMarksUntilErased = true
@@ -733,7 +913,11 @@ final class ScreenDrawingConductor {
         case .board(_, let title, _):
             // The card appears at once; the title is written letter by letter.
             return min(2.2, max(0.45, 0.3 + 0.045 * Double(title?.count ?? 0)))
-        case .node(_, let text, _, _, _):
+        case .node(_, let text, let style, let iconSymbolName, _):
+            // A picture builds up layer by layer, then its name is written.
+            if ScreenDrawingBoardPictureNode.isPicture(style: style, hasIcon: iconSymbolName != nil) {
+                return min(1.8, 1.2 + 0.02 * Double(text.count))
+            }
             return min(1.2, 0.5 + 0.02 * Double(text.count))
         case .group:
             return 0.7
@@ -762,6 +946,10 @@ final class ScreenDrawingConductor {
             return 1.1
         case .stepList(_, let items, _, _):
             return min(4, 0.6 * Double(items.count))
+        case .questionPill(_, let text):
+            return ScreenDrawingQuestionPillLayout.revealDuration(forQuestion: text)
+        case .boardBackdrop:
+            return ScreenDrawingBoardBackdrop.fadeInDurationInSeconds
         }
     }
 
@@ -788,6 +976,10 @@ final class ScreenDrawingConductor {
             )
             activeBoardLayout = boardLayout
             occupiedMarkFrames.append(boardLayout.cardFrame)
+            if let screenCaptureForBoard, var backdropMark = await boardBackdropMark(boardLayout: boardLayout, screenCapture: screenCaptureForBoard) {
+                backdropMark.staysThroughPageTurns = true
+                addPlacedMark(backdropMark)
+            }
             return PlacedMark(
                 shape: .board(
                     rect: boardLayout.cardFrame,
@@ -960,9 +1152,59 @@ final class ScreenDrawingConductor {
         case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
              .waitForUser, .finishWalkthrough, .board, .boardNode, .endBoard,
              .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardChange, .boardTie,
-             .boardChart, .boardTable, .boardFormula, .boardPage, .boardSteps, .boardTick, .boardRecap:
+             .boardChart, .boardTable, .boardFormula, .boardPage, .boardSteps, .boardTick, .boardRecap,
+             .boardQuestion, .boardCameraPush, .boardCameraPullBack, .pictureStart, .pictureLayer, .pictureEnd:
             return nil
         }
+    }
+
+    /// The soft scene behind a new board: the screenshot around the card,
+    /// blurred, dimmed and feathered off the main thread. Nil when the
+    /// screenshot doesn't cover that spot.
+    private func boardBackdropMark(boardLayout: ScreenDrawingBoardLayout, screenCapture: CompanionScreenCapture) async -> PlacedMark? {
+        let displayFrame = screenCapture.displayFrame
+        let backdropArea = ScreenDrawingBoardBackdrop.areaAroundCard(boardLayout.cardFrame, displayFrame: displayFrame)
+        guard !backdropArea.isNull, backdropArea.width > 20, backdropArea.height > 20,
+              let sharpestPicture = ScreenDrawingTextLineReader.sharpestPicture(of: screenCapture) else { return nil }
+        let backdropAreaInDisplayPoints = CGRect(
+            x: backdropArea.minX - displayFrame.minX,
+            y: displayFrame.maxY - backdropArea.maxY,
+            width: backdropArea.width,
+            height: backdropArea.height
+        )
+        guard let cropInPixels = ScreenDrawingZoomLayout.pixelRect(
+            forDisplayPointsRect: backdropAreaInDisplayPoints,
+            pictureRegion: sharpestPicture.regionInDisplayPoints,
+            pictureSize: CGSize(width: sharpestPicture.picture.width, height: sharpestPicture.picture.height)
+        ), let croppedPicture = sharpestPicture.picture.cropping(to: cropInPixels) else { return nil }
+        // The part of the display the crop really shows (it may be cut by
+        // the screenshot's own edges), back in AppKit coordinates.
+        let pixelsPerPointHorizontally = CGFloat(sharpestPicture.picture.width) / max(1, sharpestPicture.regionInDisplayPoints.width)
+        let pixelsPerPointVertically = CGFloat(sharpestPicture.picture.height) / max(1, sharpestPicture.regionInDisplayPoints.height)
+        let croppedAreaInDisplayPoints = CGRect(
+            x: sharpestPicture.regionInDisplayPoints.minX + cropInPixels.minX / pixelsPerPointHorizontally,
+            y: sharpestPicture.regionInDisplayPoints.minY + cropInPixels.minY / pixelsPerPointVertically,
+            width: cropInPixels.width / pixelsPerPointHorizontally,
+            height: cropInPixels.height / pixelsPerPointVertically
+        )
+        let croppedAreaInAppKit = CGRect(
+            x: displayFrame.minX + croppedAreaInDisplayPoints.minX,
+            y: displayFrame.maxY - croppedAreaInDisplayPoints.maxY,
+            width: croppedAreaInDisplayPoints.width,
+            height: croppedAreaInDisplayPoints.height
+        )
+        let croppedPictureBox = SkillPictureBox(image: croppedPicture)
+        let softScenePictureBox = await Task.detached(priority: .userInitiated) { () -> SkillPictureBox? in
+            ScreenDrawingBoardBackdrop.softScenePicture(from: croppedPictureBox.image).map { SkillPictureBox(image: $0) }
+        }.value
+        guard !Task.isCancelled, let softScenePictureBox else { return nil }
+        let pictureIdentifier = ScreenDrawingZoomPictureStore.store(softScenePictureBox.image)
+        return PlacedMark(
+            shape: .boardBackdrop(rect: croppedAreaInAppKit, pictureIdentifier: pictureIdentifier),
+            displayFrame: displayFrame,
+            cursorTarget: nil,
+            cursorLabel: nil
+        )
     }
 
     /// zoom(...): crops the sharp screenshot around the box and puts the
@@ -1109,6 +1351,7 @@ final class ScreenDrawingConductor {
     /// on the screenshot again.
     private func closeBoard() {
         activeBoardLayout = nil
+        boardCameraTargetFrame = nil
         boardBoxFramesByName.removeAll()
         boardBoxTextsByName.removeAll()
         boardBoxShapesByName.removeAll()
@@ -1158,10 +1401,15 @@ final class ScreenDrawingConductor {
         // Like a page tour's scrollTo: the turn happens with the next say
         // line, so the old page stays up while its last line is spoken.
         isNewPageSectionWaitingForSpokenLine = true
+        let previousBoardContentFrame = previousBoardLayout.drawingAreaFrame
+        boardCameraTargetFrame = nil
         addPlacedMark(PlacedMark(
             shape: nil, displayFrame: .zero, cursorTarget: nil, cursorLabel: nil,
             canvasActionAtStart: { screenDrawingCanvas in
-                screenDrawingCanvas.eraseMarksAlreadyStarted()
+                // The old page pans off to the left (and the camera eases
+                // back out if it was pushed in).
+                screenDrawingCanvas.eraseMarksAlreadyStarted(slidingBoardContentAway: true)
+                screenDrawingCanvas.moveBoardCamera(boardContentRect: previousBoardContentFrame, toTargetRect: nil)
             },
             holdsFollowingMarksForSeconds: Self.boardPageTurnPauseInSeconds
         ))
@@ -1195,10 +1443,8 @@ final class ScreenDrawingConductor {
               case .node(let boxFrame, let oldText, let boxStyle, let oldIconSymbolName, let oldLook)? = boardBoxShapesByName[changedBox.name] else {
             return
         }
-        // Only a symbol this Mac has; otherwise the old picture stays.
-        let newIconSymbolName = newIconWord
-            .flatMap { ScreenDrawingBoardIcons.symbolName(forIconWord: $0) }
-            .flatMap { symbolName in NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) == nil ? nil : symbolName }
+        // Only a picture that exists; otherwise the old picture stays.
+        let newIconSymbolName = pictureStoredName(forIconWord: newIconWord, boxStyle: boxStyle)
         let changedShape = ScreenDrawingMarkShape.node(
             rect: boxFrame,
             text: newText ?? oldText,
@@ -1213,7 +1459,7 @@ final class ScreenDrawingConductor {
         markDescriptionsForModel.append("changed \"\(oldText.prefix(40))\"" + (newText.map { " to \"\($0.prefix(40))\"" } ?? ""))
 
         let pointCursor = self.pointCursor
-        let cursorSpot = ScreenDrawingBoardPictureNode.cursorSpot(besideBoxFrame: boxFrame)
+        let cursorSpot = spotThroughBoardCamera(ScreenDrawingBoardPictureNode.cursorSpot(besideBoxFrame: boxFrame))
         let displayFrame = activeBoardLayout.displayFrame
         addPlacedMark(PlacedMark(
             shape: nil, displayFrame: .zero, cursorTarget: nil, cursorLabel: nil,
@@ -1278,7 +1524,7 @@ final class ScreenDrawingConductor {
             var placedMark = PlacedMark(
                 shape: shape,
                 displayFrame: displayFrame,
-                cursorTarget: ScreenDrawingBoardPictureNode.cursorSpot(besideBoxFrame: boxFrame),
+                cursorTarget: spotThroughBoardCamera(ScreenDrawingBoardPictureNode.cursorSpot(besideBoxFrame: boxFrame)),
                 cursorLabel: ""
             )
             placedMark.cursorRidesAlong = true
@@ -1321,12 +1567,10 @@ final class ScreenDrawingConductor {
             return boardMark(.spotlight(rect: boardRect(x, y, width, height)))
         case .boardBox(let name, let text, let column, let row, let styleName, let iconWord, let lookWord):
             let boxStyle = ScreenDrawingBoardBoxStyle.named(styleName)
-            // Only symbols this Mac has: a box with a missing icon stays a
-            // box instead of an empty picture.
-            let iconSymbolName = ScreenDrawingBoardIcons.symbolName(forIconWord: iconWord ?? boxStyle.defaultIconWord)
-                .flatMap { symbolName in
-                    NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) == nil ? nil : symbolName
-                }
+            // A hero picture, a drawn one, a library one or a symbol this
+            // Mac has: a box with nothing to show stays a box instead of an
+            // empty picture.
+            let iconSymbolName = pictureStoredName(forIconWord: iconWord ?? boxStyle.defaultIconWord, boxStyle: boxStyle)
             let boxCell = ScreenDrawingBoardDiagramLayout.cell(
                 requestedColumn: column,
                 requestedRow: row,
@@ -1416,7 +1660,8 @@ final class ScreenDrawingConductor {
             print("✏️ Screen drawing: zoom or callout on a board was skipped (use endBoard() first)")
             return nil
         case .board, .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
-             .waitForUser, .finishWalkthrough, .endBoard, .boardTie, .boardPage, .boardChange:
+             .waitForUser, .finishWalkthrough, .endBoard, .boardTie, .boardPage, .boardChange,
+             .boardQuestion, .boardCameraPush, .boardCameraPullBack, .pictureStart, .pictureLayer, .pictureEnd:
             return nil
         case .boardSteps(let items, let column, let row):
             let stepListArea = ScreenDrawingChartLayout.areaInBoardUnits(

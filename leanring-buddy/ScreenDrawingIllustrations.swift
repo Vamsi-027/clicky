@@ -26,6 +26,9 @@ nonisolated struct ScreenDrawingIllustrationLayer {
     let lineWidth: CGFloat
     let opacity: Double
     let castsShadow: Bool
+    /// Fill holes the SVG way (even-odd) instead of nonzero; some library
+    /// pictures need it for rings and cut-outs.
+    let usesEvenOddFill: Bool
 
     init(
         _ pathData: String,
@@ -34,7 +37,8 @@ nonisolated struct ScreenDrawingIllustrationLayer {
         stroke strokeHex: String? = nil,
         lineWidth: CGFloat = 0,
         opacity: Double = 1,
-        castsShadow: Bool = false
+        castsShadow: Bool = false,
+        usesEvenOddFill: Bool = false
     ) {
         self.pathData = pathData
         self.fillHex = fillHex
@@ -43,6 +47,7 @@ nonisolated struct ScreenDrawingIllustrationLayer {
         self.lineWidth = lineWidth
         self.opacity = opacity
         self.castsShadow = castsShadow
+        self.usesEvenOddFill = usesEvenOddFill
     }
 }
 
@@ -328,10 +333,19 @@ nonisolated enum ScreenDrawingIllustrations {
 
     /// Every picture's layers read into paths once, in layer order (nil
     /// for a layer that didn't parse, which is then skipped).
-    static let parsedPathsByIllustrationName: [String: [Path?]] = layersByIllustrationName.mapValues { layers in
-        layers.map { layer in
-            ScreenDrawingIllustrationPathParser.path(fromPathData: layer.pathData).map { Path($0) }
+    static let parsedPathsByIllustrationName: [String: [Path?]] = heroArtByIllustrationName.mapValues(\.layerPaths)
+
+    /// Every hand-made picture ready to draw, read once.
+    static let heroArtByIllustrationName: [String: ScreenDrawingPictureArt] = Dictionary(
+        uniqueKeysWithValues: layersByIllustrationName.map { illustrationName, layers in
+            (illustrationName, ScreenDrawingPictureArt(heroName: illustrationName, layers: layers))
         }
+    )
+
+    /// The hand-made picture's art (the aperture has none: it is drawn
+    /// from its geometry).
+    static func art(forIllustrationName illustrationName: String) -> ScreenDrawingPictureArt? {
+        heroArtByIllustrationName[illustrationName]
     }
 
     // MARK: - The Pictures

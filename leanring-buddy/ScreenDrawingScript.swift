@@ -152,11 +152,25 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
     case boardFormula(text: String, x: CGFloat?, y: CGFloat?, column: Int?, row: Int?)
     /// Whiteboard: marks after this go back on the screenshot.
     case endBoard
+    /// Whiteboard: the question being answered, in a pill above the card.
+    case boardQuestion(text: String)
+    /// Whiteboard: the camera pushes into the named box (zoom("lens")).
+    case boardCameraPush(name: String)
+    /// Whiteboard: the camera pulls back to the whole board.
+    case boardCameraPullBack
+    /// A picture the model draws itself: picture("heron") starts it,
+    /// layer("#hex", "M… path", width) adds a filled shape (or a line when
+    /// a width is given), endPicture() finishes it. Read and checked,
+    /// never run (`ScreenDrawingDrawnPictureRules`).
+    case pictureStart(name: String)
+    case pictureLayer(colorText: String, pathData: String, strokeWidth: Double?)
+    case pictureEnd
 
     var isMark: Bool {
         switch self {
         case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
-             .waitForUser, .finishWalkthrough, .endBoard:
+             .waitForUser, .finishWalkthrough, .endBoard, .boardQuestion, .boardCameraPush, .boardCameraPullBack,
+             .pictureStart, .pictureLayer, .pictureEnd:
             return false
         case .point, .ring, .highlight, .underline, .arrow, .label, .stepNumber,
              .frame, .trace, .write, .sticky, .check, .cross, .spotlight, .zoom, .callout, .clickTarget,
@@ -574,6 +588,41 @@ nonisolated enum ScreenDrawingLineParser {
                   let width = number(at: 2), let height = number(at: 3),
                   width > 0, height > 0 else { return nil }
             return .highlight(x: x, y: y, width: width, height: height)
+
+        case "zoom" where startsWithName, "zoomin" where startsWithName, "closeup" where startsWithName,
+             "push", "pushin", "zoomto", "camera":
+            // On a board, zoom("lens") is a camera push into that box.
+            guard let boxNames = names(count: 1) else { return nil }
+            return .boardCameraPush(name: boxNames[0])
+
+        case "zoomout", "pullback", "wideshot", "zoomback", "unzoom":
+            return .boardCameraPullBack
+
+        case "ask", "question", "asks":
+            let questionText = arguments
+                .map(\.textValue)
+                .joined(separator: ", ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !questionText.isEmpty else { return nil }
+            return .boardQuestion(text: questionText)
+
+        case "picture", "drawpicture", "illustration":
+            guard let pictureNames = names(count: 1) else { return nil }
+            return .pictureStart(name: pictureNames[0])
+
+        case "layer", "fillpath", "pictureshape":
+            // layer("#4a6fa5", "M10 10 L90 10 L50 80 Z") or with a line
+            // width as a third argument for a stroke.
+            let textArguments = arguments.compactMap { argument -> String? in
+                if case .text(let textValue) = argument { return textValue }
+                return nil
+            }
+            guard textArguments.count >= 2 else { return nil }
+            let strokeWidth = arguments.compactMap(\.numberValue).first
+            return .pictureLayer(colorText: textArguments[0], pathData: textArguments[1], strokeWidth: strokeWidth)
+
+        case "endpicture", "endillustration", "closepicture":
+            return .pictureEnd
 
         case "zoom", "zoomin", "magnify", "magnifier", "closeup", "lens":
             guard let x = number(at: 0), let y = number(at: 1),
