@@ -2496,8 +2496,8 @@ final class CompanionManager: ObservableObject {
     - flow("from", "to", "what")  the best part: a dot travels from one box to the other twice while you say that line, carrying "what" (a request, the page, a key), and the box it reaches lights up. it draws the link too if there isn't one yet. use it for every step where something moves.
     - focus("name")  underlines one thing's name and lights it up for a moment, while you talk about it.
     - change("name", "new words", icon: "sun", look: "bright")  the thing changes in place while you talk: the old picture fades, the new one pops in and its name is written again (an aperture's blades slide open or shut to the new f-number, and a photo brightens or darkens itself). give only what changes, e.g. change("lens", "f/2") when the aperture opens, change("photo", look: "bright") when more light gets in. use it to show cause and effect: change one thing, then change what it affects.
-    - zoom("name")  the camera pushes into that thing so it fills the board while everything else blurs, like a film cutting to a close-up; zoomOut() pulls back to the whole board. use it at the key moment of an explanation (push into the lens as it opens, then pull back to show the effect), at most twice per board.
-    - ask("how does exposure work?")  the user's question, short, in a navy pill above the card. write it right before board(...) when the board answers a question.
+    - zoom("name")  the camera pushes into that thing so it fills the board while everything else blurs, like a film cutting to a close-up; zoomOut() pulls back to the whole board. on every board, push into the one thing the answer hinges on at the moment you explain it (the lens as it opens, the server as the request arrives, the heart as it pumps), then pull back to show the effect; at most twice per board.
+    - ask("how does exposure work?")  the user's question, short, in a navy pill above the card. write it right before board(...), worded as the user's question, short. if you leave it out, clicky shows the user's own words there.
     - picture("name") … endPicture()  only when the thing is unusual and no plain noun fits (a particular machine part, a rare animal, a tool clicky won't know), draw its picture yourself before the node that uses it: picture("anglerfish"), then 3 to 20 lines of layer("color", "path"), back to front, then endPicture(), and give that node icon: "anglerfish". each path is in a 100x100 box ((0, 0) top-left, x right, y down) using only absolute M, L, C, Q and Z, like "M20 60 C20 30 80 30 80 60 Z". a third number makes it a line of that width instead of a filled shape. colors: navy, steel, sky, blue, sun, orange, cream, green, red, pink, purple, brown, gray, white, or #rrggbb. flat shapes, no text. clicky checks every layer and keeps the picture for next time. never draw something that has a plain noun.
     - clicky's cursor flies beside each thing as you draw it, focus it, change it or flow to it, so the user's eye follows along; you don't write anything for that.
     - tie("name", x, y, width, height, "label")  only when a screenshot was sent: rings the real thing on the user's screen (screenshot pixels, like ring) and draws an arrow to it from the box, so the idea connects to their own app. use it when a box stands for something they can see.
@@ -3086,7 +3086,8 @@ final class CompanionManager: ObservableObject {
             allowWebSearch: preparedCompanionQuestion.allowsWebSearch,
             chatProvider: preparedCompanionQuestion.chatProvider,
             chatHistoryEntryIdentifier: preparedCompanionQuestion.chatHistoryEntryIdentifier,
-            speaksReplyAloud: shouldSpeakAnswer(to: preparedCompanionQuestion)
+            speaksReplyAloud: shouldSpeakAnswer(to: preparedCompanionQuestion),
+            userQuestionForBoard: preparedCompanionQuestion.isWalkthroughStep ? nil : preparedCompanionQuestion.transcript
         )
 
         guard !Task.isCancelled else { return }
@@ -3160,7 +3161,8 @@ final class CompanionManager: ObservableObject {
                 allowWebSearch: preparedCompanionQuestion.allowsWebSearch,
                 chatProvider: preparedCompanionQuestion.chatProvider,
                 chatHistoryEntryIdentifier: preparedCompanionQuestion.chatHistoryEntryIdentifier,
-                speaksReplyAloud: shouldSpeakAnswer(to: preparedCompanionQuestion)
+                speaksReplyAloud: shouldSpeakAnswer(to: preparedCompanionQuestion),
+                userQuestionForBoard: preparedCompanionQuestion.isWalkthroughStep ? nil : preparedCompanionQuestion.transcript
             )
 
             guard !Task.isCancelled else { return }
@@ -5283,7 +5285,8 @@ final class CompanionManager: ObservableObject {
         allowWebSearch: Bool,
         chatProvider: any BuddyChatProvider,
         chatHistoryEntryIdentifier: UUID?,
-        speaksReplyAloud: Bool
+        speaksReplyAloud: Bool,
+        userQuestionForBoard: String? = nil
     ) async throws -> SpokenReplyAttempt {
         // Build image labels with the actual screenshot pixel dimensions
         // so Claude's coordinate space matches the image it sees. We
@@ -5312,6 +5315,7 @@ final class CompanionManager: ObservableObject {
         // is held back, so a [NEED_SCREEN] reply is never spoken). A reply
         // with a ```draw block is spoken line by line and drawn on screen.
         let screenDrawingConductor = makeScreenDrawingConductor(speechStream: speechStream, screenCaptures: screenCaptures)
+        screenDrawingConductor.userQuestionForFirstBoard = userQuestionForBoard
         activeScreenDrawingConductor = screenDrawingConductor
 
         let replyTextArrivalTracker = ReplyTextArrivalTracker()

@@ -219,6 +219,14 @@ final class ScreenDrawingConductor {
     private var linkedBoardBoxPairs: Set<String> = []
     /// ask("...") written before board(...): shown when the board opens.
     private var pendingQuestionText: String?
+    /// The person's own question, set by the companion for a normal answer:
+    /// shown above the reply's first board when the model wrote no ask(...),
+    /// so every explainer gets its question pill, not only the ones the
+    /// model remembers to ask for.
+    var userQuestionForFirstBoard: String?
+    /// True once this reply showed a question pill (the model's or the
+    /// person's), so a late ask(...) doesn't add a second one.
+    private var hasShownQuestionPill = false
     /// picture("heron") … endPicture(): the picture being written, its
     /// checked layers, and how many layers failed the checks.
     private var pictureBeingDrawn: (name: String, checkedLayers: [ScreenDrawingDrawnPicture.Layer], rejectedLayerCount: Int)?
@@ -419,6 +427,8 @@ final class ScreenDrawingConductor {
             let cleanedQuestion = ScreenDrawingQuestionPillLayout.cleanedQuestion(questionText)
             guard !cleanedQuestion.isEmpty else { return }
             if let activeBoardLayout {
+                // The board already shows the person's question.
+                guard !hasShownQuestionPill else { return }
                 addQuestionPill(cleanedQuestion, boardLayout: activeBoardLayout)
             } else {
                 pendingQuestionText = cleanedQuestion
@@ -547,9 +557,17 @@ final class ScreenDrawingConductor {
         addPlacedMark(placedMark)
 
         // The question written before the board goes up with it.
-        if case .board = placedShape, let activeBoardLayout, let pendingQuestionText {
-            self.pendingQuestionText = nil
-            addQuestionPill(pendingQuestionText, boardLayout: activeBoardLayout)
+        if case .board = placedShape, let activeBoardLayout {
+            if let pendingQuestionText {
+                self.pendingQuestionText = nil
+                addQuestionPill(pendingQuestionText, boardLayout: activeBoardLayout)
+            } else if !hasShownQuestionPill, let userQuestionForFirstBoard {
+                // No ask(...): the first board shows what the person asked.
+                let cleanedQuestion = ScreenDrawingQuestionPillLayout.cleanedQuestion(userQuestionForFirstBoard)
+                if !cleanedQuestion.isEmpty {
+                    addQuestionPill(cleanedQuestion, boardLayout: activeBoardLayout)
+                }
+            }
         }
     }
 
@@ -575,6 +593,7 @@ final class ScreenDrawingConductor {
             ),
             text: questionText
         )
+        hasShownQuestionPill = true
         markDescriptionsForModel.append(pillShape.descriptionForModel)
         var pillMark = PlacedMark(shape: pillShape, displayFrame: boardLayout.displayFrame, cursorTarget: nil, cursorLabel: nil)
         pillMark.staysThroughPageTurns = true
