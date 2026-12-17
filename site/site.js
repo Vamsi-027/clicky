@@ -626,6 +626,12 @@ const pageShows = [
     underline(zero);
     await pause(runNumber, 1400);
   } },
+  { part: byId('.moods .head'), async show(runNumber) {
+    const feelings = byId('[data-show="feelings"]');
+    await flyTo(runNumber, feelings, 'I have nine. Don’t make me sorry.');
+    ring(feelings);
+    await pause(runNumber, 1400);
+  } },
   { part: byId('.privacy'), async show(runNumber) {
     await flyTo(runNumber, byId('.sent__cover'), 'Your password? I didn’t see a thing.');
     const rows = [...document.querySelectorAll('.refusals li strong')];
@@ -683,4 +689,266 @@ if (pageBuddy && !prefersReducedMotion) {
     // At the very bottom, the close can't reach the middle of the screen.
     if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) pageShows.slice(-1).forEach(askToShow);
   }, { passive: true });
+}
+
+/* ── Cursor moods ────────────────────────────────────────
+   Each card draws Clicky's cursor (the triangle with eyes) in one mood, ported from
+   the app's mood mockup: a 32-unit cursor space, y down, tip at the top, body around
+   (16, 18). A card plays its mood once when the grid is seen and again on hover, then
+   holds the mood's clearest frame; nothing loops. Reduced motion shows only that frame. */
+const moodNavyInk = '#0E1C36';
+const moodFaceOutline = '#fff';
+const moodPlayback = {
+  calm: { startSeconds: 0, endSeconds: 2.6 },
+  listening: { startSeconds: 0, endSeconds: 4.4 },
+  thinking: { startSeconds: 0, endSeconds: 3.6 },
+  pointing: { startSeconds: 0, endSeconds: 1.1 },
+  working: { startSeconds: 0, endSeconds: 2.8 },
+  happy: { startSeconds: 0, endSeconds: 1.87 },
+  unsure: { startSeconds: 0, endSeconds: 1.2 },
+  startled: { startSeconds: 1.6, endSeconds: 2.87 },
+  sorry: { startSeconds: 0, endSeconds: 3.0 },
+};
+const smoothStep = (fraction) => fraction * fraction * (3 - 2 * fraction);
+
+function moodColors(moodName) {
+  const rootStyle = getComputedStyle(document.documentElement);
+  return [rootStyle.getPropertyValue(`--mood-${moodName}-top`).trim(), rootStyle.getPropertyValue(`--mood-${moodName}-bottom`).trim()];
+}
+
+function blinkOpenness(seconds, blinkPeriodSeconds, blinkOffsetSeconds) {
+  const secondsIntoPeriod = (seconds + blinkOffsetSeconds) % blinkPeriodSeconds;
+  return secondsIntoPeriod < 0.14 ? Math.abs(1 - secondsIntoPeriod / 0.07) : 1;
+}
+
+// One eye: white ellipse, navy pupil with a glint, cut by a (tilted) lid from the top.
+function moodEyeMarkup(centerX, centerY, eyePose, clipIdentifier, side) {
+  if (eyePose.happy) {
+    const halfWidth = 1.85;
+    return `<path d="M${centerX - halfWidth} ${centerY + 0.7} Q${centerX} ${centerY - halfWidth * 1.6} ${centerX + halfWidth} ${centerY + 0.7}" fill="none" stroke="#fff" stroke-width="1.15" stroke-linecap="round"/>`;
+  }
+  const widthScale = eyePose.widthScale ?? 1;
+  const openRadiusY = eyePose.radius * eyePose.openness;
+  const lidTiltDegrees = (side < 0 ? -1 : 1) * eyePose.lidTilt;
+  const lidTopY = centerY - openRadiusY + 2 * openRadiusY * eyePose.lid;
+  return `<clipPath id="${clipIdentifier}"><rect x="${centerX - eyePose.radius * 2}" y="${lidTopY}" width="${eyePose.radius * 4}" height="${eyePose.radius * 4}" transform="rotate(${lidTiltDegrees} ${centerX} ${lidTopY})"/></clipPath>
+  <g clip-path="url(#${clipIdentifier})"><ellipse cx="${centerX}" cy="${centerY}" rx="${eyePose.radius * widthScale}" ry="${openRadiusY}" fill="#fff"/>
+  <circle cx="${centerX + eyePose.pupilX * widthScale}" cy="${centerY + eyePose.pupilY}" r="${eyePose.pupilRadius * Math.min(1, eyePose.openness * 1.2)}" fill="${moodNavyInk}"/>
+  <circle cx="${centerX + eyePose.pupilX + eyePose.pupilRadius * 0.35}" cy="${centerY + eyePose.pupilY - eyePose.pupilRadius * 0.4}" r="${eyePose.pupilRadius * 0.28}" fill="#fff" opacity=".9"/></g>`;
+}
+
+// The body outline: rays from the triangle's middle, blended toward a circle (round),
+// pinched sides (pinch) and sagging bottom (sag), then softened, like the app's
+// ClickyCursorBodyOutline.
+function moodBodyPath(corners, bodyShape) {
+  const middleX = (corners[0][0] + corners[1][0] + corners[2][0]) / 3;
+  const middleY = (corners[0][1] + corners[1][1] + corners[2][1]) / 3;
+  const rayCount = 96;
+  function triangleRadius(angle) {
+    const directionX = Math.cos(angle), directionY = Math.sin(angle);
+    let nearestHit = 1e9;
+    for (let cornerIndex = 0; cornerIndex < 3; cornerIndex++) {
+      const edgeStart = corners[cornerIndex], edgeEnd = corners[(cornerIndex + 1) % 3];
+      const edgeX = edgeEnd[0] - edgeStart[0], edgeY = edgeEnd[1] - edgeStart[1];
+      const denominator = directionX * edgeY - directionY * edgeX;
+      if (Math.abs(denominator) < 1e-9) continue;
+      const distanceAlongRay = ((edgeStart[0] - middleX) * edgeY - (edgeStart[1] - middleY) * edgeX) / denominator;
+      const fractionAlongEdge = ((edgeStart[0] - middleX) * directionY - (edgeStart[1] - middleY) * directionX) / denominator;
+      if (distanceAlongRay > 0 && fractionAlongEdge >= -1e-6 && fractionAlongEdge <= 1 + 1e-6) nearestHit = Math.min(nearestHit, distanceAlongRay);
+    }
+    return nearestHit;
+  }
+  const rayRadii = [];
+  for (let rayIndex = 0; rayIndex < rayCount; rayIndex++) rayRadii.push(triangleRadius(rayIndex / rayCount * 2 * Math.PI));
+  const smallestRadius = Math.min(...rayRadii), largestRadius = Math.max(...rayRadii);
+  const averageRadius = rayRadii.reduce((total, radius) => total + radius, 0) / rayCount;
+  let outlinePoints = rayRadii.map((triangleRayRadius, rayIndex) => {
+    const angle = rayIndex / rayCount * 2 * Math.PI;
+    const towardCorner = (triangleRayRadius - smallestRadius) / (largestRadius - smallestRadius);
+    let radius = triangleRayRadius * (1 - bodyShape.pinch * (1 - towardCorner) * 0.45);
+    radius += (averageRadius * 1.02 - radius) * bodyShape.round;
+    let pointX = middleX + Math.cos(angle) * radius, pointY = middleY + Math.sin(angle) * radius;
+    if (bodyShape.sag) {
+      const belowMiddle = Math.max(0, pointY - middleY);
+      pointY += bodyShape.sag * belowMiddle * belowMiddle * 0.04;
+      pointX += (pointX - middleX) * bodyShape.sag * belowMiddle * 0.03;
+    }
+    return [pointX, pointY];
+  });
+  for (let softeningPass = 0; softeningPass < (bodyShape.soft ?? 1); softeningPass++) {
+    outlinePoints = outlinePoints.map((point, pointIndex) => {
+      const previous = outlinePoints[(pointIndex - 1 + rayCount) % rayCount], next = outlinePoints[(pointIndex + 1) % rayCount];
+      return [(previous[0] + 2 * point[0] + next[0]) / 4, (previous[1] + 2 * point[1] + next[1]) / 4];
+    });
+  }
+  return 'M' + outlinePoints.map((point) => `${point[0].toFixed(2)} ${point[1].toFixed(2)}`).join(' L') + 'Z';
+}
+
+// Draws one mood at `seconds` into the card's svg. `blinks` is off for the held frame.
+function drawMoodFace(faceElement, moodName, seconds, blinks) {
+  const [topColor, bottomColor] = moodColors(moodName);
+  const sine = Math.sin;
+  const openness = blinks ? blinkOpenness(seconds, 3.2, 0.4) : 1;
+  let rotationDegrees = -35, offsetX = 0, offsetY = 0, headTurn = 0, voiceLevel = 0, eyeShiftX = 0, headShake = 0, headDown = 0, shrug = 0, startleSpikes = 0;
+  const restingEye = { radius: 2.55, openness: 1, lid: 0, lidTilt: 0, pupilX: 0, pupilY: -0.6, pupilRadius: 1.2, happy: false };
+  const eyes = [{ ...restingEye }, { ...restingEye }];
+  const setBothEyes = (eyeChanges) => { eyes[0] = { ...eyes[0], ...eyeChanges }; eyes[1] = { ...eyes[1], ...eyeChanges }; };
+  let corners = [[16, 3], [29, 26], [3, 26]];
+  let bodyShape = { round: 0, pinch: 0, soft: 2 };
+  let gradientAngleDegrees = 0, eyeCenterY = 19.4, tappingLeft = 0, tappingRight = 0;
+
+  switch (moodName) {
+    case 'calm':
+      offsetY = sine(seconds * 2) * 0.5; bodyShape = { round: 0.04, pinch: 0, soft: 2 };
+      setBothEyes({ pupilX: sine(seconds * 0.7) * 0.6, pupilY: -0.4, openness });
+      break;
+    case 'listening': {
+      const secondsIntoCycle = seconds % 6;
+      headTurn = secondsIntoCycle < 0.7 ? smoothStep(secondsIntoCycle / 0.7) : secondsIntoCycle < 5.2 ? 1 : secondsIntoCycle < 6 ? 1 - smoothStep((secondsIntoCycle - 5.2) / 0.8) : 0;
+      voiceLevel = Math.abs(sine(seconds * 7)) * Math.abs(sine(seconds * 1.9)) * headTurn;
+      setBothEyes({ radius: 2.75, pupilRadius: 1.2, pupilX: -0.6 * headTurn, pupilY: -0.5, openness });
+      eyes[0].widthScale = 1 - 0.4 * headTurn; eyes[0].radius = 2.75 * (1 - 0.1 * headTurn); eyeShiftX = 2.0 * headTurn;
+      rotationDegrees = -35 + 12 * headTurn + sine(seconds * 1.4) * 1.5 * headTurn; offsetY = voiceLevel * 0.7;
+      corners = [[16, 2], [29, 26], [3, 26]]; bodyShape = { round: 0.12 + 0.05 * voiceLevel, pinch: 0, soft: 3 };
+      break;
+    }
+    case 'thinking': {
+      const lookingUp = sine(seconds * 0.7) > -0.3 ? 1 : 0.4;
+      corners = [[16, 2], [28, 26], [4, 26]];
+      setBothEyes({ radius: 2.7, pupilRadius: 1.15, pupilX: 0.9 * lookingUp, pupilY: -1.4, openness });
+      rotationDegrees = -29 + sine(seconds * 0.9) * 2; offsetY = sine(seconds * 0.9) * 0.4; gradientAngleDegrees = seconds * 30; eyeCenterY = 18.6;
+      bodyShape = { round: 0.14, pinch: 0, soft: 3 };
+      break;
+    }
+    case 'pointing': {
+      const arrival = smoothStep(Math.min(1, seconds / 0.8));
+      offsetX = 3 * (1 - arrival); offsetY = 3 * (1 - arrival);
+      setBothEyes({ pupilX: -1, pupilY: -1, openness });
+      bodyShape = { round: 0, pinch: 0, soft: 1 };
+      break;
+    }
+    case 'happy': {
+      const bounceHeight = Math.abs(sine(seconds * 4.2));
+      const squash = bounceHeight < 0.2 ? (0.2 - bounceHeight) * 5 : 0;
+      offsetY = -bounceHeight * 2.6;
+      corners = [[16, 3 + 3 * squash - bounceHeight * 1.5], [29 + 2 * squash, 26], [3 - 2 * squash, 26]];
+      setBothEyes({ happy: true }); rotationDegrees = -35 + sine(seconds * 4.2) * 3;
+      bodyShape = { round: 0.5 + 0.15 * squash, pinch: 0, soft: 3 };
+      break;
+    }
+    case 'unsure': {
+      const secondsIntoCycle = seconds % 3.2;
+      shrug = secondsIntoCycle < 0.3 ? 0 : secondsIntoCycle < 0.65 ? smoothStep((secondsIntoCycle - 0.3) / 0.35) : secondsIntoCycle < 1.7 ? 1 : secondsIntoCycle < 2.1 ? 1 - smoothStep((secondsIntoCycle - 1.7) / 0.4) : 0;
+      rotationDegrees = -18 + 4 * shrug;
+      corners = [[16, 3 + 1.6 * shrug], [29 + 1.0 * shrug, 26 - 2.4 * shrug], [3 - 1.0 * shrug, 26 - 2.4 * shrug]]; offsetY = 0.8 * shrug;
+      setBothEyes({ pupilX: sine(seconds * 1.6) > 0 ? 0.8 : -0.8, pupilY: -0.4, openness, radius: 2.65 }); eyeCenterY = 19.4 + 0.4 * shrug;
+      bodyShape = { round: 0.14, pinch: 0, soft: 3 };
+      break;
+    }
+    case 'startled': {
+      const secondsIntoCycle = seconds % 2.6;
+      const jump = secondsIntoCycle < 0.55 ? sine(secondsIntoCycle / 0.55 * Math.PI) : 0;
+      offsetY = -jump * 3; offsetX = secondsIntoCycle < 0.7 ? sine(secondsIntoCycle * 45) * 0.5 * (1 - secondsIntoCycle / 0.7) : 0;
+      corners = [[16, 3 - jump * 4], [29 + jump * 1.5, 26], [3 - jump * 1.5, 26]]; startleSpikes = jump;
+      setBothEyes({ radius: 3.3, pupilRadius: 0.75, pupilY: -0.2, openness: secondsIntoCycle > 2.3 ? openness : 1 });
+      bodyShape = { round: 0, pinch: 0.3 + 0.7 * jump, soft: 1 };
+      break;
+    }
+    case 'sorry': {
+      const secondsIntoCycle = seconds % 4;
+      const shakeStrength = secondsIntoCycle > 0.3 && secondsIntoCycle < 2.1 ? sine((secondsIntoCycle - 0.3) / 1.8 * Math.PI) : 0;
+      headShake = sine((secondsIntoCycle - 0.3) * 8.5) * shakeStrength;
+      const sigh = secondsIntoCycle > 2.1 && secondsIntoCycle < 3.2 ? sine((secondsIntoCycle - 2.1) / 1.1 * Math.PI) : 0;
+      headDown = secondsIntoCycle < 0.4 ? smoothStep(secondsIntoCycle / 0.4) : secondsIntoCycle < 3.4 ? 1 : 1 - smoothStep((secondsIntoCycle - 3.4) / 0.6);
+      corners = [[16, 6], [29, 27], [3, 27]]; offsetY = 1.0 + sigh * 0.8 + 2.2 * headDown; rotationDegrees = -41 + headShake * 3; eyeShiftX = 1.8 * headShake;
+      setBothEyes({ lid: 0.42 + 0.1 * headDown, lidTilt: 16, pupilY: 0.5 + 0.5 * headDown, pupilX: -0.2 + 0.5 * headShake, openness });
+      eyeCenterY = 21 + 1.8 * headDown;
+      bodyShape = { round: 0.18, pinch: 0, soft: 4, sag: 0.35 + 0.25 * sigh };
+      break;
+    }
+    case 'working': {
+      tappingLeft = Math.max(0, sine(seconds * 11)); tappingRight = Math.max(0, -sine(seconds * 11));
+      rotationDegrees = -4; offsetY = -0.3 * (tappingLeft + tappingRight); corners = [[16, 3], [28.5, 24.5], [3.5, 24.5]];
+      setBothEyes({ pupilX: 0.2 * sine(seconds * 0.9), pupilY: 1.2, openness, radius: 2.6, pupilRadius: 1.2 }); eyeCenterY = 17.8;
+      bodyShape = { round: 0.12, pinch: 0, soft: 3 };
+      break;
+    }
+  }
+
+  const id = `mood-${moodName}`;
+  const gradientStartX = 50 + 50 * Math.cos(gradientAngleDegrees * Math.PI / 180), gradientStartY = 50 + 50 * Math.sin(gradientAngleDegrees * Math.PI / 180);
+  const narrowing = 1 - 0.22 * headTurn;
+  let behindBody = '', inFront = '', onFace = '';
+
+  if (headTurn > 0.02) {
+    // Sound waves coming in toward the ear, and the ear itself.
+    const earX = 16 - 7.5 * narrowing + offsetX, earY = 20 + offsetY;
+    for (let waveIndex = 0; waveIndex < 3; waveIndex++) {
+      const waveProgress = (seconds * 0.9 + waveIndex / 3) % 1;
+      const waveRadius = 10 - waveProgress * 7;
+      const waveOpacity = (1 - waveProgress) * (0.25 + 0.75 * voiceLevel / Math.max(headTurn, 0.01)) * headTurn;
+      const arcStart = 150 * Math.PI / 180, arcEnd = 210 * Math.PI / 180;
+      behindBody += `<path d="M${earX + waveRadius * Math.cos(arcStart)} ${earY + waveRadius * Math.sin(arcStart)} A${waveRadius} ${waveRadius} 0 0 1 ${earX + waveRadius * Math.cos(arcEnd)} ${earY + waveRadius * Math.sin(arcEnd)}" fill="none" stroke="${bottomColor}" stroke-width="1" stroke-linecap="round" opacity="${waveOpacity.toFixed(2)}"/>`;
+    }
+    inFront += `<g opacity="${headTurn}"><ellipse cx="${16 - 7.2 * narrowing + offsetX}" cy="${20 + offsetY}" rx="${2.1 * headTurn}" ry="3" fill="${bottomColor}" stroke="#fff" stroke-width="1"/><path d="M${16 - 7.6 * narrowing + offsetX} ${18.6 + offsetY} Q${16 - 8.6 * narrowing + offsetX} ${20 + offsetY} ${16 - 7.6 * narrowing + offsetX} ${21.4 + offsetY}" fill="none" stroke="#fff" stroke-width="0.6" stroke-linecap="round" opacity=".8"/></g>`;
+  }
+  if (moodName === 'happy') onFace += '<ellipse cx="9.4" cy="22.4" rx="1.6" ry="0.9" fill="#fff" opacity=".45"/><ellipse cx="22.6" cy="22.4" rx="1.6" ry="0.9" fill="#fff" opacity=".45"/>';
+  if (moodName === 'unsure') {
+    onFace += `<path d="M11 ${eyeCenterY - 3.4 - 1.2 * shrug} Q12.9 ${eyeCenterY - 5.0 - 1.6 * shrug} 14.7 ${eyeCenterY - 3.8 - 1.2 * shrug}" fill="none" stroke="#fff" stroke-width="0.9" stroke-linecap="round"/><path d="M17.4 ${eyeCenterY - 3.6} L20.9 ${eyeCenterY - 3.6 + 0.4 * shrug}" fill="none" stroke="#fff" stroke-width="0.9" stroke-linecap="round"/>`;
+    if (shrug > 0.05) onFace += `<g opacity="${shrug}"><ellipse cx="${3.4 - 0.8 * shrug}" cy="${24.2 - 3.4 * shrug}" rx="${2.2 * shrug}" ry="${1.9 * shrug}" fill="${bottomColor}" stroke="#fff" stroke-width="0.8"/><ellipse cx="${28.6 + 0.8 * shrug}" cy="${24.2 - 3.4 * shrug}" rx="${2.2 * shrug}" ry="${1.9 * shrug}" fill="${bottomColor}" stroke="#fff" stroke-width="0.8"/></g>`;
+    onFace += `<text x="25" y="5" font-size="7" font-weight="700" fill="${bottomColor}" font-family="Figtree, sans-serif">?</text>`;
+  }
+  if (moodName === 'working') {
+    const keys = [0, 1, 2, 3, 4, 5].map((keyIndex) => `<rect x="${7.4 + keyIndex * 3}" y="29.4" width="2.4" height="1.2" rx="0.4" fill="#fff" opacity="${(keyIndex === 1 && tappingLeft > 0.6) || (keyIndex === 4 && tappingRight > 0.6) ? 1 : 0.55}"/>`).join('');
+    onFace += `<rect x="5.5" y="28.4" width="21" height="3.6" rx="1.4" fill="${moodNavyInk}" opacity=".85"/>${keys}
+    <ellipse cx="11" cy="${27.6 - 1.6 * tappingLeft}" rx="2.4" ry="2" fill="${bottomColor}" stroke="#fff" stroke-width="0.8"/><ellipse cx="21" cy="${27.6 - 1.6 * tappingRight}" rx="2.4" ry="2" fill="${bottomColor}" stroke="#fff" stroke-width="0.8"/>`;
+    onFace += [0, 1, 2].map((sparkIndex) => { const sparkProgress = (seconds * 0.8 + sparkIndex / 3) % 1; return `<path d="M${25 + sparkIndex * 2} ${6 - sparkProgress * 5} l0.9 0.9 l-0.9 0.9 l-0.9 -0.9z" fill="${topColor}" opacity="${(1 - sparkProgress) * 0.9}"/>`; }).join('');
+  }
+  if (moodName === 'thinking') {
+    onFace += '<path d="M11.2 15.0 Q12.9 13.2 14.6 14.6" fill="none" stroke="#fff" stroke-width="0.9" stroke-linecap="round"/><path d="M17.6 14.2 Q19.4 12.4 21.0 13.8" fill="none" stroke="#fff" stroke-width="0.9" stroke-linecap="round"/>';
+    onFace += `<g fill="${bottomColor}">${[0, 1, 2].map((dotIndex) => { const dotPulse = Math.max(0, sine(seconds * 4 - dotIndex)); return `<circle cx="${24 + dotIndex * 2.6}" cy="${1 - dotIndex * 1.4}" r="${0.6 + 0.25 * dotPulse}" opacity="${0.4 + 0.6 * dotPulse}"/>`; }).join('')}</g>`;
+  }
+  if (startleSpikes > 0.05) {
+    onFace += [[16, -3], [31, 27], [1, 27], [24, 10], [8, 10]].map(([spikeX, spikeY]) => `<line x1="${spikeX}" y1="${spikeY}" x2="${16 + (spikeX - 16) * (1 + 0.25 * startleSpikes)}" y2="${18 + (spikeY - 18) * (1 + 0.25 * startleSpikes)}" stroke="${bottomColor}" stroke-width="1" stroke-linecap="round" opacity="${startleSpikes}"/>`).join('');
+  }
+
+  faceElement.innerHTML = `<defs><linearGradient id="${id}-fill" x1="${gradientStartX}%" y1="${gradientStartY}%" x2="${100 - gradientStartX}%" y2="${100 - gradientStartY}%"><stop offset="0" stop-color="${topColor}"/><stop offset="1" stop-color="${bottomColor}"/></linearGradient></defs>
+  ${behindBody}
+  <g transform="translate(${offsetX} ${offsetY}) translate(16 18) scale(${narrowing - 0.18 * Math.abs(headShake)} ${1 - 0.14 * headDown}) translate(-16 -18)"><g transform="rotate(${rotationDegrees} 16 18)">
+  <path d="${moodBodyPath(corners, bodyShape)}" fill="url(#${id}-fill)" stroke="${moodFaceOutline}" stroke-width="1.3" stroke-linejoin="round"/>
+  ${moodEyeMarkup(12.9 + eyeShiftX, eyeCenterY, eyes[0], `${id}-left-eye`, -1)}${moodEyeMarkup(19.1 + eyeShiftX * 0.8, eyeCenterY, eyes[1], `${id}-right-eye`, 1)}
+  ${onFace}
+  </g></g>${inFront}`;
+}
+
+const moodCards = [...document.querySelectorAll('[data-mood]')];
+const moodCardsPlaying = new Set();
+function holdMoodFrame(moodCard) {
+  const moodName = moodCard.dataset.mood;
+  drawMoodFace(moodCard.querySelector('[data-mood-face]'), moodName, moodPlayback[moodName].endSeconds, false);
+}
+function playMood(moodCard) {
+  if (moodCardsPlaying.has(moodCard)) return;
+  moodCardsPlaying.add(moodCard);
+  const moodName = moodCard.dataset.mood;
+  const { startSeconds, endSeconds } = moodPlayback[moodName];
+  const face = moodCard.querySelector('[data-mood-face]');
+  const playStartedAt = performance.now();
+  function nextFrame(now) {
+    const seconds = startSeconds + (now - playStartedAt) / 1000;
+    if (seconds >= endSeconds) { holdMoodFrame(moodCard); moodCardsPlaying.delete(moodCard); return; }
+    drawMoodFace(face, moodName, seconds, true);
+    requestAnimationFrame(nextFrame);
+  }
+  requestAnimationFrame(nextFrame);
+}
+moodCards.forEach(holdMoodFrame);
+if (moodCards.length && !prefersReducedMotion) {
+  // Each row (states, then reactions) plays its faces one after another once it is seen.
+  document.querySelectorAll('.moods__row').forEach((moodRow) => {
+    playOnceWhenSeen(moodRow, async () => {
+      for (const moodCard of moodRow.querySelectorAll('[data-mood]')) { playMood(moodCard); await wait(220); }
+    });
+  });
+  moodCards.forEach((moodCard) => moodCard.addEventListener('pointerenter', () => playMood(moodCard)));
 }

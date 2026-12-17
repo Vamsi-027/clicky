@@ -40,6 +40,17 @@
   --color-mascot-shadow: oklch(38% 0.17 262 / 0.35);
   --color-dim: oklch(23% 0.055 262 / 0.38);
 
+  /* Clicky's cursor moods: the same top/bottom colors as the app's ClickyCursorMoods.swift. */
+  --mood-calm-top: #6FB1FF; --mood-calm-bottom: #2F6FE8;
+  --mood-listening-top: #56D0FF; --mood-listening-bottom: #2F7BFF;
+  --mood-thinking-top: #B8AEFF; --mood-thinking-bottom: #6A6CF0;
+  --mood-pointing-top: #6FB1FF; --mood-pointing-bottom: #2F6FE8;
+  --mood-working-top: #4FE6C4; --mood-working-bottom: #2F7BFF;
+  --mood-happy-top: #FFB37A; --mood-happy-bottom: #FF6FA8;
+  --mood-unsure-top: #7FE0CF; --mood-unsure-bottom: #2E9CB8;
+  --mood-startled-top: #FFE16B; --mood-startled-bottom: #FF9B3D;
+  --mood-sorry-top: #B3BED3; --mood-sorry-bottom: #5B6A86;
+
   --font-display: "Shantell Sans", "Figtree", system-ui, sans-serif;
   --font-body: "Figtree", system-ui, sans-serif;
   --font-hand: "Shantell Sans", "Noteworthy", cursive;
