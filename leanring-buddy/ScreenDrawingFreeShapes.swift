@@ -1171,7 +1171,7 @@ nonisolated extension ScreenDrawingLineParser {
         }
 
         /// circle(cx, cy, r): a circle by its center and radius.
-        let isScreenDrawingCircleSpotCall = number(at: 0) != nil && number(at: 1) != nil
+        let isCenterAndRadiusCall = number(at: 0) != nil && number(at: 1) != nil
             && (number(at: 2) != nil || optionNumber("radius", "r") != nil)
             && number(at: 3) == nil
 
@@ -1195,7 +1195,7 @@ nonisolated extension ScreenDrawingLineParser {
         let hasTextStyleOptions = textStyle(isTitle: false).hasAnyStyle
 
         switch functionName {
-        case "circle" where isScreenDrawingCircleSpotCall, "disc", "disk", "dot", "filledcircle":
+        case "circle" where isCenterAndRadiusCall, "disc", "disk", "dot", "filledcircle":
             let isDot = functionName != "circle"
             guard let circleSpot = centerAndRadius(defaultRadius: isDot ? 6 : nil) else { return nil }
             let center = circleSpot.center
@@ -1209,10 +1209,10 @@ nonisolated extension ScreenDrawingLineParser {
             return command
 
         case "ellipse", "oval":
-            if isScreenDrawingCircleSpotCall {
+            if isCenterAndRadiusCall {
                 guard let circleSpot = centerAndRadius(defaultRadius: nil) else { return nil }
-            let center = circleSpot.center
-            let radius = circleSpot.radius
+                let center = circleSpot.center
+                let radius = circleSpot.radius
                 return freeShape("circle", ScreenDrawingFreeShapeBuilder.ellipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)), label: text(from: 3))
             }
             guard let x = number(at: 0), let y = number(at: 1),
