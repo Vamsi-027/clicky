@@ -84,6 +84,12 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
     /// The soft, blurred copy of the screen behind a whiteboard card
     /// (`ScreenDrawingBoardBackdrop`), kept in the zoom picture store.
     case boardBackdrop(rect: CGRect, pictureIdentifier: Int)
+    /// Free drawing (ScreenDrawingFreeShapes.swift): any outline with its
+    /// fill, width and dashes; the label sits to its right.
+    case freeShape(kindName: String, elements: [ScreenDrawingPathElement], style: ScreenDrawingShapeStyle, label: String?)
+    /// Words in a chosen font and size (`style.size` in points);
+    /// `origin` is their top-left, top middle or top-right by alignment.
+    case styledText(origin: CGPoint, text: String, style: ScreenDrawingTextStyle)
 
     /// The same shape in a display overlay's view coordinates (top-left
     /// origin of that display).
@@ -158,6 +164,10 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return .questionPill(rect: viewRect(rect), text: text)
         case .boardBackdrop(let rect, let pictureIdentifier):
             return .boardBackdrop(rect: viewRect(rect), pictureIdentifier: pictureIdentifier)
+        case .freeShape(let kindName, let elements, let style, let label):
+            return .freeShape(kindName: kindName, elements: elements.map { $0.mapped(viewPoint) }, style: style, label: label)
+        case .styledText(let origin, let text, let style):
+            return .styledText(origin: viewPoint(origin), text: text, style: style)
         }
     }
 
@@ -232,6 +242,10 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return .questionPill(rect: movedRect(rect), text: text)
         case .boardBackdrop(let rect, let pictureIdentifier):
             return .boardBackdrop(rect: movedRect(rect), pictureIdentifier: pictureIdentifier)
+        case .freeShape(let kindName, let elements, let style, let label):
+            return .freeShape(kindName: kindName, elements: elements.map { $0.mapped(movedPoint) }, style: style, label: label)
+        case .styledText(let origin, let text, let style):
+            return .styledText(origin: movedPoint(origin), text: text, style: style)
         }
     }
 
@@ -298,6 +312,10 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return "asked \"\(text.prefix(60))\" above the board"
         case .boardBackdrop:
             return "softened the screen behind the board"
+        case .freeShape(let kindName, _, _, let label):
+            return label.map { "drew a \(kindName) \"\($0)\"" } ?? "drew a \(kindName)"
+        case .styledText(_, let text, _):
+            return "wrote \"\(text.prefix(60))\""
         }
     }
 
@@ -370,6 +388,17 @@ nonisolated enum ScreenDrawingMarkShape: Equatable, Sendable {
             return rect.insetBy(dx: -24, dy: -12)
         case .boardBackdrop(let rect, _):
             return rect
+        case .freeShape(_, let elements, let style, let label):
+            let shapeBounds = ScreenDrawingFreeShapeBuilder.bounds(of: elements) ?? .zero
+            let lineAllowance = (style.lineWidth ?? ScreenDrawingShapeStyle.defaultLineWidth) + 8
+            var paddedBounds = shapeBounds.insetBy(dx: -lineAllowance, dy: -lineAllowance)
+            if let label {
+                paddedBounds.size.width += CGFloat(label.count) * 11 + 40
+            }
+            return paddedBounds
+        case .styledText(let origin, let text, let style):
+            let textSize = ScreenDrawingStyledTextLayout.estimatedSize(of: text, style: style)
+            return ScreenDrawingStyledTextLayout.frame(origin: origin, size: textSize, alignment: style.alignment).insetBy(dx: -12, dy: -12)
         }
     }
 
@@ -415,6 +444,9 @@ nonisolated struct ScreenDrawingMark: Identifiable, Sendable {
     var staysThroughPageTurns = false
     /// Set when a page turn fades this mark: it pans off to the left too.
     var slidesAwayWhileErasing = false
+    /// Any color beyond the six inks (`color: "#0FA3A3"`); drawn instead of
+    /// `inkColor` when set.
+    var customInkColor: ScreenDrawingRGBColor? = nil
 
     var revealEndDate: Date {
         drawStartDate.addingTimeInterval(revealDurationInSeconds)
@@ -491,7 +523,8 @@ final class ScreenDrawingCanvas: ObservableObject {
         markIdentifier: String? = nil,
         boardContentRect: CGRect? = nil,
         slidesInWithPageTurn: Bool = false,
-        staysThroughPageTurns: Bool = false
+        staysThroughPageTurns: Bool = false,
+        customInkColor: ScreenDrawingRGBColor? = nil
     ) {
         // A new mark while the old drawing is fading: drop the old one now.
         if erasingStartDate != nil {
@@ -509,7 +542,8 @@ final class ScreenDrawingCanvas: ObservableObject {
             markIdentifier: markIdentifier,
             boardContentRect: boardContentRect,
             slidesInWithPageTurn: slidesInWithPageTurn,
-            staysThroughPageTurns: staysThroughPageTurns
+            staysThroughPageTurns: staysThroughPageTurns,
+            customInkColor: customInkColor
         ))
         // Links' dashes keep flowing while the drawing is up, so the
         // overlay keeps redrawing (an erase sets its own end).
@@ -605,10 +639,11 @@ final class ScreenDrawingCanvas: ObservableObject {
     /// Changes the pen color of the marks the model named `markIdentifier`.
     /// Returns false when there is no such mark on screen.
     @discardableResult
-    func recolorMark(withIdentifier markIdentifier: String, to inkColor: ScreenDrawingInkColor) -> Bool {
+    func recolorMark(withIdentifier markIdentifier: String, to inkColor: ScreenDrawingInkColor, customColor: ScreenDrawingRGBColor? = nil) -> Bool {
         var didFindMark = false
         for markIndex in marks.indices where marks[markIndex].markIdentifier == markIdentifier {
             marks[markIndex].inkColor = inkColor
+            marks[markIndex].customInkColor = customColor
             didFindMark = true
         }
         return didFindMark
@@ -640,7 +675,8 @@ final class ScreenDrawingCanvas: ObservableObject {
             changeStartDate: changeStartDate,
             boardContentRect: oldMark.boardContentRect,
             slidesInWithPageTurn: oldMark.slidesInWithPageTurn,
-            staysThroughPageTurns: oldMark.staysThroughPageTurns
+            staysThroughPageTurns: oldMark.staysThroughPageTurns,
+            customInkColor: oldMark.customInkColor
         )
         animateUntil(max(
             changeStartDate.addingTimeInterval(ScreenDrawingBoardChangeTiming.durationInSeconds),
@@ -879,7 +915,7 @@ nonisolated enum ScreenDrawingMarkPathBuilder {
         case .callout(let rect, _, _, _):
             return Path(roundedRect: rect.insetBy(dx: -4, dy: -4), cornerRadius: 8, style: .continuous)
         case .label, .stepNumber, .write, .sticky, .spotlight, .board, .flowDot, .boxGlow, .chart, .table, .formula, .stepList,
-             .questionPill, .boardBackdrop:
+             .questionPill, .boardBackdrop, .freeShape, .styledText:
             return nil
         }
     }
@@ -1340,6 +1376,18 @@ struct ScreenDrawingMarksView: View {
     private static let stickyNotePaperColor = Color(red: 1.0, green: 0.95, blue: 0.69)
     private static let stickyNoteInkColor = Color(hex: "#0E1C36")
 
+    /// The mark's own color (any color the model named), else its ink.
+    static func penColor(for mark: ScreenDrawingMark) -> Color {
+        if let customInkColor = mark.customInkColor {
+            return swiftUIColor(for: customInkColor)
+        }
+        return swiftUIColor(for: mark.inkColor)
+    }
+
+    static func swiftUIColor(for rgbColor: ScreenDrawingRGBColor) -> Color {
+        Color(.sRGB, red: rgbColor.red, green: rgbColor.green, blue: rgbColor.blue, opacity: rgbColor.alpha)
+    }
+
     static func swiftUIColor(for inkColor: ScreenDrawingInkColor) -> Color {
         switch inkColor {
         case .blue:
@@ -1426,7 +1474,7 @@ struct ScreenDrawingMarksView: View {
                                     shapeBeforeChange.convertedToView(ofScreenFrame: screenFrame),
                                     drawingDate: drawingDate,
                                     wobbleSeed: mark.wobbleSeed,
-                                    inkColor: Self.swiftUIColor(for: mark.inkColor),
+                                    inkColor: Self.penColor(for: mark),
                                     revealProgress: 1,
                                     canvasSize: canvasSize,
                                     in: oldShapeContext
@@ -1441,7 +1489,7 @@ struct ScreenDrawingMarksView: View {
                         viewShape,
                         drawingDate: drawingDate,
                         wobbleSeed: mark.wobbleSeed,
-                        inkColor: Self.swiftUIColor(for: mark.inkColor),
+                        inkColor: Self.penColor(for: mark),
                         revealProgress: revealProgressForShape,
                         canvasSize: canvasSize,
                         pictureMorph: pictureMorphForShape,
@@ -1976,9 +2024,148 @@ struct ScreenDrawingMarksView: View {
             backdropContext.opacity *= ScreenDrawingSceneEasing.easeOut(revealProgress)
             backdropContext.draw(Image(decorative: softScenePicture, scale: 1).interpolation(.medium), in: rect)
 
+        case .freeShape(_, let elements, let style, let label):
+            drawFreeShape(elements: elements, style: style, inkColor: penColor, revealProgress: revealProgress, in: graphicsContext)
+            guard let label, textOpacity > 0, let shapeBounds = ScreenDrawingFreeShapeBuilder.bounds(of: elements) else { return }
+            let fitsOnTheRight = shapeBounds.maxX + 12 + estimatedLabelPillWidth(of: label) < canvasSize.width
+            drawLabelPill(
+                label,
+                at: fitsOnTheRight ? CGPoint(x: shapeBounds.maxX + 12, y: shapeBounds.midY) : CGPoint(x: shapeBounds.minX - 12, y: shapeBounds.midY),
+                anchor: fitsOnTheRight ? .leading : .trailing,
+                color: penColor,
+                opacity: textOpacity,
+                canvasSize: canvasSize,
+                in: graphicsContext
+            )
+
+        case .styledText(let origin, let text, let style):
+            drawStyledText(text, origin: origin, style: style, inkColor: penColor, revealProgress: revealProgress, in: graphicsContext)
+
         case .pointRing, .highlight, .underline, .check, .cross:
             return
         }
+    }
+
+    /// Free drawing: the outline is drawn by the pen (a white casing under
+    /// it on the real screen keeps it readable), and the fill washes in
+    /// once the outline is mostly there.
+    private func drawFreeShape(
+        elements: [ScreenDrawingPathElement],
+        style: ScreenDrawingShapeStyle,
+        inkColor: Color,
+        revealProgress: Double,
+        in graphicsContext: GraphicsContext
+    ) {
+        let shapePath = Path(ScreenDrawingFreeShapeBuilder.cgPath(from: elements))
+        var shapeContext = graphicsContext
+        shapeContext.opacity *= style.opacity
+
+        let fillOpacity = ScreenDrawingFreeShapeTiming.fillOpacity(revealProgress: revealProgress, hasOutline: style.hasOutline)
+        if fillOpacity > 0 {
+            if let fillColor = style.fillColor {
+                shapeContext.fill(shapePath, with: .color(Self.swiftUIColor(for: fillColor).opacity(fillOpacity)))
+            } else if let inkFillOpacity = style.inkFillOpacity {
+                shapeContext.fill(shapePath, with: .color(inkColor.opacity(inkFillOpacity * fillOpacity)))
+            }
+        }
+
+        guard style.hasOutline else { return }
+        let lineWidth = style.lineWidth ?? ScreenDrawingShapeStyle.defaultLineWidth
+        let revealedPath = shapePath.trimmedPath(from: 0, to: revealProgress)
+        let dashPattern = style.dashPattern ?? []
+        // Dotted lines need round caps to show as dots.
+        shapeContext.stroke(
+            revealedPath,
+            with: .color(.white.opacity(0.85)),
+            style: StrokeStyle(lineWidth: lineWidth + 2.5, lineCap: .round, lineJoin: .round, dash: dashPattern)
+        )
+        shapeContext.stroke(
+            revealedPath,
+            with: .color(inkColor),
+            style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round, dash: dashPattern)
+        )
+    }
+
+    /// Words in their chosen font, typed in letter by letter, on an
+    /// optional card; without a card a thin white casing (the same idea as
+    /// the pen's) keeps them readable over a busy screen.
+    private func drawStyledText(
+        _ text: String,
+        origin: CGPoint,
+        style: ScreenDrawingTextStyle,
+        inkColor: Color,
+        revealProgress: Double,
+        in graphicsContext: GraphicsContext
+    ) {
+        let visibleCharacterCount = Int((Double(text.count) * revealProgress).rounded(.up))
+        guard visibleCharacterCount > 0 else { return }
+        let font = Self.styledTextFont(for: style)
+        let fontSize = style.size ?? ScreenDrawingTextStyle.defaultSizeInPoints
+
+        // Measured once in full, so the typed part never shifts as the
+        // rest arrives (the rest is laid out but clear).
+        let fullTextSize = graphicsContext.resolve(Text(text).font(font)).measure(
+            in: CGSize(width: ScreenDrawingStyledTextLayout.maximumLineWidthInPoints, height: 4_000)
+        )
+        let textFrame = ScreenDrawingStyledTextLayout.frame(origin: origin, size: fullTextSize, alignment: style.alignment)
+
+        if let backgroundColor = style.backgroundColor {
+            let cardPadding = ScreenDrawingStyledTextLayout.cardPadding(forFontSize: fontSize)
+            let cardRect = textFrame.insetBy(dx: -cardPadding, dy: -cardPadding * 0.6)
+            var cardContext = graphicsContext
+            cardContext.opacity *= min(1, revealProgress * 4)
+            cardContext.fill(
+                Path(roundedRect: cardRect, cornerRadius: min(14, cardRect.height / 3), style: .continuous),
+                with: .color(Self.swiftUIColor(for: backgroundColor))
+            )
+        }
+
+        let visibleText = String(text.prefix(visibleCharacterCount))
+        let hiddenRemainder = String(text.dropFirst(visibleCharacterCount))
+        func typedWords(in wordsColor: Color) -> Text {
+            Text(visibleText).font(font).foregroundColor(wordsColor)
+                + Text(hiddenRemainder).font(font).foregroundColor(.clear)
+        }
+
+        if style.backgroundColor == nil {
+            let casingWidth = max(1.2, fontSize / 18)
+            let casingText = graphicsContext.resolve(typedWords(in: .white.opacity(0.9)))
+            for casingAngleIndex in 0..<8 {
+                let casingAngle = Double(casingAngleIndex) * .pi / 4
+                let casingOffset = CGSize(width: cos(casingAngle) * casingWidth, height: sin(casingAngle) * casingWidth)
+                graphicsContext.draw(casingText, in: textFrame.offsetBy(dx: casingOffset.width, dy: casingOffset.height))
+            }
+        }
+        graphicsContext.draw(typedWords(in: inkColor), in: textFrame)
+    }
+
+    /// The SwiftUI font for free words: Clicky's handwriting by default,
+    /// the system faces by design, or an installed font by name.
+    static func styledTextFont(for style: ScreenDrawingTextStyle) -> Font {
+        let fontSize = style.size ?? ScreenDrawingTextStyle.defaultSizeInPoints
+        let systemWeight: Font.Weight = style.isBold ? .bold : .medium
+        var font: Font
+        switch ScreenDrawingFontFamily.named(style.fontName) {
+        case .handwritten:
+            font = style.isBold ? ClickyFonts.display(size: fontSize) : ClickyFonts.spoken(size: fontSize)
+        case .systemSans:
+            font = .system(size: fontSize, weight: systemWeight, design: .default)
+        case .systemRounded:
+            font = .system(size: fontSize, weight: systemWeight, design: .rounded)
+        case .systemSerif:
+            font = .system(size: fontSize, weight: systemWeight, design: .serif)
+        case .systemMonospaced:
+            font = .system(size: fontSize, weight: systemWeight, design: .monospaced)
+        case .installed(let familyName):
+            font = .custom(familyName, size: fontSize)
+            if style.isBold {
+                font = font.bold()
+            }
+        }
+        if style.isItalic {
+            font = font.italic()
+        }
+        return font
     }
 
     /// The question above a whiteboard: a navy pill opens from the middle,

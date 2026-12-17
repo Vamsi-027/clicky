@@ -73,7 +73,9 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
     /// Erases one mark drawn earlier with `id: "name"`.
     case eraseMark(markIdentifier: String)
     /// Changes the color of one mark drawn earlier with `id: "name"`.
-    case recolorMark(markIdentifier: String, inkColor: ScreenDrawingInkColor)
+    /// `customColor` is set for any color beyond the six inks ("#0FA3A3",
+    /// "teal"); `inkColor` is then the closest default.
+    case recolorMark(markIdentifier: String, inkColor: ScreenDrawingInkColor, customColor: ScreenDrawingRGBColor? = nil)
     /// Erase everything drawn so far.
     case clearDrawing
     /// Page tour: scroll the page back to where screenshot N was taken,
@@ -166,6 +168,15 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
     case pictureLayer(colorText: String, pathData: String, strokeWidth: Double?)
     case pictureEnd
 
+    /// Free drawing (ScreenDrawingFreeShapes.swift): any outline (triangle,
+    /// polygon, star, arc, smooth curve, Bézier, SVG path…) in screenshot
+    /// pixels or board units, with its fill, line width and dashes.
+    /// `kindName` ("triangle", "star") is for the history.
+    case freeShape(kindName: String, elements: [ScreenDrawingPathElement], style: ScreenDrawingShapeStyle, label: String?)
+    /// Words at x, y (their top-left, or top center/right with align:) in
+    /// any font and size.
+    case styledText(x: CGFloat, y: CGFloat, text: String, style: ScreenDrawingTextStyle)
+
     var isMark: Bool {
         switch self {
         case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
@@ -175,7 +186,8 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
         case .point, .ring, .highlight, .underline, .arrow, .label, .stepNumber,
              .frame, .trace, .write, .sticky, .check, .cross, .spotlight, .zoom, .callout, .clickTarget,
              .board, .boardNode, .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardChange, .boardTie,
-             .boardChart, .boardTable, .boardFormula, .boardPage, .boardSteps, .boardTick, .boardRecap:
+             .boardChart, .boardTable, .boardFormula, .boardPage, .boardSteps, .boardTick, .boardRecap,
+             .freeShape, .styledText:
             return true
         }
     }
@@ -222,6 +234,9 @@ nonisolated struct ScreenDrawingMarkOptions: Equatable, Sendable {
     /// A name the model gives a mark so it can erase or recolor it later.
     var markIdentifier: String?
     var inkColor: ScreenDrawingInkColor?
+    /// Any other color (`color: "#0FA3A3"`, `color: "teal"`), used in
+    /// place of the ink.
+    var customColor: ScreenDrawingRGBColor?
     /// Screen image number for just this mark (instead of onScreen(n)).
     var screenNumber: Int?
 
@@ -233,6 +248,21 @@ nonisolated struct ScreenDrawingMarkOptions: Equatable, Sendable {
     /// Whiteboard box words read by name (`node("db", "Orders", shape:
     /// "database", icon: "lock")`).
     static let boardTextArgumentNames: Set<String> = ["shape", "kind", "style", "icon", "unit", "units", "look", "tone"]
+    /// Free drawing options, read by name with "_" and "-" dropped
+    /// (`fill: "#FFD166"`, `thickness: 6`, `dash: "dotted"`, `font: "serif"`,
+    /// `size: 40`, `rotate: 30`…).
+    static let freeDrawingArgumentNames: Set<String> = [
+        "fill", "stroke", "outline", "thickness", "linewidth", "strokewidth", "lineweight", "pen",
+        "dash", "dashed", "dashes", "opacity", "alpha", "rotate", "rotation", "turn",
+        "font", "fontname", "family", "typeface", "size", "fontsize", "textsize", "bold", "italic", "weight",
+        "background", "bg", "backgroundcolor", "align", "alignment",
+        "corner", "corners", "rounded", "radius", "r", "sides", "points", "tips", "inner", "closed", "close",
+    ]
+
+    /// "line_width" and "line-width" read as "linewidth".
+    static func normalizedFreeDrawingArgumentName(_ argumentName: String) -> String {
+        argumentName.lowercased().replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "-", with: "")
+    }
 }
 
 /// One argument of a call line: a number, or text (quoted or a bare word).
@@ -309,7 +339,15 @@ nonisolated enum ScreenDrawingLineParser {
         var positionalArguments: [ScreenDrawingArgument] = []
         var boardGridNumbers: [String: Int] = [:]
         var boardTextOptions: [String: String] = [:]
+        var freeDrawingOptions: [String: ScreenDrawingArgument] = [:]
         for namedArgument in namedArguments {
+            if let argumentName = namedArgument.name,
+               ScreenDrawingMarkOptions.freeDrawingArgumentNames.contains(
+                   ScreenDrawingMarkOptions.normalizedFreeDrawingArgumentName(argumentName)
+               ) {
+                freeDrawingOptions[ScreenDrawingMarkOptions.normalizedFreeDrawingArgumentName(argumentName)] = namedArgument.argument
+                continue
+            }
             if let argumentName = namedArgument.name?.lowercased(),
                ScreenDrawingMarkOptions.boardTextArgumentNames.contains(argumentName) {
                 let optionText = namedArgument.argument.textValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -349,7 +387,16 @@ nonisolated enum ScreenDrawingLineParser {
                 let markIdentifier = namedArgument.argument.textValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 markOptions.markIdentifier = markIdentifier.isEmpty ? nil : markIdentifier
             case "color", "colour":
-                markOptions.inkColor = ScreenDrawingInkColor.named(namedArgument.argument.textValue)
+                // The six inks by their own names keep their tuned look;
+                // any other name or hex code is used as written.
+                let colorText = namedArgument.argument.textValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let exactInkColor = ScreenDrawingInkColor(rawValue: colorText.lowercased()) {
+                    markOptions.inkColor = exactInkColor
+                } else if let customColor = ScreenDrawingRGBColor.parse(colorText) {
+                    markOptions.customColor = customColor
+                } else {
+                    markOptions.inkColor = ScreenDrawingInkColor.named(colorText)
+                }
             case "screen":
                 if let screenNumber = namedArgument.argument.numberValue, screenNumber >= 1 {
                     markOptions.screenNumber = Int(screenNumber)
@@ -359,12 +406,24 @@ nonisolated enum ScreenDrawingLineParser {
             }
         }
 
+        // stroke: "#hex" is the line's color when color: wasn't given.
+        if markOptions.inkColor == nil, markOptions.customColor == nil,
+           let strokeColorText = freeDrawingOptions["stroke"]?.textValue,
+           let strokeColor = ScreenDrawingRGBColor.parse(strokeColorText) {
+            if let exactInkColor = ScreenDrawingInkColor(rawValue: strokeColorText.lowercased().trimmingCharacters(in: .whitespaces)) {
+                markOptions.inkColor = exactInkColor
+            } else {
+                markOptions.customColor = strokeColor
+            }
+        }
+
         guard let command = makeCommand(
             functionName: callParts.functionName,
             arguments: positionalArguments,
             markOptions: markOptions,
             boardGridNumbers: boardGridNumbers,
-            boardTextOptions: boardTextOptions
+            boardTextOptions: boardTextOptions,
+            freeDrawingOptions: freeDrawingOptions
         ) else {
             return .ignored(reason: "unsupported or malformed call: \(line.prefix(40))")
         }
@@ -486,7 +545,8 @@ nonisolated enum ScreenDrawingLineParser {
         arguments: [ScreenDrawingArgument],
         markOptions: ScreenDrawingMarkOptions,
         boardGridNumbers: [String: Int] = [:],
-        boardTextOptions: [String: String] = [:]
+        boardTextOptions: [String: String] = [:],
+        freeDrawingOptions: [String: ScreenDrawingArgument] = [:]
     ) -> ScreenDrawingCommand? {
         let numbers = arguments.map(\.numberValue)
 
@@ -550,6 +610,14 @@ nonisolated enum ScreenDrawingLineParser {
                 iconWord: boardTextOptions["icon"],
                 look: boardTextOptions["look"]
             )
+        }
+
+        if let freeDrawingCommand = makeFreeDrawingCommand(
+            functionName: functionName.lowercased(),
+            arguments: arguments,
+            freeDrawingOptions: freeDrawingOptions
+        ) {
+            return freeDrawingCommand
         }
 
         switch functionName.lowercased() {
@@ -793,9 +861,14 @@ nonisolated enum ScreenDrawingLineParser {
         case "color", "recolor", "colour":
             // color("save", "red")
             let textArguments = arguments.map(\.textValue).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            guard textArguments.count >= 2,
-                  !textArguments[0].isEmpty,
-                  let inkColor = ScreenDrawingInkColor.named(textArguments[1]) else { return nil }
+            guard textArguments.count >= 2, !textArguments[0].isEmpty else { return nil }
+            if let exactInkColor = ScreenDrawingInkColor(rawValue: textArguments[1].lowercased()) {
+                return .recolorMark(markIdentifier: textArguments[0], inkColor: exactInkColor)
+            }
+            if let customColor = ScreenDrawingRGBColor.parse(textArguments[1]) {
+                return .recolorMark(markIdentifier: textArguments[0], inkColor: .blue, customColor: customColor)
+            }
+            guard let inkColor = ScreenDrawingInkColor.named(textArguments[1]) else { return nil }
             return .recolorMark(markIdentifier: textArguments[0], inkColor: inkColor)
 
         case "erase", "remove", "undraw":

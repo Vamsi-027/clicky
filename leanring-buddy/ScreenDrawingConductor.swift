@@ -119,6 +119,8 @@ final class ScreenDrawingConductor {
         let cursorTarget: CGPoint?
         let cursorLabel: String?
         var inkColor: ScreenDrawingInkColor = .blue
+        /// Any color beyond the six inks (`color: "#0FA3A3"`).
+        var customInkColor: ScreenDrawingRGBColor? = nil
         /// The name the model gave the mark (`id: "save"`), if any.
         var markIdentifier: String? = nil
         /// For erase("id") and color("id", "red"): runs on the canvas when
@@ -497,11 +499,11 @@ final class ScreenDrawingConductor {
                     }
                 }
             ))
-        case .recolorMark(let markIdentifier, let inkColor):
+        case .recolorMark(let markIdentifier, let inkColor, let customColor):
             addPlacedMark(PlacedMark(
                 shape: nil, displayFrame: .zero, cursorTarget: nil, cursorLabel: nil,
                 canvasActionAtStart: { screenDrawingCanvas in
-                    if !screenDrawingCanvas.recolorMark(withIdentifier: markIdentifier, to: inkColor) {
+                    if !screenDrawingCanvas.recolorMark(withIdentifier: markIdentifier, to: inkColor, customColor: customColor) {
                         print("✏️ Screen drawing: color(\"\(markIdentifier)\") found no mark with that id")
                     }
                 }
@@ -546,6 +548,12 @@ final class ScreenDrawingConductor {
             among: screenCaptures
         )?.pageTourScrollPosition != nil
         placedMark.inkColor = markOptions.inkColor ?? Self.defaultInkColor(for: placedShape)
+        placedMark.customInkColor = markOptions.customColor
+        // Free words without a color are Clicky's navy, readable on a board
+        // and (with their white casing) on any screen.
+        if case .styledText = placedShape, markOptions.inkColor == nil, markOptions.customColor == nil {
+            placedMark.customInkColor = .navy
+        }
         placedMark.markIdentifier = markOptions.markIdentifier
         if let activeBoardLayout, Self.movesWithBoardCamera(placedShape) {
             placedMark.boardContentFrame = activeBoardLayout.drawingAreaFrame
@@ -876,7 +884,8 @@ final class ScreenDrawingConductor {
                 markIdentifier: placedMark.markIdentifier,
                 boardContentRect: placedMark.boardContentFrame,
                 slidesInWithPageTurn: placedMark.slidesInWithPageTurn,
-                staysThroughPageTurns: placedMark.staysThroughPageTurns
+                staysThroughPageTurns: placedMark.staysThroughPageTurns,
+                customInkColor: placedMark.customInkColor
             )
             if placedMark.isWalkthroughClickTarget {
                 screenDrawingCanvas.keepsMarksUntilErased = true
@@ -958,7 +967,8 @@ final class ScreenDrawingConductor {
             drawStartDate: penStartDate,
             revealDurationInSeconds: Self.revealDuration(for: adjustedShape),
             inkColor: placedMark.inkColor,
-            markIdentifier: placedMark.markIdentifier
+            markIdentifier: placedMark.markIdentifier,
+            customInkColor: placedMark.customInkColor
         )
         let shouldPlayPenSounds = self.shouldPlayPenSounds
         runStep(at: penStartDate) {
@@ -966,6 +976,20 @@ final class ScreenDrawingConductor {
                 ScreenDrawingPenSound.play(for: adjustedShape)
             }
         }
+    }
+
+    /// Free words' size in points: the model's size in its own units
+    /// (screenshot pixels or board units) scaled to the screen, or the
+    /// default (bigger for titles), within readable limits.
+    nonisolated static func styledTextSizeInPoints(style: ScreenDrawingTextStyle, pointsPerUnit: CGFloat) -> CGFloat {
+        let sizeInPoints: CGFloat
+        if let sizeInModelUnits = style.size {
+            sizeInPoints = sizeInModelUnits * max(0.3, pointsPerUnit)
+        } else {
+            let defaultSize = style.isTitle ? ScreenDrawingTextStyle.titleSizeInPoints : ScreenDrawingTextStyle.defaultSizeInPoints
+            sizeInPoints = defaultSize * min(1, max(0.5, pointsPerUnit))
+        }
+        return min(ScreenDrawingTextStyle.sizeRangeInPoints.upperBound, max(ScreenDrawingTextStyle.sizeRangeInPoints.lowerBound, sizeInPoints))
     }
 
     /// How long the pen takes on each kind of mark.
@@ -1040,6 +1064,11 @@ final class ScreenDrawingConductor {
             return ScreenDrawingQuestionPillLayout.revealDuration(forQuestion: text)
         case .boardBackdrop:
             return ScreenDrawingBoardBackdrop.fadeInDurationInSeconds
+        case .freeShape(_, let elements, let style, _):
+            // A fill-only shape just washes in.
+            return style.hasOutline ? ScreenDrawingFreeShapeTiming.revealDuration(forElementCount: elements.count) : 0.5
+        case .styledText(_, let text, _):
+            return ScreenDrawingFreeShapeTiming.revealDuration(forText: text)
         }
     }
 
@@ -1222,6 +1251,19 @@ final class ScreenDrawingConductor {
 
         case .spotlight(let x, let y, let width, let height):
             return PlacedMark(shape: .spotlight(rect: mappedRect(x, y, width, height)), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+
+        case .freeShape(let kindName, let elements, let style, let label):
+            // Drawn exactly where the model put it: free drawing isn't
+            // snapped to controls.
+            let mappedElements = elements.map { element in element.mapped { mappedPoint($0.x, $0.y) } }
+            return PlacedMark(shape: .freeShape(kindName: kindName, elements: mappedElements, style: style, label: label), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
+
+        case .styledText(let x, let y, let text, var style):
+            // A size in screenshot pixels grows with the screenshot's scale,
+            // so it matches the text the model saw next to it.
+            let screenshotPointsPerPixel = hypot(mappedPoint(100, 0).x - mappedPoint(0, 0).x, mappedPoint(100, 0).y - mappedPoint(0, 0).y) / 100
+            style.size = Self.styledTextSizeInPoints(style: style, pointsPerUnit: screenshotPointsPerPixel)
+            return PlacedMark(shape: .styledText(origin: mappedPoint(x, y), text: text, style: style), displayFrame: displayFrame, cursorTarget: nil, cursorLabel: nil)
 
         case .zoom(let x, let y, let width, let height, let label):
             return placeZoom(
@@ -1622,6 +1664,12 @@ final class ScreenDrawingConductor {
         }
 
         switch command {
+        case .freeShape(let kindName, let elements, let style, let label):
+            let boardElements = elements.map { element in element.mapped { boardPoint($0.x, $0.y) } }
+            return boardMark(.freeShape(kindName: kindName, elements: boardElements, style: style, label: label))
+        case .styledText(let x, let y, let text, var style):
+            style.size = Self.styledTextSizeInPoints(style: style, pointsPerUnit: boardLayout.pointsPerUnit)
+            return boardMark(.styledText(origin: boardPoint(x, y), text: text, style: style))
         case .boardNode(let x, let y, let width, let height, let text):
             return boardMark(.node(rect: boardRect(x, y, width, height), text: text))
         case .point(let x, let y, let label):

@@ -2483,7 +2483,25 @@ final class CompanionManager: ObservableObject {
     - callout(x, y, width, height, "words")  labels a part of the screen with a numbered badge (1, 2, 3... in the order you write them) and lists its words in a legend card that clicky puts on calm space. use callouts, not lots of rings and labels, when you name several parts of one window, like "what's everything in this toolbar?" or a tour of an app. two to six per answer, two to five words each, and say each one as you add it.
     - onScreen(n)  the marks after this go on screen image n (from its label). only needed when it isn't the cursor's screen.
 
-    any mark can also take named options at the end: id: "name" to refer to it later, color: "red" (blue, red, green, orange, purple or yellow; blue is the default), and screen: n for just that mark. later lines can change a named mark: color("name", "green") recolors it and erase("name") removes it, for example circle the wrong setting in red, then once you've explained the fix, color it green. clear() erases everything.
+    any mark can also take named options at the end: id: "name" to refer to it later, color: "red" (blue, red, green, orange, purple and yellow are clicky's own inks; any other color name like "teal", "navy", "coral", "pink", "brown", "black" or a hex code like "#0FA3A3" works too; blue is the default), and screen: n for just that mark. later lines can change a named mark: color("name", "green") recolors it and erase("name") removes it, for example circle the wrong setting in red, then once you've explained the fix, color it green. clear() erases everything.
+
+    free drawing: when a picture, sketch, diagram or shape would explain it better than the marks above (geometry, a map, a floor plan, a logo idea, a graph you sketch by hand, a shape the user asks for), draw it yourself. these work on the screen (screenshot pixels) and on a board (board units):
+    - circle(cx, cy, r)  a circle by its center and radius. dot(cx, cy, r) is a filled one.
+    - ellipse(x, y, width, height)  an oval filling that box.
+    - rect(x, y, width, height, corner: 12)  a rectangle; corner rounds it. square(x, y, size).
+    - triangle(x1, y1, x2, y2, x3, y3)  any triangle by its corners; triangle(x, y, width, height) is one pointing up in that box.
+    - polygon(x1, y1, x2, y2, x3, y3, ...)  any closed shape through the corners. polyline(...) is the same without closing.
+    - pentagon(cx, cy, r), hexagon(cx, cy, r), octagon(cx, cy, r), diamond(cx, cy, r), ngon(cx, cy, r, sides: 9)  regular shapes.
+    - star(cx, cy, r, points: 5)  a star; inner: 0.45 sets how deep its corners go.
+    - arc(cx, cy, r, startDegrees, endDegrees)  part of a circle (0 is 3 o'clock, angles go clockwise). wedge(...) is the same closed to the center, a pie slice.
+    - curve(x1, y1, x2, y2, x3, y3, ...)  a smooth curve through the points (a wave, a path, a hand-drawn graph line). blob(...) closes it into a smooth closed shape.
+    - bezier(x0, y0, c1x, c1y, c2x, c2y, x1, y1)  an exact cubic bezier curve; six numbers make a quadratic one.
+    - heart(cx, cy, size).
+    - svg("M10 10 L90 10 Q120 40 90 70 Z")  any outline at all as svg path data in the same coordinates (M, L, H, V, C, S, Q, T, A, Z, upper case absolute or lower case relative). use it for things the other shapes can't make: a fish, a river, a lightning bolt, a logo.
+    shape options: color: (the line), fill: "#FFD166" (or fill: true for a soft wash of the line's color, fill: "solid"), thickness: 6 (line width in points, 1 to 24), dash: "dashed" or "dotted", stroke: "none" (fill only), opacity: 0.5, rotate: 30 (degrees, around its middle), and a "label" at the end is written beside it.
+    - title(x, y, "words")  big bold words. text(x, y, "words", font: "serif", size: 28)  words in any font and size. caption(x, y, "words") the same with clicky's defaults. x, y is the words' top-left.
+    text options: font: "handwritten" (default), "sans", "rounded", "serif", "mono", "marker", "chalk", "typewriter", "script", "poster" (or any mac font's name, like "Avenir Next" or "Georgia"); size: (in the same units as x and y); bold: true; italic: true; color:; background: "#FFF3B0" puts the words on a colored card; align: "center" makes x, y the top middle.
+    draw like a good illustrator: a few clean shapes with a calm palette (two or three colors plus navy), fills lighter than outlines, and words big enough to read. build the drawing up in step with your say lines.
 
     whiteboard: when an idea is easier to see than to hear (how something works, the steps of a process, how parts connect, a comparison, a simple trend), open a whiteboard and sketch a small diagram on it while you talk, like a teacher at a board. clicky puts a white card on a calm part of the screen; you don't pick where. it works even when no screenshot was sent. don't use it for a one-line fact or when pointing at the real screen answers the question.
     - board("title", cols: 3, rows: 2)  opens the card with a short title (two to five words) and a grid for its boxes: cols across, rows down (each 1 to 6; pick the smallest grid that fits your boxes, e.g. cols: 4, rows: 1 for four steps in a row). everything up to endBoard() is on the board.
@@ -2508,7 +2526,7 @@ final class CompanionManager: ObservableObject {
     - table("plan | price | storage", "free | $0 | 5 GB", "pro | $10 | 2 TB")  a compare table written row by row; the first row is the header. up to 7 rows of 4 cells. a cell that says yes or no becomes a green check or a red cross, good for pros and cons.
     - formula("a^2 + b^2 = c^2")  a formula set neatly: ^ raises (x^{n+1} for more than one character), _ lowers (a_1), and sqrt, pi, theta, <=, >=, !=, ->, * become real symbols.
     - each of these fills the whole board, or one grid cell with col: and row:, so one chart can sit beside a few boxes. formula can also take board coordinates first: formula(300, 300, "...").
-    - you can also put label, write, check, cross and trace on the board in board coordinates (600 wide, 360 tall, (0, 0) at the top-left).
+    - you can also put label, write, check, cross, trace and every free drawing call (shapes, title, text) on the board in board coordinates (600 wide, 360 tall, (0, 0) at the top-left), for example to draw a triangle with its sides labeled, a simple map, or a sketch no node picture fits.
 
     longer lessons: when the user asks to be taught something, wants it explained in detail or step by step, or it truly has several parts, teach it as a short lesson on the board instead of cramming one page:
     - board("title", pages: 3)  says how many pages the lesson has, so each page shows "1 of 3" in its corner. two to four pages.

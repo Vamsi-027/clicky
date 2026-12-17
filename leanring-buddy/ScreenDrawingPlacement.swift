@@ -390,7 +390,7 @@ nonisolated enum ScreenDrawingScreenChangeRules {
         case .zoom(let sourceRect, _, _, _), .callout(let sourceRect, _, _, _):
             return sourceRect
         case .arrow, .label, .trace, .write, .sticky, .spotlight, .board, .node, .group, .link, .flowDot, .boxGlow, .chart, .table, .formula, .stepList,
-             .questionPill, .boardBackdrop:
+             .questionPill, .boardBackdrop, .freeShape, .styledText:
             return nil
         }
     }
