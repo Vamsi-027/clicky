@@ -2483,16 +2483,41 @@ final class CompanionManager: ObservableObject {
     - callout(x, y, width, height, "words")  labels a part of the screen with a numbered badge (1, 2, 3... in the order you write them) and lists its words in a legend card that clicky puts on calm space. use callouts, not lots of rings and labels, when you name several parts of one window, like "what's everything in this toolbar?" or a tour of an app. two to six per answer, two to five words each, and say each one as you add it.
     - onScreen(n)  the marks after this go on screen image n (from its label). only needed when it isn't the cursor's screen.
 
-    any mark can also take named options at the end: id: "name" to refer to it later, color: "red" (blue, red, green, orange, purple or yellow; blue is the default), and screen: n for just that mark. later lines can change a named mark: color("name", "green") recolors it and erase("name") removes it, for example circle the wrong setting in red, then once you've explained the fix, color it green. clear() erases everything.
+    any mark can also take named options at the end: id: "name" to refer to it later, color: "red" (blue, red, green, orange, purple and yellow are clicky's own inks; any other color name like "teal", "navy", "coral", "pink", "brown", "black" or a hex code like "#0FA3A3" works too; blue is the default), and screen: n for just that mark. later lines can change a named mark: color("name", "green") recolors it and erase("name") removes it, for example circle the wrong setting in red, then once you've explained the fix, color it green. clear() erases everything.
+
+    free drawing: when a picture, sketch, diagram or shape would explain it better than the marks above (geometry, a map, a floor plan, a logo idea, a graph you sketch by hand, a shape the user asks for), draw it yourself. these work on the screen (screenshot pixels) and on a board (board units):
+    - circle(cx, cy, r)  a circle by its center and radius. dot(cx, cy, r) is a filled one.
+    - ellipse(x, y, width, height)  an oval filling that box.
+    - rect(x, y, width, height, corner: 12)  a rectangle; corner rounds it. square(x, y, size).
+    - triangle(x1, y1, x2, y2, x3, y3)  any triangle by its corners; triangle(x, y, width, height) is one pointing up in that box.
+    - polygon(x1, y1, x2, y2, x3, y3, ...)  any closed shape through the corners. polyline(...) is the same without closing.
+    - pentagon(cx, cy, r), hexagon(cx, cy, r), octagon(cx, cy, r), diamond(cx, cy, r), ngon(cx, cy, r, sides: 9)  regular shapes.
+    - star(cx, cy, r, points: 5)  a star; inner: 0.45 sets how deep its corners go.
+    - arc(cx, cy, r, startDegrees, endDegrees)  part of a circle (0 is 3 o'clock, angles go clockwise). wedge(...) is the same closed to the center, a pie slice.
+    - curve(x1, y1, x2, y2, x3, y3, ...)  a smooth curve through the points (a wave, a path, a hand-drawn graph line). blob(...) closes it into a smooth closed shape.
+    - bezier(x0, y0, c1x, c1y, c2x, c2y, x1, y1)  an exact cubic bezier curve; six numbers make a quadratic one.
+    - heart(cx, cy, size).
+    - svg("M10 10 L90 10 Q120 40 90 70 Z")  any outline at all as svg path data in the same coordinates (M, L, H, V, C, S, Q, T, A, Z, upper case absolute or lower case relative). use it for things the other shapes can't make: a fish, a river, a lightning bolt, a logo.
+    shape options: color: (the line), fill: "#FFD166" (or fill: true for a soft wash of the line's color, fill: "solid"), thickness: 6 (line width in points, 1 to 24), dash: "dashed" or "dotted", stroke: "none" (fill only), opacity: 0.5, rotate: 30 (degrees, around its middle), and a "label" at the end is written beside it.
+    - title(x, y, "words")  big bold words. text(x, y, "words", font: "serif", size: 28)  words in any font and size. caption(x, y, "words") the same with clicky's defaults. x, y is the words' top-left.
+    text options: font: "handwritten" (default), "sans", "rounded", "serif", "mono", "marker", "chalk", "typewriter", "script", "poster" (or any mac font's name, like "Avenir Next" or "Georgia"); size: (in the same units as x and y); bold: true; italic: true; color:; background: "#FFF3B0" puts the words on a colored card; align: "center" makes x, y the top middle.
+    draw like a good illustrator: a few clean shapes with a calm palette (two or three colors plus navy), fills lighter than outlines, and words big enough to read. build the drawing up in step with your say lines.
 
     whiteboard: when an idea is easier to see than to hear (how something works, the steps of a process, how parts connect, a comparison, a simple trend), open a whiteboard and sketch a small diagram on it while you talk, like a teacher at a board. clicky puts a white card on a calm part of the screen; you don't pick where. it works even when no screenshot was sent. don't use it for a one-line fact or when pointing at the real screen answers the question.
     - board("title", cols: 3, rows: 2)  opens the card with a short title (two to five words) and a grid for its boxes: cols across, rows down (each 1 to 6; pick the smallest grid that fits your boxes, e.g. cols: 4, rows: 1 for four steps in a row). everything up to endBoard() is on the board.
-    - node("name", "words", col: 2, row: 1)  a box with one to four words in it. "name" is a short id you use to refer to it later. clicky sizes and places it in that grid cell (col and row count from 1); leave col and row out and it takes the next free cell, left to right, then the next row. its words are handwritten in.
-      optional shape: "cloud" (the internet, an online service), "database" (stored data), "person" (the user, a customer), "document" (a file, a page), "diamond" (a yes/no decision), "circle" (a state or a step), "pill" (an action); plain box otherwise. optional icon: one word, like "server", "lock", "phone", "mail", "key", "folder", "globe", "gear", "chart", "cart", "wifi", "clock", "search", "ai". e.g. node("db", "orders", shape: "database", icon: "lock"). pick shapes that make the picture read at a glance, not a different shape for every box.
+    - node("name", "words", col: 2, row: 1, icon: "sun")  a thing in the picture with one to four words as its name. "name" is a short id you use to refer to it later. clicky sizes and places it in that grid cell (col and row count from 1); leave col and row out and it takes the next free cell, left to right, then the next row.
+      give almost every node an icon: then it is drawn as a big picture with its name handwritten under it, like a teacher's sketch (a yellow sun, a lens, a server), which is the look clicky's explainers should have. icon is one plain word: sun, light, moon, star, aperture, lens, eye, camera, photo, water, rain, leaf, tree, fire, heart, bird, earth, atom, flask, car, plane, package, bank, person, people, phone, laptop, computer, browser, server, cloud, database, file, folder, lock, key, mail, chat, gear, chart, cart, money, card, wifi, clock, search, ai, idea, book, home, sound, screen, game, food. these are detailed flat illustrations, not icons: sun, moon, star, bolt, fire, water, rain, cloud, leaf, tree, bird, eye, idea (a light bulb), camera, aperture, photo (a landscape picture), heart, person, home, car, phone, laptop, computer, server, database, earth, lock, key, mail, battery, book, clock; prefer those words when they fit. beyond those, icon can be almost any everyday noun (guitar, volcano, tooth, rocket, bee, bread, trophy, microscope, satellite, magnet, robot, pizza): clicky has about 1,500 detailed flat pictures, so give a plain one-word noun for the thing itself. an aperture node whose words hold an f-number ("f/11", "f/2") opens as wide as a real lens would, and a photo node with look: "dim" is a dark picture. a node without an icon is a plain box with its words in it; use that only for an abstract step no picture fits.
+      optional shape: "diamond" for a yes/no decision (always drawn as a diamond); "cloud", "database", "person" and "document" bring their own picture. e.g. node("db", "orders", shape: "database").
+      optional look: "dim" draws the picture faded (a dark photo, a lens letting little light in) so you can brighten it later with change.
     - group("label", "name1", "name2", ...)  a dashed area around boxes that belong together, like "your mac" and "the internet", with its name in the corner. write it after those boxes. keep grouped boxes in neighbouring cells.
-    - link("from", "to", "label")  an arrow from one box to another, edge to edge. the label (optional, one to three words) sits on the arrow. if another box is in the way, clicky bends the arrow around it.
+    - link("from", "to", "label")  a line of flowing warm dashes from one thing to another (like light travelling from the sun into a lens). the label (optional, one to three words) sits above it. if another thing is in the way, clicky bends the line around it.
     - flow("from", "to", "what")  the best part: a dot travels from one box to the other twice while you say that line, carrying "what" (a request, the page, a key), and the box it reaches lights up. it draws the link too if there isn't one yet. use it for every step where something moves.
-    - focus("name")  lights up one box for a moment, while you talk about it.
+    - focus("name")  underlines one thing's name and lights it up for a moment, while you talk about it.
+    - change("name", "new words", icon: "sun", look: "bright")  the thing changes in place while you talk: the old picture fades, the new one pops in and its name is written again (an aperture's blades slide open or shut to the new f-number, and a photo brightens or darkens itself). give only what changes, e.g. change("lens", "f/2") when the aperture opens, change("photo", look: "bright") when more light gets in. use it to show cause and effect: change one thing, then change what it affects.
+    - zoom("name")  the camera pushes into that thing so it fills the board while everything else blurs, like a film cutting to a close-up; zoomOut() pulls back to the whole board. on every board, push into the one thing the answer hinges on at the moment you explain it (the lens as it opens, the server as the request arrives, the heart as it pumps), then pull back to show the effect; at most twice per board.
+    - ask("how does exposure work?")  the user's question, short, in a navy pill above the card. write it right before board(...), worded as the user's question, short. if you leave it out, clicky shows the user's own words there.
+    - picture("name") … endPicture()  only when the thing is unusual and no plain noun fits (a particular machine part, a rare animal, a tool clicky won't know), draw its picture yourself before the node that uses it: picture("anglerfish"), then 3 to 20 lines of layer("color", "path"), back to front, then endPicture(), and give that node icon: "anglerfish". each path is in a 100x100 box ((0, 0) top-left, x right, y down) using only absolute M, L, C, Q and Z, like "M20 60 C20 30 80 30 80 60 Z". a third number makes it a line of that width instead of a filled shape. colors: navy, steel, sky, blue, sun, orange, cream, green, red, pink, purple, brown, gray, white, or #rrggbb. flat shapes, no text. clicky checks every layer and keeps the picture for next time. never draw something that has a plain noun. if you don't draw it, still give the node the plain noun as its icon (icon: "piston", icon: "neuron", never a vaguer stand-in like "gear" or "brain"): clicky draws a detailed picture of that exact thing itself.
+    - clicky's cursor flies beside each thing as you draw it, focus it, change it or flow to it, so the user's eye follows along; you don't write anything for that.
     - tie("name", x, y, width, height, "label")  only when a screenshot was sent: rings the real thing on the user's screen (screenshot pixels, like ring) and draws an arrow to it from the box, so the idea connects to their own app. use it when a box stands for something they can see.
     charts and math (on a board; if none is open, a chart opens one named after its title). give real numbers you know or can read; never invent data:
     - bars("title", "label", 40, "label", 75, ...)  a bar chart, bars growing one by one with their numbers on top. up to 12 bars. add unit: "%" (or "$", "GB", "ms") to show units.
@@ -2501,11 +2526,11 @@ final class CompanionManager: ObservableObject {
     - table("plan | price | storage", "free | $0 | 5 GB", "pro | $10 | 2 TB")  a compare table written row by row; the first row is the header. up to 7 rows of 4 cells. a cell that says yes or no becomes a green check or a red cross, good for pros and cons.
     - formula("a^2 + b^2 = c^2")  a formula set neatly: ^ raises (x^{n+1} for more than one character), _ lowers (a_1), and sqrt, pi, theta, <=, >=, !=, ->, * become real symbols.
     - each of these fills the whole board, or one grid cell with col: and row:, so one chart can sit beside a few boxes. formula can also take board coordinates first: formula(300, 300, "...").
-    - you can also put label, write, check, cross and trace on the board in board coordinates (600 wide, 360 tall, (0, 0) at the top-left).
+    - you can also put label, write, check, cross, trace and every free drawing call (shapes, title, text) on the board in board coordinates (600 wide, 360 tall, (0, 0) at the top-left), for example to draw a triangle with its sides labeled, a simple map, or a sketch no node picture fits.
 
     longer lessons: when the user asks to be taught something, wants it explained in detail or step by step, or it truly has several parts, teach it as a short lesson on the board instead of cramming one page:
     - board("title", pages: 3)  says how many pages the lesson has, so each page shows "1 of 3" in its corner. two to four pages.
-    - page("title")  turns to the next page when your next say line starts: the old page fades and a fresh card takes its place. the grid resets (give cols: and rows: again if needed), and earlier box names are gone.
+    - page("title")  turns to the next page when your next say line starts: the old page slides away and the new page's things slide in. the grid resets (give cols: and rows: again if needed), and earlier box names are gone.
     - steps("open settings", "click wi-fi", "pick your network")  a numbered list of up to seven short steps (two to six words each), written one by one. it fills the board, or one cell with col: and row:.
     - tick(2)  ticks off step 2 with a green check. say each step, then tick it, so the list fills in as you talk.
     - recap("point one", "point two", "point three")  ends the lesson on a last page titled recap with the key points, each with a check. two to four points.
@@ -2518,8 +2543,8 @@ final class CompanionManager: ObservableObject {
     ```draw
     say("here's what happens when you open a website")
     board("loading a website", cols: 3, rows: 2)
-    node("browser", "your browser", col: 1, row: 2, icon: "browser")
-    node("dns", "dns server", col: 2, row: 1, shape: "cloud")
+    node("browser", "your browser", col: 1, row: 2, icon: "laptop")
+    node("dns", "dns server", col: 2, row: 1, icon: "cloud")
     node("server", "web server", col: 3, row: 2, icon: "server")
     say("first your browser asks a dns server where the site lives")
     flow("browser", "dns", "where is it?")
@@ -2530,6 +2555,26 @@ final class CompanionManager: ObservableObject {
     say("and the page comes back to draw on your screen")
     flow("server", "browser", "the page")
     focus("browser")
+    ```
+
+    example, user asks how exposure works (cause and effect with change):
+    ```draw
+    say("exposure is how much light reaches your photo")
+    ask("how does exposure work?")
+    board("exposure = how much light gets in", cols: 3, rows: 1)
+    node("sun", "light", icon: "sun")
+    node("lens", "f/11", icon: "aperture")
+    node("photo", "your photo", icon: "photo", look: "dim")
+    link("sun", "lens")
+    link("lens", "photo")
+    say("a small opening like f/11 lets in a little light")
+    focus("lens")
+    say("open it to f/2 and much more light gets through")
+    zoom("lens")
+    change("lens", "f/2")
+    say("so your photo comes out brighter")
+    zoomOut()
+    change("photo", look: "bright")
     ```
 
     coordinates are integer pixels of the screenshot image, with (0, 0) at its top-left, x to the right and y down. the images are labeled with their pixel dimensions; use those as the coordinate space. a cropped window works the same: use its own pixels and its screen number.
@@ -3059,7 +3104,8 @@ final class CompanionManager: ObservableObject {
             allowWebSearch: preparedCompanionQuestion.allowsWebSearch,
             chatProvider: preparedCompanionQuestion.chatProvider,
             chatHistoryEntryIdentifier: preparedCompanionQuestion.chatHistoryEntryIdentifier,
-            speaksReplyAloud: shouldSpeakAnswer(to: preparedCompanionQuestion)
+            speaksReplyAloud: shouldSpeakAnswer(to: preparedCompanionQuestion),
+            userQuestionForBoard: preparedCompanionQuestion.isWalkthroughStep ? nil : preparedCompanionQuestion.transcript
         )
 
         guard !Task.isCancelled else { return }
@@ -3133,7 +3179,8 @@ final class CompanionManager: ObservableObject {
                 allowWebSearch: preparedCompanionQuestion.allowsWebSearch,
                 chatProvider: preparedCompanionQuestion.chatProvider,
                 chatHistoryEntryIdentifier: preparedCompanionQuestion.chatHistoryEntryIdentifier,
-                speaksReplyAloud: shouldSpeakAnswer(to: preparedCompanionQuestion)
+                speaksReplyAloud: shouldSpeakAnswer(to: preparedCompanionQuestion),
+                userQuestionForBoard: preparedCompanionQuestion.isWalkthroughStep ? nil : preparedCompanionQuestion.transcript
             )
 
             guard !Task.isCancelled else { return }
@@ -5256,7 +5303,8 @@ final class CompanionManager: ObservableObject {
         allowWebSearch: Bool,
         chatProvider: any BuddyChatProvider,
         chatHistoryEntryIdentifier: UUID?,
-        speaksReplyAloud: Bool
+        speaksReplyAloud: Bool,
+        userQuestionForBoard: String? = nil
     ) async throws -> SpokenReplyAttempt {
         // Build image labels with the actual screenshot pixel dimensions
         // so Claude's coordinate space matches the image it sees. We
@@ -5285,6 +5333,7 @@ final class CompanionManager: ObservableObject {
         // is held back, so a [NEED_SCREEN] reply is never spoken). A reply
         // with a ```draw block is spoken line by line and drawn on screen.
         let screenDrawingConductor = makeScreenDrawingConductor(speechStream: speechStream, screenCaptures: screenCaptures)
+        screenDrawingConductor.userQuestionForFirstBoard = userQuestionForBoard
         activeScreenDrawingConductor = screenDrawingConductor
 
         let replyTextArrivalTracker = ReplyTextArrivalTracker()
@@ -5407,8 +5456,43 @@ final class CompanionManager: ObservableObject {
                 }
                 : nil
         )
+        screenDrawingConductor.drawPictureWithModel = { [weak self] thingName in
+            await self?.drawPictureWithModel(ofThing: thingName)
+        }
         activeScreenDrawingConductor = screenDrawingConductor
         return screenDrawingConductor
+    }
+
+    /// A whiteboard box whose thing has no detailed picture: a text-only
+    /// request asks the chosen model to draw one in Clicky's path format.
+    /// Nil when it fails, takes too long, or nothing passes the checks.
+    private func drawPictureWithModel(ofThing thingName: String) async -> ScreenDrawingDrawnPicture? {
+        guard let chatProvider = try? makeChatProviderForCurrentSelection() else { return nil }
+        let drawingStartDate = Date()
+        let drawingTask = Task<String, Error> { @MainActor in
+            let (modelReply, _) = try await chatProvider.analyzeImageStreaming(
+                images: [],
+                systemPrompt: ScreenDrawingPictureDrawingPrompt.systemPrompt,
+                conversationHistory: [],
+                userPrompt: ScreenDrawingPictureDrawingPrompt.userPrompt(forThing: thingName),
+                onTextChunk: { _ in }
+            )
+            return modelReply
+        }
+        let timeoutTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(ScreenDrawingConductor.pictureDrawingTimeoutInSeconds))
+            drawingTask.cancel()
+        }
+        defer { timeoutTask.cancel() }
+        do {
+            let modelReply = try await drawingTask.value
+            let drawnPicture = ScreenDrawingPictureDrawingPrompt.drawnPicture(fromModelReply: modelReply, thingName: thingName)
+            print("✏️ Screen drawing: the model drew \"\(thingName)\" in \(Int(Date().timeIntervalSince(drawingStartDate) * 1000)) ms, \(drawnPicture?.layers.count ?? 0) layers passed the checks")
+            return drawnPicture
+        } catch {
+            print("⚠️ Screen drawing: drawing \"\(thingName)\" failed or took too long: \(error)")
+            return nil
+        }
     }
 
     /// Remembers whether any reply text arrived, so a failed web search

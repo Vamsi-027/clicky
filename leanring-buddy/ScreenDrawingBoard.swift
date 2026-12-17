@@ -180,6 +180,14 @@ nonisolated enum ScreenDrawingBoardDiagramLayout {
         hasIcon: Bool = false,
         style: ScreenDrawingBoardBoxStyle = .box
     ) -> CGRect {
+        if ScreenDrawingBoardPictureNode.isPicture(style: style, hasIcon: hasIcon) {
+            return ScreenDrawingBoardPictureNode.frameInBoardUnits(
+                text: text,
+                cell: cell,
+                columnCount: columnCount,
+                rowCount: rowCount
+            )
+        }
         let cellWidth = ScreenDrawingBoard.widthInUnits / CGFloat(columnCount)
         let cellHeight = ScreenDrawingBoard.heightInUnits / CGFloat(rowCount)
         // Room between neighbouring boxes for an arrow and its name.
@@ -302,6 +310,9 @@ nonisolated enum ScreenDrawingBoardBoxStyle: String, Equatable, Sendable, CaseIt
     var defaultIconWord: String? {
         switch self {
         case .person: return "person"
+        case .cloud: return "cloud"
+        case .database: return "database"
+        case .document: return "file"
         default: return nil
         }
     }
@@ -326,12 +337,26 @@ nonisolated enum ScreenDrawingBoardIcons {
         "clock": "clock.fill", "time": "clock.fill", "calendar": "calendar",
         "bolt": "bolt.fill", "fast": "bolt.fill", "power": "bolt.fill", "battery": "battery.100",
         "chart": "chart.bar.fill", "graph": "chart.line.uptrend.xyaxis", "search": "magnifyingglass",
-        "image": "photo.fill", "photo": "photo.fill", "video": "play.rectangle.fill", "music": "music.note",
+        "image": "photo.fill", "photo": "photo.fill", "picture": "photo.fill", "landscape": "photo.fill", "mountain": "photo.fill", "video": "play.rectangle.fill", "music": "music.note",
         "brain": "brain.head.profile", "ai": "sparkles", "idea": "lightbulb.fill", "book": "book.fill",
         "home": "house.fill", "house": "house.fill", "location": "mappin.and.ellipse", "map": "map.fill",
         "check": "checkmark.circle.fill", "warning": "exclamationmark.triangle.fill", "error": "xmark.octagon.fill",
         "download": "arrow.down.circle.fill", "upload": "arrow.up.circle.fill", "sync": "arrow.triangle.2.circlepath",
         "printer": "printer.fill", "camera": "camera.fill", "mic": "mic.fill", "speaker": "speaker.wave.2.fill",
+        "sun": "sun.max.fill", "light": "sun.max.fill", "sunlight": "sun.max.fill", "day": "sun.max.fill",
+        "bulb": "lightbulb.fill", "lightbulb": "lightbulb.fill", "lamp": "lightbulb.fill", "moon": "moon.fill", "night": "moon.fill", "star": "star.fill",
+        "aperture": "camera.aperture", "lens": "camera.aperture", "shutter": "camera.aperture", "eye": "eye.fill", "see": "eye.fill",
+        "water": "drop.fill", "drop": "drop.fill", "rain": "cloud.rain.fill", "snow": "snowflake", "wind": "wind",
+        "leaf": "leaf.fill", "plant": "leaf.fill", "tree": "tree.fill", "flower": "camera.macro",
+        "fire": "flame.fill", "heat": "flame.fill", "flame": "flame.fill", "energy": "bolt.fill",
+        "heart": "heart.fill", "love": "heart.fill", "health": "heart.fill", "bird": "bird.fill", "heron": "bird.fill", "fish": "fish.fill", "animal": "pawprint.fill",
+        "earth": "globe.americas.fill", "world": "globe.americas.fill", "planet": "globe.americas.fill",
+        "atom": "atom", "science": "atom", "lab": "flask.fill", "flask": "flask.fill", "temperature": "thermometer.medium",
+        "car": "car.fill", "plane": "airplane", "train": "tram.fill", "bike": "bicycle", "truck": "box.truck.fill", "package": "shippingbox.fill", "box": "shippingbox.fill",
+        "bank": "building.columns.fill", "building": "building.2.fill", "factory": "building.2.fill", "school": "graduationcap.fill",
+        "sound": "waveform", "wave": "waveform", "voice": "waveform", "puzzle": "puzzlepiece.fill", "gift": "gift.fill",
+        "trash": "trash.fill", "bug": "ladybug.fill", "list": "list.bullet", "screen": "display", "monitor": "display",
+        "game": "gamecontroller.fill", "ticket": "ticket.fill", "food": "fork.knife", "coffee": "cup.and.saucer.fill",
     ]
 
     /// The SF Symbol for an icon word, or the word itself when it already
@@ -354,6 +379,145 @@ nonisolated enum ScreenDrawingBoardIcons {
             }
         }
         return nil
+    }
+}
+
+/// The explainer look: a box with an icon is drawn as a big picture with
+/// its name written under it, like a teacher's sketch (a sun, a lens, a
+/// photo), with no outline around it. Decisions keep their diamond.
+nonisolated enum ScreenDrawingBoardPictureNode {
+
+    /// The picture's size on a full-size board, in board units.
+    static let pictureSizeInUnits: CGFloat = 84
+    /// Space between the picture and its name.
+    static let nameGapInUnits: CGFloat = 8
+
+    static func isPicture(style: ScreenDrawingBoardBoxStyle, hasIcon: Bool) -> Bool {
+        hasIcon && style != .diamond
+    }
+
+    /// As wide as the name needs (up to three lines), as tall as the
+    /// picture plus the name, kept inside its cell and centered in it.
+    static func frameInBoardUnits(
+        text: String,
+        cell: ScreenDrawingBoardGridCell,
+        columnCount: Int,
+        rowCount: Int
+    ) -> CGRect {
+        let cellWidth = ScreenDrawingBoard.widthInUnits / CGFloat(columnCount)
+        let cellHeight = ScreenDrawingBoard.heightInUnits / CGFloat(rowCount)
+        let widestFrame = max(60, cellWidth - 36)
+        let tallestFrame = max(36, cellHeight - 36)
+        let sidePadding: CGFloat = 16
+        let letterWidth = ScreenDrawingBoardDiagramLayout.letterWidthInUnits
+        let lettersPerLine = max(4, Int((widestFrame - sidePadding) / letterWidth))
+        let letterCount = max(1, text.count)
+        let lineCount = min(3, Int(ceil(Double(letterCount) / Double(lettersPerLine))))
+        let lettersOnLongestLine = min(letterCount, lettersPerLine)
+        let frameWidth = min(widestFrame, max(96, CGFloat(lettersOnLongestLine) * letterWidth + sidePadding))
+        let nameHeight = CGFloat(lineCount) * ScreenDrawingBoardDiagramLayout.lineHeightInUnits
+        let frameHeight = min(tallestFrame, pictureSizeInUnits + nameGapInUnits + nameHeight + 6)
+        let cellCenter = CGPoint(
+            x: (CGFloat(cell.column) - 0.5) * cellWidth,
+            y: (CGFloat(cell.row) - 0.5) * cellHeight
+        )
+        return CGRect(
+            x: cellCenter.x - frameWidth / 2,
+            y: cellCenter.y - frameHeight / 2,
+            width: frameWidth,
+            height: frameHeight
+        )
+    }
+
+    /// Where the picture and the name go inside a picture box (view
+    /// coordinates, y down): the name along the bottom, the picture a
+    /// square centered in the room above it, at most two thirds of the
+    /// box's height so it shrinks with a small board.
+    static func parts(of rect: CGRect, nameHeight: CGFloat, gap: CGFloat) -> (picture: CGRect, name: CGRect) {
+        let nameRect = CGRect(x: rect.minX, y: rect.maxY - nameHeight, width: rect.width, height: nameHeight)
+        let roomAbove = max(0, nameRect.minY - gap - rect.minY)
+        let pictureSize = max(12, min(rect.width, roomAbove, rect.height * 0.66))
+        let pictureRect = CGRect(
+            x: rect.midX - pictureSize / 2,
+            y: rect.minY + (roomAbove - pictureSize) / 2,
+            width: pictureSize,
+            height: pictureSize
+        )
+        return (pictureRect, nameRect)
+    }
+
+    /// Pictures of things with a natural color get it (a yellow sun, a
+    /// green leaf); everything else is drawn in Clicky's navy ink. A hex
+    /// color, or nil for navy.
+    static func naturalColorHex(forSymbolName symbolName: String) -> String? {
+        let warmSymbols = ["sun", "lightbulb", "star", "bolt", "sparkles"]
+        if warmSymbols.contains(where: { symbolName.hasPrefix($0) }) { return "#F2A93B" }
+        if symbolName.hasPrefix("flame") { return "#F47230" }
+        if ["leaf", "tree", "camera.macro"].contains(where: { symbolName.hasPrefix($0) }) { return "#2E9E5B" }
+        if ["drop", "cloud.rain", "snowflake", "fish"].contains(where: { symbolName.hasPrefix($0) }) { return "#3380FF" }
+        if symbolName.hasPrefix("heart") || symbolName.hasPrefix("ladybug") { return "#E5484D" }
+        return nil
+    }
+
+    /// Where Clicky's cursor flies while it talks about a box on the board:
+    /// just inside its right edge, a little above the middle (AppKit
+    /// coordinates, y up). The overlay sets the cursor 8 pt right and 12 pt
+    /// below its target, so it lands by the picture's lower right, like in
+    /// the launch video, without covering the picture or its name.
+    static func cursorSpot(besideBoxFrame boxFrame: CGRect) -> CGPoint {
+        CGPoint(x: boxFrame.maxX - 4, y: boxFrame.midY + boxFrame.height * 0.1)
+    }
+}
+
+/// How a picture on the board looks: as drawn, or faded (a dark photo, a
+/// closed lens), so a change(...) can brighten it while Clicky explains.
+nonisolated enum ScreenDrawingBoardPictureLook: String, Equatable, Sendable {
+    case normal
+    case dim
+
+    /// The words models use for each look; nil for anything else.
+    static func named(_ lookWord: String?) -> ScreenDrawingBoardPictureLook? {
+        guard let lookWord = lookWord?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !lookWord.isEmpty else {
+            return nil
+        }
+        let dimWords: Set<String> = ["dim", "dark", "darker", "faded", "fade", "off", "closed", "low", "gray", "grey", "shadow", "dull"]
+        let normalWords: Set<String> = ["normal", "bright", "brighter", "lit", "on", "open", "full", "light", "clear", "sunny", "vivid"]
+        if dimWords.contains(lookWord) { return .dim }
+        if normalWords.contains(lookWord) { return .normal }
+        return nil
+    }
+
+    /// How strongly the picture is drawn.
+    var pictureOpacity: Double {
+        switch self {
+        case .normal: return 1
+        case .dim: return 0.3
+        }
+    }
+}
+
+/// A box changing in place (change("lens", "f/2")): the old look fades out
+/// over the first part while the new one pops in and its name is written
+/// in again, so the change reads as one movement, without a bounce.
+nonisolated enum ScreenDrawingBoardChangeTiming {
+    static let durationInSeconds: TimeInterval = 0.9
+    /// The old look is gone by this fraction of the change.
+    static let oldShapeFadeFraction: Double = 0.4
+    /// The new look starts here, overlapping the fade a little.
+    static let newShapeStartFraction: Double = 0.25
+
+    /// 0 when the change starts, 1 when it is done.
+    static func progress(secondsSinceChange: TimeInterval) -> Double {
+        min(1, max(0, secondsSinceChange / durationInSeconds))
+    }
+
+    static func oldShapeOpacity(changeProgress: Double) -> Double {
+        max(0, 1 - changeProgress / oldShapeFadeFraction)
+    }
+
+    /// The new look's reveal (picture pop, then its name written in).
+    static func newShapeRevealProgress(changeProgress: Double) -> Double {
+        min(1, max(0, (changeProgress - newShapeStartFraction) / (1 - newShapeStartFraction)))
     }
 }
 

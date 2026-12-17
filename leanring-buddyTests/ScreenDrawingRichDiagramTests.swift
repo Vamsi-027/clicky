@@ -45,7 +45,8 @@ struct ScreenDrawingRichDiagramTests {
         #expect(ScreenDrawingBoardBoxStyle.named("banana") == .box)
         #expect(ScreenDrawingBoardBoxStyle.named(nil) == .box)
         #expect(ScreenDrawingBoardBoxStyle.person.defaultIconWord == "person")
-        #expect(ScreenDrawingBoardBoxStyle.cloud.defaultIconWord == nil)
+        #expect(ScreenDrawingBoardBoxStyle.cloud.defaultIconWord == "cloud")
+        #expect(ScreenDrawingBoardBoxStyle.diamond.defaultIconWord == nil)
     }
 
     @Test func iconWordsBecomeSymbolNames() {
@@ -71,13 +72,55 @@ struct ScreenDrawingRichDiagramTests {
         #expect(abs(diamond.midY - 90) < 0.01)
     }
 
-    @Test func anIconLeavesLessRoomForWords() {
+    @Test func anIconMakesAPictureWithItsNameUnderIt() {
         let cell = ScreenDrawingBoardGridCell(column: 1, row: 1)
-        // 15 letters fit on one line without an icon, 12 with one.
         let withoutIcon = ScreenDrawingBoardDiagramLayout.boxFrameInBoardUnits(text: "dns server here", cell: cell, columnCount: 3, rowCount: 2)
         let withIcon = ScreenDrawingBoardDiagramLayout.boxFrameInBoardUnits(text: "dns server here", cell: cell, columnCount: 3, rowCount: 2, hasIcon: true)
         #expect(withoutIcon.height == 44)
-        #expect(withIcon.height == 64)
+        // 15 letters on one line (16 fit): 15 x 9 + 16 wide; the 84 unit
+        // picture, an 8 unit gap, one 21 unit line and 6 to spare tall.
+        #expect(withIcon == CGRect(x: 100 - 75.5, y: 90 - 59.5, width: 151, height: 119))
+        // A decision keeps its diamond even with an icon.
+        let decision = ScreenDrawingBoardDiagramLayout.boxFrameInBoardUnits(text: "ok?", cell: cell, columnCount: 3, rowCount: 2, hasIcon: true, style: .diamond)
+        #expect(!ScreenDrawingBoardPictureNode.isPicture(style: .diamond, hasIcon: true))
+        #expect(decision.height != 119)
+    }
+
+    @Test func aPictureShrinksToFitAShortCell() {
+        // Three rows: cells are 120 tall, so a picture box is at most 84.
+        let frame = ScreenDrawingBoardPictureNode.frameInBoardUnits(
+            text: "sun", cell: ScreenDrawingBoardGridCell(column: 1, row: 1), columnCount: 3, rowCount: 3
+        )
+        #expect(frame.height == 84)
+        #expect(frame.width == 96)
+    }
+
+    @Test func pictureSitsAboveItsName() {
+        let parts = ScreenDrawingBoardPictureNode.parts(of: CGRect(x: 0, y: 0, width: 150, height: 100), nameHeight: 20, gap: 6)
+        #expect(parts.name == CGRect(x: 0, y: 80, width: 150, height: 20))
+        // Room above the name is 74; two thirds of the height is 66.
+        #expect(abs(parts.picture.height - 66) < 0.001)
+        #expect(abs(parts.picture.midX - 75) < 0.001)
+        #expect(abs(parts.picture.minY - 4) < 0.001)
+    }
+
+    @Test func naturalThingsKeepTheirColor() {
+        #expect(ScreenDrawingBoardPictureNode.naturalColorHex(forSymbolName: "sun.max.fill") == "#F2A93B")
+        #expect(ScreenDrawingBoardPictureNode.naturalColorHex(forSymbolName: "leaf.fill") == "#2E9E5B")
+        #expect(ScreenDrawingBoardPictureNode.naturalColorHex(forSymbolName: "camera.aperture") == nil)
+        #expect(ScreenDrawingBoardIcons.symbolName(forIconWord: "sun") == "sun.max.fill")
+        #expect(ScreenDrawingBoardIcons.symbolName(forIconWord: "aperture") == "camera.aperture")
+    }
+
+    @Test func softLinkBowsUpAndItsMiddleIsOnTheArc() {
+        let start = CGPoint(x: 0, y: 100)
+        let end = CGPoint(x: 200, y: 100)
+        // 8% of 200 is 16, toward the top of the screen (smaller y).
+        #expect(ScreenDrawingMarkPathBuilder.softLinkControlPoint(from: start, to: end) == CGPoint(x: 100, y: 84))
+        // A quadratic's middle is halfway to its control point.
+        #expect(ScreenDrawingMarkPathBuilder.pointOnSoftLink(atFraction: 0.5, through: [start, end]) == CGPoint(x: 100, y: 92))
+        #expect(ScreenDrawingMarkPathBuilder.pointOnSoftLink(atFraction: 0, through: [start, end]) == start)
+        #expect(ScreenDrawingMarkPathBuilder.pointOnSoftLink(atFraction: 1, through: [start, end]) == end)
     }
 
     // MARK: - Groups
