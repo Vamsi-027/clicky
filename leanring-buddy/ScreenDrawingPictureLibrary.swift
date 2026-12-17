@@ -29,6 +29,10 @@ nonisolated enum ScreenDrawingPictureReference: Equatable {
 
     static let libraryPrefix = "library:"
     static let drawnPrefix = "drawn:"
+    /// A picture Clicky is still asking the model to draw: the box keeps an
+    /// empty picture spot until it arrives (read as a symbol that doesn't
+    /// exist, so nothing is drawn).
+    static let pendingDrawnPrefix = "drawing:"
 
     init(storedName: String) {
         if storedName.hasPrefix(Self.libraryPrefix) {
@@ -297,7 +301,9 @@ nonisolated enum ScreenDrawingPictureLibraryMatching {
                 }
             }
         }
-        for candidateWord in candidateWords where !candidateWord.contains("-") {
+        // Only a one-word ask looks inside longer names: "jet engine" must
+        // not become "fire engine" (Clicky draws it instead).
+        for candidateWord in candidateWords where candidateWord == hyphenatedWord && !candidateWord.contains("-") {
             for word in [candidateWord, singular(of: candidateWord)] {
                 guard let namesWithWord = namesByWord[word], !namesWithWord.isEmpty else { continue }
                 return namesWithWord.min { firstName, secondName in
@@ -532,5 +538,40 @@ nonisolated final class ScreenDrawingDrawnPictureStore: @unchecked Sendable {
         for oldFileURL in filesOldestFirst.prefix(savedFileURLs.count - Self.maximumSavedPictureCount) {
             try? FileManager.default.removeItem(at: oldFileURL)
         }
+    }
+}
+
+// MARK: - Asking The Model To Draw A Picture
+
+/// The side request that draws one picture when a box's thing has no
+/// detailed picture: a text-only prompt and reading its reply (only
+/// layer(...) lines count, each checked like the ones in a drawing reply).
+nonisolated enum ScreenDrawingPictureDrawingPrompt {
+
+    static let systemPrompt = """
+    you draw one small flat illustration for a whiteboard explainer, in the style of Microsoft's Fluent Emoji Flat: simple bold shapes, flat fills, no outlines, no text, no shading except a darker or lighter shape on top. reply with only lines like these, nothing else:
+    layer("color", "path")
+    layer("color", "path", width)
+    draw back to front, 8 to 30 layers. each path is in a 100x100 box ((0, 0) top-left, x right, y down), uses only absolute M, L, C, Q and Z commands with numbers (no arcs, no lowercase letters, no H or V), and stays between 4 and 96. a third number makes the layer a line of that width (2 to 8) instead of a filled shape. colors: #rrggbb, or one of navy, steel, sky, blue, sun, orange, cream, green, darkgreen, lightgreen, red, pink, purple, brown, gray, darkgray, white. make the thing fill most of the box, recognizable at a glance, with its key parts visible (for a piston: the cylinder, the piston head, the rod and the crank).
+    """
+
+    static func userPrompt(forThing thingName: String) -> String {
+        "draw: \(thingName)"
+    }
+
+    /// The checked picture from the model's reply, or nil when fewer than
+    /// two layers pass the checks.
+    static func drawnPicture(fromModelReply modelReply: String, thingName: String) -> ScreenDrawingDrawnPicture? {
+        var checkedLayers: [ScreenDrawingDrawnPicture.Layer] = []
+        for replyLine in modelReply.components(separatedBy: .newlines) {
+            let trimmedLine = replyLine.trimmingCharacters(in: .whitespaces)
+            guard trimmedLine.lowercased().hasPrefix("layer") || trimmedLine.lowercased().hasPrefix("fillpath") else { continue }
+            guard case .command(.pictureLayer(let colorText, let pathData, let strokeWidth), _) = ScreenDrawingLineParser.parse(trimmedLine) else { continue }
+            guard checkedLayers.count < ScreenDrawingDrawnPictureRules.maximumLayerCount else { break }
+            if let checkedLayer = ScreenDrawingDrawnPictureRules.validatedLayer(colorText: colorText, pathData: pathData, strokeWidth: strokeWidth) {
+                checkedLayers.append(checkedLayer)
+            }
+        }
+        return ScreenDrawingDrawnPictureRules.finishedPicture(name: thingName, checkedLayers: checkedLayers)
     }
 }

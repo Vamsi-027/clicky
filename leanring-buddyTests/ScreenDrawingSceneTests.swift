@@ -249,3 +249,44 @@ struct ScreenDrawingSceneTests {
         }
     }
 }
+
+struct ScreenDrawingPictureDrawingTests {
+
+    @Test func drawnPictureIsReadFromTheModelsReply() {
+        let modelReply = """
+        ```
+        layer("navy", "M20 20 L80 20 L80 80 L20 80 Z")
+        layer("#F2A93B", "M30 50 Q50 20 70 50", 4)
+        layer("red", "M10 10 A5 5 0 0 1 20 20")
+        here is your picture
+        layer("sky", "M40 40 L60 40 L50 60 Z")
+        ```
+        """
+        let drawnPicture = ScreenDrawingPictureDrawingPrompt.drawnPicture(fromModelReply: modelReply, thingName: "Piston")
+        #expect(drawnPicture?.name == "piston")
+        // The arc layer fails the checks; the other three pass.
+        #expect(drawnPicture?.layers.count == 3)
+        #expect(drawnPicture?.layers[1].strokeWidth == 4)
+    }
+
+    @Test func replyWithoutUsableLayersGivesNoPicture() {
+        #expect(ScreenDrawingPictureDrawingPrompt.drawnPicture(fromModelReply: "sorry, I can't draw", thingName: "piston") == nil)
+        #expect(ScreenDrawingPictureDrawingPrompt.drawnPicture(fromModelReply: #"layer("navy", "M20 20 L80 20 Z")"#, thingName: "piston") == nil)
+    }
+
+    @Test func multiWordThingsDontBorrowAnotherThingsPicture() {
+        let libraryNames = ["fire-engine", "engine"]
+        let namesByWord = ScreenDrawingPictureLibraryMatching.namesByWord(["fire-engine"])
+        #expect(ScreenDrawingPictureLibraryMatching.bestPictureName(
+            forIconWord: "jet engine",
+            hasPicture: { $0 == "fire-engine" },
+            namesByWord: namesByWord
+        ) == nil)
+        #expect(!libraryNames.isEmpty)
+    }
+
+    @Test func pendingPictureIsNotADrawnPicture() {
+        let pendingReference = ScreenDrawingPictureReference(storedName: ScreenDrawingPictureReference.pendingDrawnPrefix + "piston")
+        #expect(pendingReference == .symbol("drawing:piston"))
+    }
+}

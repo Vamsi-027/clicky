@@ -2498,7 +2498,7 @@ final class CompanionManager: ObservableObject {
     - change("name", "new words", icon: "sun", look: "bright")  the thing changes in place while you talk: the old picture fades, the new one pops in and its name is written again (an aperture's blades slide open or shut to the new f-number, and a photo brightens or darkens itself). give only what changes, e.g. change("lens", "f/2") when the aperture opens, change("photo", look: "bright") when more light gets in. use it to show cause and effect: change one thing, then change what it affects.
     - zoom("name")  the camera pushes into that thing so it fills the board while everything else blurs, like a film cutting to a close-up; zoomOut() pulls back to the whole board. on every board, push into the one thing the answer hinges on at the moment you explain it (the lens as it opens, the server as the request arrives, the heart as it pumps), then pull back to show the effect; at most twice per board.
     - ask("how does exposure work?")  the user's question, short, in a navy pill above the card. write it right before board(...), worded as the user's question, short. if you leave it out, clicky shows the user's own words there.
-    - picture("name") … endPicture()  only when the thing is unusual and no plain noun fits (a particular machine part, a rare animal, a tool clicky won't know), draw its picture yourself before the node that uses it: picture("anglerfish"), then 3 to 20 lines of layer("color", "path"), back to front, then endPicture(), and give that node icon: "anglerfish". each path is in a 100x100 box ((0, 0) top-left, x right, y down) using only absolute M, L, C, Q and Z, like "M20 60 C20 30 80 30 80 60 Z". a third number makes it a line of that width instead of a filled shape. colors: navy, steel, sky, blue, sun, orange, cream, green, red, pink, purple, brown, gray, white, or #rrggbb. flat shapes, no text. clicky checks every layer and keeps the picture for next time. never draw something that has a plain noun.
+    - picture("name") … endPicture()  only when the thing is unusual and no plain noun fits (a particular machine part, a rare animal, a tool clicky won't know), draw its picture yourself before the node that uses it: picture("anglerfish"), then 3 to 20 lines of layer("color", "path"), back to front, then endPicture(), and give that node icon: "anglerfish". each path is in a 100x100 box ((0, 0) top-left, x right, y down) using only absolute M, L, C, Q and Z, like "M20 60 C20 30 80 30 80 60 Z". a third number makes it a line of that width instead of a filled shape. colors: navy, steel, sky, blue, sun, orange, cream, green, red, pink, purple, brown, gray, white, or #rrggbb. flat shapes, no text. clicky checks every layer and keeps the picture for next time. never draw something that has a plain noun. if you don't draw it, still give the node the plain noun as its icon (icon: "piston", icon: "neuron", never a vaguer stand-in like "gear" or "brain"): clicky draws a detailed picture of that exact thing itself.
     - clicky's cursor flies beside each thing as you draw it, focus it, change it or flow to it, so the user's eye follows along; you don't write anything for that.
     - tie("name", x, y, width, height, "label")  only when a screenshot was sent: rings the real thing on the user's screen (screenshot pixels, like ring) and draws an arrow to it from the box, so the idea connects to their own app. use it when a box stands for something they can see.
     charts and math (on a board; if none is open, a chart opens one named after its title). give real numbers you know or can read; never invent data:
@@ -5438,8 +5438,43 @@ final class CompanionManager: ObservableObject {
                 }
                 : nil
         )
+        screenDrawingConductor.drawPictureWithModel = { [weak self] thingName in
+            await self?.drawPictureWithModel(ofThing: thingName)
+        }
         activeScreenDrawingConductor = screenDrawingConductor
         return screenDrawingConductor
+    }
+
+    /// A whiteboard box whose thing has no detailed picture: a text-only
+    /// request asks the chosen model to draw one in Clicky's path format.
+    /// Nil when it fails, takes too long, or nothing passes the checks.
+    private func drawPictureWithModel(ofThing thingName: String) async -> ScreenDrawingDrawnPicture? {
+        guard let chatProvider = try? makeChatProviderForCurrentSelection() else { return nil }
+        let drawingStartDate = Date()
+        let drawingTask = Task<String, Error> { @MainActor in
+            let (modelReply, _) = try await chatProvider.analyzeImageStreaming(
+                images: [],
+                systemPrompt: ScreenDrawingPictureDrawingPrompt.systemPrompt,
+                conversationHistory: [],
+                userPrompt: ScreenDrawingPictureDrawingPrompt.userPrompt(forThing: thingName),
+                onTextChunk: { _ in }
+            )
+            return modelReply
+        }
+        let timeoutTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(ScreenDrawingConductor.pictureDrawingTimeoutInSeconds))
+            drawingTask.cancel()
+        }
+        defer { timeoutTask.cancel() }
+        do {
+            let modelReply = try await drawingTask.value
+            let drawnPicture = ScreenDrawingPictureDrawingPrompt.drawnPicture(fromModelReply: modelReply, thingName: thingName)
+            print("✏️ Screen drawing: the model drew \"\(thingName)\" in \(Int(Date().timeIntervalSince(drawingStartDate) * 1000)) ms, \(drawnPicture?.layers.count ?? 0) layers passed the checks")
+            return drawnPicture
+        } catch {
+            print("⚠️ Screen drawing: drawing \"\(thingName)\" failed or took too long: \(error)")
+            return nil
+        }
     }
 
     /// Remembers whether any reply text arrived, so a failed web search

@@ -217,6 +217,13 @@ final class ScreenDrawingConductor {
     /// "from→to" for every link drawn on the open board, so flow(...)
     /// draws the link first only when there isn't one.
     private var linkedBoardBoxPairs: Set<String> = []
+    /// Draws a picture of a thing with the model, text only (set by the
+    /// companion; nil turns side drawing off, e.g. in the onboarding).
+    var drawPictureWithModel: ((String) async -> ScreenDrawingDrawnPicture?)?
+    private var pictureDrawingRequestsStarted = 0
+    private var pictureWordsBeingDrawn: Set<String> = []
+    static let maximumPictureDrawingRequestsPerReply = 4
+    static let pictureDrawingTimeoutInSeconds: TimeInterval = 25
     /// ask("...") written before board(...): shown when the board opens.
     private var pendingQuestionText: String?
     /// The person's own question, set by the companion for a normal answer:
@@ -674,6 +681,51 @@ final class ScreenDrawingConductor {
             hasCachedDrawnPicture: { ScreenDrawingDrawnPictureStore.shared.hasPicture(named: $0) },
             symbolExists: { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil }
         )?.storedName
+    }
+
+    /// True when a box's icon word has no detailed picture (no hand-made
+    /// one, nothing in the library, nothing drawn before) and Clicky can
+    /// still ask for one in this reply.
+    private func shouldAskModelToDrawPicture(forIconWord iconWord: String, currentStoredName: String?) -> Bool {
+        guard drawPictureWithModel != nil,
+              pictureDrawingRequestsStarted < Self.maximumPictureDrawingRequestsPerReply else { return false }
+        let normalizedWord = ScreenDrawingDrawnPictureRules.normalizedName(iconWord)
+        guard !normalizedWord.isEmpty, !pictureWordsBeingDrawn.contains(normalizedWord) else { return false }
+        guard let currentStoredName else { return true }
+        // Only a plain SF Symbol is replaced; hero, library and drawn
+        // pictures already have the detail.
+        guard case .symbol(let symbolName) = ScreenDrawingPictureReference(storedName: currentStoredName) else { return false }
+        return ScreenDrawingIllustrations.illustrationName(forSymbolName: symbolName) == nil
+    }
+
+    /// Asks the model (text only, off the voice's path) to draw the thing,
+    /// checks and saves the picture, then changes the box to it in place if
+    /// the box is still on the board. The drawing is held up meanwhile.
+    private func askModelToDrawPicture(forIconWord iconWord: String, boxName: String, boxFrame: CGRect) {
+        guard let drawPictureWithModel else { return }
+        let normalizedWord = ScreenDrawingDrawnPictureRules.normalizedName(iconWord)
+        pictureDrawingRequestsStarted += 1
+        pictureWordsBeingDrawn.insert(normalizedWord)
+        screenDrawingCanvas.holdAutomaticErase(forReason: "picture-\(normalizedWord)", atMostSeconds: Self.pictureDrawingTimeoutInSeconds)
+        print("✏️ Screen drawing: asking the model to draw \"\(iconWord)\"")
+        let pictureDrawingTask = Task { [weak self] in
+            let drawnPicture = await drawPictureWithModel(iconWord)
+            guard let self else { return }
+            self.pictureWordsBeingDrawn.remove(normalizedWord)
+            defer { self.screenDrawingCanvas.releaseAutomaticEraseHold(forReason: "picture-\(normalizedWord)") }
+            guard !Task.isCancelled, let drawnPicture else {
+                print("✏️ Screen drawing: no usable picture came back for \"\(iconWord)\"; the box keeps its look")
+                return
+            }
+            ScreenDrawingDrawnPictureStore.shared.save(drawnPicture)
+            self.drawnPictureNamesThisReply.insert(drawnPicture.name)
+            print("✏️ Screen drawing: drew a picture \"\(drawnPicture.name)\" (\(drawnPicture.layers.count) layers)")
+            // Only the same box on the same board (not after a page turn).
+            guard case .node(let currentBoxFrame, _, _, _, _)? = self.boardBoxShapesByName[boxName],
+                  currentBoxFrame == boxFrame else { return }
+            self.changeBoardBox(named: boxName, newText: nil, newIconWord: drawnPicture.name, newLookWord: nil)
+        }
+        scheduledStepTasks.append(pictureDrawingTask)
     }
 
     /// Check marks are green and crosses red unless the model picks a
@@ -1589,7 +1641,18 @@ final class ScreenDrawingConductor {
             // A hero picture, a drawn one, a library one or a symbol this
             // Mac has: a box with nothing to show stays a box instead of an
             // empty picture.
-            let iconSymbolName = pictureStoredName(forIconWord: iconWord ?? boxStyle.defaultIconWord, boxStyle: boxStyle)
+            var iconSymbolName = pictureStoredName(forIconWord: iconWord ?? boxStyle.defaultIconWord, boxStyle: boxStyle)
+            // No detailed picture for this thing (only a plain symbol, or
+            // nothing): Clicky asks the model to draw one on the side and
+            // swaps it in when it arrives. Meanwhile the symbol shows, or an
+            // empty picture spot so the box already has its picture layout.
+            var pictureWordToDraw: String?
+            if let iconWord, boxStyle != .diamond, shouldAskModelToDrawPicture(forIconWord: iconWord, currentStoredName: iconSymbolName) {
+                pictureWordToDraw = iconWord
+                if iconSymbolName == nil {
+                    iconSymbolName = ScreenDrawingPictureReference.pendingDrawnPrefix + ScreenDrawingDrawnPictureRules.normalizedName(iconWord)
+                }
+            }
             let boxCell = ScreenDrawingBoardDiagramLayout.cell(
                 requestedColumn: column,
                 requestedRow: row,
@@ -1620,6 +1683,9 @@ final class ScreenDrawingConductor {
                 look: ScreenDrawingBoardPictureLook.named(lookWord) ?? .normal
             )
             boardBoxShapesByName[name] = boxShape
+            if let pictureWordToDraw {
+                askModelToDrawPicture(forIconWord: pictureWordToDraw, boxName: name, boxFrame: boxFrame)
+            }
             return boardMarkWithCursorBeside(boxShape, boxFrame: boxFrame)
         case .boardGroup(let label, let memberNames):
             let memberFrames = memberNames.compactMap { boardBoxFrame(named: $0)?.frame }

@@ -469,6 +469,9 @@ final class ScreenDrawingCanvas: ObservableObject {
     private var flowingLinksAnimationEndDate: Date?
     private var stopAnimatingTask: Task<Void, Never>?
     private var automaticEraseTask: Task<Void, Never>?
+    /// Reasons the drawing must stay up a while longer (a picture the model
+    /// is still drawing), each with the latest time it may hold until.
+    private var automaticEraseHoldEndDatesByReason: [String: Date] = [:]
     private var finishErasingTask: Task<Void, Never>?
     /// Looks at the window list while marks are up, so they fade when the
     /// screen under them changes (`ScreenDrawingScreenChangeRules`).
@@ -675,6 +678,7 @@ final class ScreenDrawingCanvas: ObservableObject {
         screenChangeWatchTask = nil
         marks.removeAll()
         boardCameraMoves.removeAll()
+        automaticEraseHoldEndDatesByReason.removeAll()
         erasingStartDate = nil
         flowingLinksAnimationEndDate = nil
         keepsMarksUntilErased = false
@@ -745,6 +749,22 @@ final class ScreenDrawingCanvas: ObservableObject {
         eraseMarksAlreadyStarted()
     }
 
+    /// Keeps the drawing up (no automatic erase) until the hold is released
+    /// or `atMostSeconds` pass, e.g. while a picture is being drawn.
+    func holdAutomaticErase(forReason holdReason: String, atMostSeconds: TimeInterval) {
+        automaticEraseHoldEndDatesByReason[holdReason] = Date().addingTimeInterval(atMostSeconds)
+        if !marks.isEmpty {
+            scheduleAutomaticErase()
+        }
+    }
+
+    func releaseAutomaticEraseHold(forReason holdReason: String) {
+        guard automaticEraseHoldEndDatesByReason.removeValue(forKey: holdReason) != nil else { return }
+        if !marks.isEmpty {
+            scheduleAutomaticErase()
+        }
+    }
+
     private func scheduleAutomaticErase() {
         automaticEraseTask?.cancel()
         guard !keepsMarksUntilErased else { return }
@@ -755,7 +775,10 @@ final class ScreenDrawingCanvas: ObservableObject {
             return false
         }
         let secondsToStay = hasBoard ? Self.boardStaysOnScreenInSeconds : Self.marksStayOnScreenInSeconds
-        let secondsUntilErase = max(0, lastRevealEndDate.timeIntervalSinceNow) + secondsToStay
+        var secondsUntilErase = max(0, lastRevealEndDate.timeIntervalSinceNow) + secondsToStay
+        if let latestHoldEndDate = automaticEraseHoldEndDatesByReason.values.max() {
+            secondsUntilErase = max(secondsUntilErase, latestHoldEndDate.timeIntervalSinceNow)
+        }
         automaticEraseTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(secondsUntilErase * 1_000_000_000))
             guard !Task.isCancelled else { return }
