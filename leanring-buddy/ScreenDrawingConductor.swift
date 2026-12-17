@@ -701,7 +701,8 @@ final class ScreenDrawingConductor {
     /// Asks the model (text only, off the voice's path) to draw the thing,
     /// checks and saves the picture, then changes the box to it in place if
     /// the box is still on the board. The drawing is held up meanwhile.
-    private func askModelToDrawPicture(forIconWord iconWord: String, boxName: String, boxFrame: CGRect) {
+    private func askModelToDrawPicture(forIconWord iconWord: String, boxName: String, boxShape: ScreenDrawingMarkShape) {
+        guard case .node(let boxFrame, _, _, _, _) = boxShape else { return }
         guard let drawPictureWithModel else { return }
         let normalizedWord = ScreenDrawingDrawnPictureRules.normalizedName(iconWord)
         pictureDrawingRequestsStarted += 1
@@ -720,10 +721,28 @@ final class ScreenDrawingConductor {
             ScreenDrawingDrawnPictureStore.shared.save(drawnPicture)
             self.drawnPictureNamesThisReply.insert(drawnPicture.name)
             print("✏️ Screen drawing: drew a picture \"\(drawnPicture.name)\" (\(drawnPicture.layers.count) layers)")
-            // Only the same box on the same board (not after a page turn).
-            guard case .node(let currentBoxFrame, _, _, _, _)? = self.boardBoxShapesByName[boxName],
-                  currentBoxFrame == boxFrame else { return }
-            self.changeBoardBox(named: boxName, newText: nil, newIconWord: drawnPicture.name, newLookWord: nil)
+            // The board is still open: change the box like change(...) does.
+            if case .node(let currentBoxFrame, _, _, _, _)? = self.boardBoxShapesByName[boxName], currentBoxFrame == boxFrame {
+                self.changeBoardBox(named: boxName, newText: nil, newIconWord: drawnPicture.name, newLookWord: nil)
+                return
+            }
+            // The reply usually ends its board (endBoard) before the picture
+            // comes back, but the card is still drawn: swap the picture into
+            // the box mark on the canvas right away.
+            guard case .node(let boxRect, let boxText, let boxStyle, _, let boxLook) = boxShape,
+                  let drawnPictureStoredName = self.pictureStoredName(forIconWord: drawnPicture.name, boxStyle: boxStyle) else { return }
+            let boxShapeWithDrawnPicture = ScreenDrawingMarkShape.node(
+                rect: boxRect,
+                text: boxText,
+                style: boxStyle,
+                iconSymbolName: drawnPictureStoredName,
+                look: boxLook
+            )
+            if self.screenDrawingCanvas.changeBoardBoxMark(at: boxRect, to: boxShapeWithDrawnPicture) {
+                print("✏️ Screen drawing: swapped the drawn \"\(drawnPicture.name)\" into its box")
+            } else {
+                print("✏️ Screen drawing: the box for \"\(drawnPicture.name)\" was already gone or changed, picture kept for next time")
+            }
         }
         scheduledStepTasks.append(pictureDrawingTask)
     }
@@ -1684,7 +1703,7 @@ final class ScreenDrawingConductor {
             )
             boardBoxShapesByName[name] = boxShape
             if let pictureWordToDraw {
-                askModelToDrawPicture(forIconWord: pictureWordToDraw, boxName: name, boxFrame: boxFrame)
+                askModelToDrawPicture(forIconWord: pictureWordToDraw, boxName: name, boxShape: boxShape)
             }
             return boardMarkWithCursorBeside(boxShape, boxFrame: boxFrame)
         case .boardGroup(let label, let memberNames):
