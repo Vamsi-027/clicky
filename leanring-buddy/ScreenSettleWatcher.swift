@@ -68,7 +68,10 @@ enum ScreenSettleWatcher {
         sampleConfiguration.showsCursor = false
 
         var settleProgress = ScreenSettleProgress(timing: timing)
-        var browserPageLoadWait = BrowserPageLoadWait(watchesPageContentGrow: settleKind.watchesBrowserPageContentGrow)
+        var browserPageLoadWait = BrowserPageLoadWait(
+            maximumWaitWhileLoadingInSeconds: settleKind.maximumWaitWhileBrowserPageLoadsInSeconds,
+            contentRule: settleKind.browserPageContentRule
+        )
         var lastPageReadingDate: Date?
         var previousSample: [UInt8]?
         var accessibilityChangeCountAlreadySeen = 0
@@ -127,7 +130,8 @@ enum ScreenSettleWatcher {
                     decision = browserPageLoadWait.decision(
                         screenDecision: decision,
                         pageReading: pageReading,
-                        secondsSinceAction: Date().timeIntervalSince(waitStartDate)
+                        secondsSinceAction: Date().timeIntervalSince(waitStartDate),
+                        didScreenChangeSinceAction: settleProgress.changedSampleCount > 0
                     )
                 } else if decision != .keepWaiting, lastPageReadingDate != nil {
                     // Between page readings, a still screen waits for the
@@ -290,20 +294,43 @@ nonisolated enum BrowserPageLoadReader {
             loadingProgress = progressNumber.doubleValue
         }
         let loadState = BrowserPageLoadState.from(loadedFlag: loadedFlag, loadingProgress: loadingProgress)
-        let pageElementCount = countingPageElements ? countElements(inside: pageElement) : nil
+        let pageElementCount: Int?
+        if countingPageElements {
+            // The page area can be taller than the window (Safari reports
+            // the whole document), so the window bounds what is visible.
+            let windowFrame = AccessibilityElementReading.frameInCoreGraphicsCoordinates(of: focusedWindowElement)
+            let pageFrame = AccessibilityElementReading.frameInCoreGraphicsCoordinates(of: pageElement)
+            var visibleRegion = windowFrame ?? pageFrame
+            if let windowFrame, let pageFrame, windowFrame.intersects(pageFrame) {
+                visibleRegion = windowFrame.intersection(pageFrame)
+            }
+            pageElementCount = countElements(inside: pageElement, visibleRegion: visibleRegion)
+        } else {
+            pageElementCount = nil
+        }
         return BrowserPageReading(loadState: loadState, pageElementCount: pageElementCount)
     }
 
-    /// How many elements the page holds, up to the limit or the time budget.
-    private static func countElements(inside pageElement: AXUIElement) -> Int {
-        let deadline = Date().addingTimeInterval(0.12)
+    /// How many of the page's elements are on screen (inside the window's
+    /// visible part), up to the limit or the time budget. Content filling
+    /// in below the fold (comments under a video) is left out, so it
+    /// doesn't hold the wait; a part of the page wholly outside the window
+    /// is skipped with everything in it.
+    private static func countElements(inside pageElement: AXUIElement, visibleRegion: CGRect?) -> Int {
+        let deadline = Date().addingTimeInterval(0.15)
         var elementsToVisit: [AXUIElement] = [pageElement]
         var countedElementCount = 0
         while let element = elementsToVisit.popLast(),
               countedElementCount < maximumPageElementsCounted,
               Date() < deadline {
-            countedElementCount += 1
             AccessibilityElementReading.setShortMessagingTimeout(on: element)
+            if let visibleRegion,
+               let elementFrame = AccessibilityElementReading.frameInCoreGraphicsCoordinates(of: element),
+               elementFrame.width > 0, elementFrame.height > 0,
+               !elementFrame.intersects(visibleRegion) {
+                continue
+            }
+            countedElementCount += 1
             elementsToVisit.append(contentsOf: AccessibilityElementReading.children(of: element))
         }
         return countedElementCount

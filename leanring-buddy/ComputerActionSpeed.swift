@@ -88,7 +88,9 @@ nonisolated enum ComputerActionSettleKind: Equatable, Sendable {
     /// longer than a plain click's.
     case openLink
     /// The model wrote `wait(seconds)`: wait at most that long, less if the
-    /// screen is already still.
+    /// screen is already still. In a browser it first waits for the page
+    /// to change (the model asks for a wait because the page it saw wasn't
+    /// ready), then for it to settle.
     case modelRequestedWait(seconds: Double)
 
     /// The waits used before settle watching, kept for the Watch pace and
@@ -111,17 +113,46 @@ nonisolated enum ComputerActionSettleKind: Equatable, Sendable {
     /// whole turn on wait(3).
     var waitsForBrowserPageToLoad: Bool {
         switch self {
-        case .click, .keyPress, .openPage, .openLink: return true
-        case .scroll, .focusField, .afterTyping, .openApp, .modelRequestedWait: return false
+        case .click, .keyPress, .openPage, .openLink, .modelRequestedWait: return true
+        case .scroll, .focusField, .afterTyping, .openApp: return false
         }
     }
 
     /// How long a loading page may hold the wait, past the screen's own cap.
     static let maximumWaitWhileBrowserPageLoadsInSeconds: Double = 6.0
 
-    /// Opening a page or a link brings new content worth waiting for.
+    /// How the page's content is watched while waiting; nil when it isn't
+    /// (plain clicks rarely bring new content, and counting costs a little).
+    var browserPageContentRule: BrowserPageContentRule? {
+        switch self {
+        case .openPage:
+            // A freshly opened web app (YouTube's results) can sit still on
+            // a network wait for half a second before its results arrive,
+            // so its content must hold still for a full second.
+            return BrowserPageContentRule(steadyReadingsNeeded: 4, growthHoldsAtMostSeconds: 4.0, waitsForPageToChangeFirst: false)
+        case .openLink:
+            // The next view is mostly in by the time it is loaded; what
+            // keeps growing after that (comments under a video) is rarely
+            // what the model needs next.
+            return BrowserPageContentRule(steadyReadingsNeeded: 2, growthHoldsAtMostSeconds: 1.5, waitsForPageToChangeFirst: false)
+        case .modelRequestedWait(let seconds):
+            return BrowserPageContentRule(steadyReadingsNeeded: 2, growthHoldsAtMostSeconds: max(0, seconds), waitsForPageToChangeFirst: true)
+        case .click, .keyPress, .scroll, .focusField, .afterTyping, .openApp:
+            return nil
+        }
+    }
+
     var watchesBrowserPageContentGrow: Bool {
-        self == .openPage || self == .openLink
+        browserPageContentRule != nil
+    }
+
+    /// How long a loading page may hold this wait: never past what the
+    /// model asked for with wait().
+    var maximumWaitWhileBrowserPageLoadsInSeconds: Double {
+        if case .modelRequestedWait(let seconds) = self {
+            return max(0, seconds)
+        }
+        return Self.maximumWaitWhileBrowserPageLoadsInSeconds
     }
 
     var timing: ScreenSettleTiming {
@@ -270,41 +301,58 @@ nonisolated struct BrowserPageReading: Equatable, Sendable {
     let pageElementCount: Int?
 }
 
+/// How a wait watches the browser page's content (only what is on
+/// screen is counted, so a page filling in below the fold, like comments
+/// under a video, doesn't hold the wait).
+nonisolated struct BrowserPageContentRule: Equatable, Sendable {
+    /// Readings (0.25 s apart) the on-screen content must hold its size.
+    let steadyReadingsNeeded: Int
+    /// After this long, a page that says it is loaded no longer holds the
+    /// wait just because its content still grows.
+    let growthHoldsAtMostSeconds: Double
+    /// The model's wait(): the page it saw wasn't ready, so the wait holds
+    /// until the page changes at all, then settles as usual (up to the
+    /// seconds the model gave).
+    let waitsForPageToChangeFirst: Bool
+}
+
 /// Decides, with the browser's page, when a wait after an action ends.
 /// Pure, so it is tested without a browser:
 /// - a page that says it is loading holds a still screen, up to its cap;
-/// - after opening a page or a link, a page whose content is still
-///   growing holds it too (web apps like YouTube fill in their results
-///   after the page reports loaded, so the model saw an empty page and
-///   spent a turn on wait());
-/// - after opening a page or a link, a loaded page whose content stopped
-///   growing ends the wait even while the screen still moves, since a
-///   playing video never goes still.
+/// - with a content rule, a page whose on-screen content is still growing
+///   holds it too (web apps like YouTube fill in their results after the
+///   page reports loaded, so the model saw an empty page and spent a turn
+///   on wait()), until the rule's growth limit once loaded;
+/// - with a content rule, a loaded page whose content stopped growing (or
+///   passed the growth limit) ends the wait even while the screen still
+///   moves, since a playing video never goes still;
+/// - for the model's wait(), nothing ends until the page or screen changed.
 nonisolated struct BrowserPageLoadWait: Sendable {
 
     let maximumWaitWhileLoadingInSeconds: Double
-    /// Only after opening a page or a link: other clicks rarely bring new
-    /// content, and counting the page costs a little each time.
-    let watchesPageContentGrow: Bool
+    let contentRule: BrowserPageContentRule?
+
+    var watchesPageContentGrow: Bool { contentRule != nil }
 
     /// Page readings this far apart are compared for growth.
     static let secondsBetweenPageReadings: Double = 0.25
-    /// Content must hold its size over this many readings after the first.
-    static let steadyReadingsNeeded = 2
     /// A ready page ends a wait with a moving screen only after this long.
     static let readyPageEndsMovingScreenAfterSeconds: Double = 1.0
 
     /// Set once the page was seen loading or growing (for the log).
     private(set) var sawPageLoading = false
+    /// Set once the page's content or the screen changed since the action
+    /// (only matters for the model's wait()).
+    private(set) var sawPageChange = false
     private var previousPageElementCount: Int?
     private var steadyReadingCount = 0
 
     init(
         maximumWaitWhileLoadingInSeconds: Double = ComputerActionSettleKind.maximumWaitWhileBrowserPageLoadsInSeconds,
-        watchesPageContentGrow: Bool
+        contentRule: BrowserPageContentRule?
     ) {
         self.maximumWaitWhileLoadingInSeconds = maximumWaitWhileLoadingInSeconds
-        self.watchesPageContentGrow = watchesPageContentGrow
+        self.contentRule = contentRule
     }
 
     /// Whether the watcher should read the page now, given what the screen
@@ -321,22 +369,31 @@ nonisolated struct BrowserPageLoadWait: Sendable {
         return watchesPageContentGrow && secondsSinceAction >= Self.readyPageEndsMovingScreenAfterSeconds
     }
 
-    /// `screenDecision` is what the screen samples alone say.
+    /// `screenDecision` is what the screen samples alone say;
+    /// `didScreenChangeSinceAction` whether any sample moved since the action.
     mutating func decision(
         screenDecision: ScreenSettleProgress.Decision,
         pageReading: BrowserPageReading,
-        secondsSinceAction: Double
+        secondsSinceAction: Double,
+        didScreenChangeSinceAction: Bool = false
     ) -> ScreenSettleProgress.Decision {
         var isPageStillComing = false
+        var isPageGrowing = false
         if case .loading = pageReading.loadState {
             isPageStillComing = true
             sawPageLoading = true
         }
-        if watchesPageContentGrow, let pageElementCount = pageReading.pageElementCount {
+        if didScreenChangeSinceAction {
+            sawPageChange = true
+        }
+        if let contentRule, let pageElementCount = pageReading.pageElementCount {
             if let previousPageElementCount {
                 // A few elements come and go (a clock, an ad); a twentieth
                 // more is the page still filling in.
                 let didPageGrow = pageElementCount > previousPageElementCount + max(5, previousPageElementCount / 20)
+                if pageElementCount != previousPageElementCount {
+                    sawPageChange = true
+                }
                 if didPageGrow {
                     steadyReadingCount = 0
                     sawPageLoading = true
@@ -345,9 +402,24 @@ nonisolated struct BrowserPageLoadWait: Sendable {
                 }
             }
             previousPageElementCount = pageElementCount
-            if steadyReadingCount < Self.steadyReadingsNeeded {
-                isPageStillComing = true
+            if steadyReadingCount < contentRule.steadyReadingsNeeded {
+                let isPastGrowthLimit = pageReading.loadState == .loaded
+                    && secondsSinceAction >= contentRule.growthHoldsAtMostSeconds
+                if !isPastGrowthLimit {
+                    isPageGrowing = true
+                }
             }
+        }
+        if isPageGrowing {
+            isPageStillComing = true
+        }
+
+        // The model's wait(): the page it saw wasn't ready, so a page that
+        // hasn't changed at all yet keeps the wait going (up to its cap).
+        if let contentRule, contentRule.waitsForPageToChangeFirst,
+           pageReading.pageElementCount != nil, !sawPageChange {
+            if screenDecision == .reachedTheLimit { return .reachedTheLimit }
+            return secondsSinceAction < contentRule.growthHoldsAtMostSeconds ? .keepWaiting : .settled
         }
 
         if isPageStillComing {

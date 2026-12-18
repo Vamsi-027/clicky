@@ -81,7 +81,7 @@ struct ComputerActionSpeedTests {
     }
 
     @Test func aLoadingPageHoldsAStillScreenUntilItLoads() {
-        var pageLoadWait = BrowserPageLoadWait(maximumWaitWhileLoadingInSeconds: 6, watchesPageContentGrow: false)
+        var pageLoadWait = BrowserPageLoadWait(maximumWaitWhileLoadingInSeconds: 6, contentRule: nil)
         let loading = BrowserPageReading(loadState: .loading(progress: 0.5), pageElementCount: nil)
         let loaded = BrowserPageReading(loadState: .loaded, pageElementCount: nil)
         #expect(pageLoadWait.decision(screenDecision: .settled, pageReading: loading, secondsSinceAction: 0.5) == .keepWaiting)
@@ -92,13 +92,13 @@ struct ComputerActionSpeedTests {
     }
 
     @Test func aPageThatNeverLoadsStopsAtItsOwnCap() {
-        var pageLoadWait = BrowserPageLoadWait(maximumWaitWhileLoadingInSeconds: 6, watchesPageContentGrow: false)
+        var pageLoadWait = BrowserPageLoadWait(maximumWaitWhileLoadingInSeconds: 6, contentRule: nil)
         let loading = BrowserPageReading(loadState: .loading(progress: 0.9), pageElementCount: nil)
         #expect(pageLoadWait.decision(screenDecision: .settled, pageReading: loading, secondsSinceAction: 6.0) == .reachedTheLimit)
     }
 
     @Test func unknownPagesAndNonBrowsersGoOnAsTheScreenSays() {
-        var pageLoadWait = BrowserPageLoadWait(watchesPageContentGrow: true)
+        var pageLoadWait = BrowserPageLoadWait(contentRule: ComputerActionSettleKind.openLink.browserPageContentRule)
         let unknown = BrowserPageReading(loadState: .unknown, pageElementCount: nil)
         #expect(pageLoadWait.decision(screenDecision: .settled, pageReading: unknown, secondsSinceAction: 0.2) == .settled)
         #expect(pageLoadWait.decision(screenDecision: .reachedTheLimit, pageReading: unknown, secondsSinceAction: 1.0) == .reachedTheLimit)
@@ -109,7 +109,7 @@ struct ComputerActionSpeedTests {
     @Test func anOpenedPageWaitsUntilItsContentStopsGrowing() {
         // YouTube's results: the page says loaded with 146 elements, then
         // fills in to 1,800.
-        var pageLoadWait = BrowserPageLoadWait(watchesPageContentGrow: true)
+        var pageLoadWait = BrowserPageLoadWait(contentRule: ComputerActionSettleKind.openLink.browserPageContentRule)
         func loaded(_ pageElementCount: Int) -> BrowserPageReading {
             BrowserPageReading(loadState: .loaded, pageElementCount: pageElementCount)
         }
@@ -122,7 +122,7 @@ struct ComputerActionSpeedTests {
     }
 
     @Test func aReadyPageEndsTheWaitWhileAVideoKeepsTheScreenMoving() {
-        var pageLoadWait = BrowserPageLoadWait(watchesPageContentGrow: true)
+        var pageLoadWait = BrowserPageLoadWait(contentRule: ComputerActionSettleKind.openLink.browserPageContentRule)
         let videoPage = BrowserPageReading(loadState: .loaded, pageElementCount: 700)
         #expect(pageLoadWait.decision(screenDecision: .keepWaiting, pageReading: videoPage, secondsSinceAction: 1.0) == .keepWaiting)
         #expect(pageLoadWait.decision(screenDecision: .keepWaiting, pageReading: videoPage, secondsSinceAction: 1.25) == .keepWaiting)
@@ -130,13 +130,13 @@ struct ComputerActionSpeedTests {
     }
 
     @Test func pageReadingsAreSpacedOutAndOnlyWhenUseful() {
-        let pageLoadWait = BrowserPageLoadWait(watchesPageContentGrow: true)
+        let pageLoadWait = BrowserPageLoadWait(contentRule: ComputerActionSettleKind.openLink.browserPageContentRule)
         #expect(pageLoadWait.wantsPageReading(screenDecision: .settled, secondsSinceAction: 0.3, secondsSinceLastPageReading: nil))
         #expect(!pageLoadWait.wantsPageReading(screenDecision: .settled, secondsSinceAction: 0.4, secondsSinceLastPageReading: 0.1))
         // A moving screen is only checked once a ready page could end it.
         #expect(!pageLoadWait.wantsPageReading(screenDecision: .keepWaiting, secondsSinceAction: 0.6, secondsSinceLastPageReading: nil))
         #expect(pageLoadWait.wantsPageReading(screenDecision: .keepWaiting, secondsSinceAction: 1.1, secondsSinceLastPageReading: 0.3))
-        let plainClickWait = BrowserPageLoadWait(watchesPageContentGrow: false)
+        let plainClickWait = BrowserPageLoadWait(contentRule: nil)
         #expect(!plainClickWait.wantsPageReading(screenDecision: .keepWaiting, secondsSinceAction: 1.1, secondsSinceLastPageReading: nil))
     }
 
@@ -147,13 +147,74 @@ struct ComputerActionSpeedTests {
         #expect(ComputerActionSettleKind.keyPress.waitsForBrowserPageToLoad)
         #expect(!ComputerActionSettleKind.scroll.waitsForBrowserPageToLoad)
         #expect(!ComputerActionSettleKind.afterTyping.waitsForBrowserPageToLoad)
-        #expect(!ComputerActionSettleKind.modelRequestedWait(seconds: 2).waitsForBrowserPageToLoad)
+        #expect(ComputerActionSettleKind.modelRequestedWait(seconds: 2).waitsForBrowserPageToLoad)
         #expect(ComputerActionSettleKind.openPage.watchesBrowserPageContentGrow)
         #expect(ComputerActionSettleKind.openLink.watchesBrowserPageContentGrow)
         #expect(!ComputerActionSettleKind.click.watchesBrowserPageContentGrow)
     }
 
+    @Test func anOpenedPageMustHoldStillForAFullSecond() {
+        // YouTube's results page sat at 150 elements for half a second on a
+        // network wait, so two steady readings let the model see it empty.
+        var pageLoadWait = BrowserPageLoadWait(contentRule: ComputerActionSettleKind.openPage.browserPageContentRule)
+        let emptyResultsPage = BrowserPageReading(loadState: .loaded, pageElementCount: 150)
+        #expect(pageLoadWait.decision(screenDecision: .settled, pageReading: emptyResultsPage, secondsSinceAction: 0.5) == .keepWaiting)
+        #expect(pageLoadWait.decision(screenDecision: .settled, pageReading: emptyResultsPage, secondsSinceAction: 0.75) == .keepWaiting)
+        #expect(pageLoadWait.decision(screenDecision: .settled, pageReading: emptyResultsPage, secondsSinceAction: 1.0) == .keepWaiting)
+        #expect(pageLoadWait.decision(screenDecision: .settled, pageReading: emptyResultsPage, secondsSinceAction: 1.25) == .keepWaiting)
+        #expect(pageLoadWait.decision(screenDecision: .settled, pageReading: emptyResultsPage, secondsSinceAction: 1.5) == .settled)
+    }
+
+    @Test func aVideoPageStillGrowingStopsHoldingTheWaitAfterALinkClick() {
+        // Comments kept loading under a playing video, so the wait ran to
+        // its limit (about 4 s).
+        var pageLoadWait = BrowserPageLoadWait(contentRule: ComputerActionSettleKind.openLink.browserPageContentRule)
+        func loaded(_ pageElementCount: Int) -> BrowserPageReading {
+            BrowserPageReading(loadState: .loaded, pageElementCount: pageElementCount)
+        }
+        #expect(pageLoadWait.decision(screenDecision: .keepWaiting, pageReading: loaded(1_000), secondsSinceAction: 1.0) == .keepWaiting)
+        #expect(pageLoadWait.decision(screenDecision: .keepWaiting, pageReading: loaded(1_300), secondsSinceAction: 1.25) == .keepWaiting)
+        #expect(pageLoadWait.decision(screenDecision: .keepWaiting, pageReading: loaded(1_600), secondsSinceAction: 1.5) == .settled)
+        // A page still loading keeps holding past the growth limit.
+        var loadingPageWait = BrowserPageLoadWait(contentRule: ComputerActionSettleKind.openLink.browserPageContentRule)
+        let loadingPage = BrowserPageReading(loadState: .loading(progress: 0.6), pageElementCount: 900)
+        #expect(loadingPageWait.decision(screenDecision: .settled, pageReading: loadingPage, secondsSinceAction: 2.0) == .keepWaiting)
+    }
+
+    @Test func theModelsWaitHoldsUntilThePageChangesThenSettles() {
+        var pageLoadWait = BrowserPageLoadWait(
+            maximumWaitWhileLoadingInSeconds: ComputerActionSettleKind.modelRequestedWait(seconds: 2).maximumWaitWhileBrowserPageLoadsInSeconds,
+            contentRule: ComputerActionSettleKind.modelRequestedWait(seconds: 2).browserPageContentRule
+        )
+        func loaded(_ pageElementCount: Int) -> BrowserPageReading {
+            BrowserPageReading(loadState: .loaded, pageElementCount: pageElementCount)
+        }
+        // Still and unchanged: the old wait ended here at 0.6 s and the
+        // model saw the same empty page again.
+        #expect(pageLoadWait.decision(screenDecision: .settled, pageReading: loaded(150), secondsSinceAction: 0.6) == .keepWaiting)
+        #expect(pageLoadWait.decision(screenDecision: .settled, pageReading: loaded(150), secondsSinceAction: 0.85) == .keepWaiting)
+        #expect(pageLoadWait.decision(screenDecision: .settled, pageReading: loaded(900), secondsSinceAction: 1.1, didScreenChangeSinceAction: true) == .keepWaiting)
+        #expect(pageLoadWait.sawPageChange)
+        #expect(pageLoadWait.decision(screenDecision: .settled, pageReading: loaded(905), secondsSinceAction: 1.35, didScreenChangeSinceAction: true) == .keepWaiting)
+        #expect(pageLoadWait.decision(screenDecision: .settled, pageReading: loaded(905), secondsSinceAction: 1.6, didScreenChangeSinceAction: true) == .settled)
+
+        // Nothing ever changes: it ends at what the model asked for.
+        var unchangedPageWait = BrowserPageLoadWait(
+            maximumWaitWhileLoadingInSeconds: 2,
+            contentRule: ComputerActionSettleKind.modelRequestedWait(seconds: 2).browserPageContentRule
+        )
+        #expect(unchangedPageWait.decision(screenDecision: .settled, pageReading: loaded(150), secondsSinceAction: 1.0) == .keepWaiting)
+        #expect(unchangedPageWait.decision(screenDecision: .settled, pageReading: loaded(150), secondsSinceAction: 2.0) == .settled)
+
+        // Outside a browser, the screen decides as before.
+        var otherAppWait = BrowserPageLoadWait(contentRule: ComputerActionSettleKind.modelRequestedWait(seconds: 2).browserPageContentRule)
+        let notABrowser = BrowserPageReading(loadState: .unknown, pageElementCount: nil)
+        #expect(otherAppWait.decision(screenDecision: .settled, pageReading: notABrowser, secondsSinceAction: 0.6) == .settled)
+    }
+
     @Test func modelRequestedWaitNeverGoesPastWhatTheModelAsked() {
+        #expect(ComputerActionSettleKind.modelRequestedWait(seconds: 2).maximumWaitWhileBrowserPageLoadsInSeconds == 2)
+        #expect(ComputerActionSettleKind.openPage.maximumWaitWhileBrowserPageLoadsInSeconds == 6)
         let shortWait = ComputerActionSettleKind.modelRequestedWait(seconds: 0.2).timing
         #expect(shortWait.maximumWaitInSeconds == 0.2)
         #expect(shortWait.minimumWaitInSeconds == 0.2)

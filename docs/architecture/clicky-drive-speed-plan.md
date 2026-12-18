@@ -63,6 +63,13 @@ Step 2a result: reasoning "none" is taken by gpt-6.1-terra but saves at most 0.1
 - The prompt says Clicky already waits for pages, so wait() is only for a screen that is clearly still loading.
 - Expected: the YouTube task drops from 5 model turns to 3, about 10 s.
 - First run (Dec 18): the page-load wait held the opened page (931 ms, "after page load"), but YouTube filled in its results after saying loaded, so the model still waited once; the video click waited the full 2.6 s because the playing video kept the screen moving. So after opening a page or a link, Clicky now also waits until the page's element count stops growing (two readings 0.25 s apart), and from 1 s a ready page ends the wait even while a video plays.
+- Second run (Dec 18): 16.7 s and 4 turns (no wasted key press), but the opened results page sat at 150 elements for half a second on a network wait, so the model still saw it empty and waited; and after the video click, comments loading under the video kept the page "growing" until the 4 s limit.
+
+### Step 2e: smarter page-ready rule and the model's wait() (built Dec 18, not yet measured)
+
+- Only on-screen page elements are counted (inside the window's visible part), so content filling in below the fold doesn't hold the wait.
+- An opened page must hold still for a full second (four readings). After a link click, once the page says loaded, growth stops holding the wait after 1.5 s, so a playing video's page ends the wait at about 1.5 s instead of 4 s.
+- The model's `wait(s)` in a browser first waits for the page or screen to change at all, then settles, never past s. Before, it ended after 0.6 s of stillness and the model could see the same empty page again.
 
 ### Phase 2: live eyes, several actions per look (next)
 
