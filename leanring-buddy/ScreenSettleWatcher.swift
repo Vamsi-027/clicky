@@ -212,6 +212,61 @@ enum ScreenSettleWatcher {
         return grayscaleBytes(of: patchPicture, width: Int(patchRect.width.rounded()), height: Int(patchRect.height.rounded()))
     }
 
+    /// Whether the front app has a real window showing on the screen right
+    /// now. A browser in full screen lives on its own Space: macOS makes it
+    /// the front app (and Accessibility reads its window) a moment before
+    /// the Space slides in, so the screen can look still while it still
+    /// shows the app that was there before. Windows on another Space are
+    /// not in the on-screen window list.
+    nonisolated static func frontApplicationHasWindowOnScreen() -> Bool {
+        guard let frontProcessIdentifier = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return false }
+        guard let windowInfoList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return true
+        }
+        let smallestWindowSideInPoints = 200.0
+        return windowInfoList.contains { windowInfo in
+            guard let ownerProcessIdentifier = windowInfo[kCGWindowOwnerPID as String] as? pid_t,
+                  ownerProcessIdentifier == frontProcessIdentifier,
+                  let windowLayer = windowInfo[kCGWindowLayer as String] as? Int,
+                  windowLayer == 0,
+                  let windowBoundsDictionary = windowInfo[kCGWindowBounds as String] as? NSDictionary,
+                  let windowBounds = CGRect(dictionaryRepresentation: windowBoundsDictionary) else {
+                return false
+            }
+            return windowBounds.width >= smallestWindowSideInPoints && windowBounds.height >= smallestWindowSideInPoints
+        }
+    }
+
+    /// Whether a click at this spot lands on a link (or on something inside
+    /// one, like a video thumbnail), read through Accessibility. Used when
+    /// the model clicks a browser page by pixels, so the wait afterwards is
+    /// the longer one for a new page or view instead of a plain click's.
+    nonisolated static func isLinkUnderPoint(_ coreGraphicsPoint: CGPoint) -> Bool {
+        let systemWideElement = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWideElement, 0.15)
+        var hitElement: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(systemWideElement, Float(coreGraphicsPoint.x), Float(coreGraphicsPoint.y), &hitElement) == .success,
+              var currentElement = hitElement else {
+            return false
+        }
+        let mostLevelsToWalkUp = 10
+        for _ in 0..<mostLevelsToWalkUp {
+            var roleValue: CFTypeRef?
+            AXUIElementCopyAttributeValue(currentElement, kAXRoleAttribute as CFString, &roleValue)
+            let role = roleValue as? String
+            if role == "AXLink" { return true }
+            if role == "AXWebArea" || role == "AXWindow" { return false }
+            var parentValue: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(currentElement, kAXParentAttribute as CFString, &parentValue) == .success,
+                  let parentValue,
+                  CFGetTypeID(parentValue) == AXUIElementGetTypeID() else {
+                return false
+            }
+            currentElement = parentValue as! AXUIElement
+        }
+        return false
+    }
+
     /// The old fixed sleep, used for the Watch pace and when the screen
     /// can't be sampled (no Screen Recording permission, no display).
     static func waitTheOldFixedTime(for settleKind: ComputerActionSettleKind, since waitStartDate: Date = Date()) async -> ScreenSettleOutcome {

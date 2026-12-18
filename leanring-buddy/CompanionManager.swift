@@ -2483,12 +2483,18 @@ final class CompanionManager: ObservableObject {
             let openingStartDate = Date()
             let didOpen = await ComputerActionAppOpener.openWebAddress(webAddress)
             computerActionRun.stepsSoFar.append(didOpen ? "opened \(webAddress.absoluteString.prefix(200))" : "couldn't open \(webAddress.absoluteString.prefix(200))")
+            // A full-screen browser's Space slides in a moment after it
+            // becomes the front app, so a still screen only counts once its
+            // window is really showing.
             await settleAfterComputerAction(
                 .openPage,
                 actionNameForLogs: "open \(webAddress.host ?? "page")",
                 actingStartDate: openingStartDate,
                 nearCoreGraphicsPoint: nil,
-                in: computerActionRun
+                in: computerActionRun,
+                extraConditionToGoOn: {
+                    ScreenSettleWatcher.frontApplicationHasWindowOnScreen()
+                }
             )
             return .lookAgain
 
@@ -2512,10 +2518,20 @@ final class CompanionManager: ObservableObject {
             await flyCursorForComputerAction(toCoreGraphicsPoint: CGPoint(x: clickFrame.midX, y: clickFrame.midY), label: shortLabel, in: computerActionRun)
             guard isStillRunning(computerActionRun) else { return .finished }
 
-            let clickingStartDate = Date()
-            computerActionPanelManager.setLettingClicksThrough(true)
             let isInWebBrowser = windowReading?.isWebBrowser ?? false
             let finalClickFrame = clickFrame
+            // A click on a page by pixels (or on a nameless control) may
+            // still be a link, like a video thumbnail. Ask Accessibility
+            // before clicking, while the page is still the one the model saw.
+            var isClickOnLink = resolvedTarget.controlRole == "AXLink"
+            if isInWebBrowser && !isClickOnLink {
+                let clickCenter = CGPoint(x: finalClickFrame.midX, y: finalClickFrame.midY)
+                isClickOnLink = await Task.detached(priority: .userInitiated) {
+                    ScreenSettleWatcher.isLinkUnderPoint(clickCenter)
+                }.value
+            }
+            let clickingStartDate = Date()
+            computerActionPanelManager.setLettingClicksThrough(true)
             let didClick: Bool
             if let numberedElement = resolvedTarget.numberedElement {
                 didClick = await Task.detached(priority: .userInitiated) {
@@ -2532,7 +2548,7 @@ final class CompanionManager: ObservableObject {
             computerActionRun.stepsSoFar.append(didClick ? "\(clickWord) \(resolvedTarget.descriptionForModel)" : "tried to click \(resolvedTarget.descriptionForModel), but it didn't respond")
             // A link in a browser usually brings a new page or view after a
             // network wait, so it gets a longer quiet period.
-            let clickSettleKind: ComputerActionSettleKind = (isInWebBrowser && resolvedTarget.controlRole == "AXLink") ? .openLink : .click
+            let clickSettleKind: ComputerActionSettleKind = (isInWebBrowser && isClickOnLink) ? .openLink : .click
             await settleAfterComputerAction(
                 clickSettleKind,
                 actionNameForLogs: "click \u{201C}\(shortLabel)\u{201D}",
