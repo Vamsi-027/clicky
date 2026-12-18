@@ -196,12 +196,16 @@ nonisolated enum ComputerAction: Equatable, Sendable {
     /// Something only the user knows; Clicky asks and waits for their answer.
     case ask(question: String)
     case done(summary: String)
+    /// The model wants to see the screen: the next turn sends a screenshot
+    /// (later turns on one open connection go without one when the
+    /// outline is enough; ComputerActionOutlineChanges.swift).
+    case look
 
     /// After these the screen has probably changed, so the numbers in the
     /// list are stale and the rest of the reply is not run.
     var changesTheScreen: Bool {
         switch self {
-        case .openApp, .openURL, .click, .press, .scroll:
+        case .openApp, .openURL, .click, .press, .scroll, .look:
             return true
         case .say, .type, .wait, .ask, .done:
             return false
@@ -330,6 +334,8 @@ nonisolated enum ComputerActionReplyParser {
             return .wait(seconds: min(max(waitSeconds, 0.2), 8))
         case "ask", "askuser", "question":
             return textArgument(at: 0).map { .ask(question: $0) }
+        case "look", "lookagain", "screenshot", "see", "showscreen":
+            return .look
         case "done", "finish", "finished", "complete", "stop":
             return .done(summary: textArgument(at: 0) ?? "done.")
         default:
@@ -572,7 +578,7 @@ nonisolated enum ComputerActionPrompt {
 
     static func systemPrompt() -> String {
         """
-        You are Clicky, and right now you are using the user's Mac for them, like a careful person sitting at their keyboard. They asked you to do something. Each turn you see a screenshot of the screen and an outline of the front window: its controls, each with a number in brackets, and its text, including parts scrolled out of view. You also see what you already did. Later turns may show only what changed in the outline since your last look; a control keeps its number while it stays on screen. Pixels always refer to the newest screenshot. Decide the next action.
+        You are Clicky, and right now you are using the user's Mac for them, like a careful person sitting at their keyboard. They asked you to do something. Each turn you see a screenshot of the screen and an outline of the front window: its controls, each with a number in brackets, and its text, including parts scrolled out of view. You also see what you already did. Later turns may show only what changed in the outline since your last look, and may come without a screenshot when the outline is enough; a control keeps its number while it stays on screen. Pixels always refer to the newest screenshot you were sent; if you need to see the screen now, reply look(). Decide the next action.
 
         Reply with only a ```act block of one to four lines, one action per line:
         say("short line spoken to the user, under 12 words")
@@ -586,6 +592,7 @@ nonisolated enum ComputerActionPrompt {
         press("return")      (or "tab", "escape", "down", "space", "cmd+l", "k"...)
         scroll("down")       (or scroll(12, "down") to scroll a list)
         wait(2)
+        look()               (when a turn came without a screenshot and you need to see the screen)
         ask("question only the user can answer")
         done("one short sentence saying what you did")
 
@@ -698,6 +705,11 @@ final class ComputerActionRun {
     var outlineOfTheModelsLastLook: String?
     /// Looks in a row that sent only outline changes.
     var changeOnlyOutlineLooksInARow = 0
+    /// The model replied look(): the next turn sends a screenshot.
+    var modelAskedToSeeTheScreen = false
+    /// The last turn clicked by screenshot pixels: the next turn sends a
+    /// screenshot so the model can check where it landed.
+    var lastTurnClickedByPixels = false
 
     init(goal: String, pace: ComputerActionPace = .defaultPace) {
         self.goal = goal

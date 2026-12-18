@@ -187,6 +187,51 @@ struct ComputerActionOutlineChangesTests {
         #expect(!linkedPrompt.contains("What the user said since"))
     }
 
+    @Test func linkedPromptWithoutAScreenshotSaysHowToLook() {
+        let linkedPrompt = ComputerActionPrompt.linkedStepPrompt(
+            newStepsSinceLastReply: [],
+            newUserNotesSinceLastReply: [],
+            outlineToSend: .changesOnly(text: "App: Safari", changedLineCount: 0),
+            stepNumber: 4,
+            maximumStepCount: 20,
+            screenshotNote: nil
+        )
+        #expect(linkedPrompt.contains("No screenshot this turn"))
+        #expect(linkedPrompt.contains("look()"))
+    }
+
+    // MARK: When a linked turn sends a screenshot
+
+    @Test func smallChangesGoWithoutAScreenshot() {
+        let decision = ComputerActionScreenshotRule.linkedTurnNeedsScreenshot(
+            outlineToSend: .changesOnly(text: "App: Safari", changedLineCount: 4),
+            numberedControlCount: 100,
+            modelAskedToSeeTheScreen: false,
+            lastTurnClickedByPixels: false
+        )
+        #expect(decision.needsScreenshot == false)
+        // A routine refresh of the outline text needs no picture either.
+        #expect(ComputerActionScreenshotRule.linkedTurnNeedsScreenshot(
+            outlineToSend: .wholeOutline(text: "App: Safari", reason: "refresh"),
+            numberedControlCount: 100,
+            modelAskedToSeeTheScreen: false,
+            lastTurnClickedByPixels: false
+        ).needsScreenshot == false)
+    }
+
+    @Test func screenshotGoesWhenTheOutlineIsntEnough() {
+        let changes = ComputerActionOutlineToSend.changesOnly(text: "App: Safari", changedLineCount: 1)
+        #expect(ComputerActionScreenshotRule.linkedTurnNeedsScreenshot(outlineToSend: changes, numberedControlCount: 100, modelAskedToSeeTheScreen: true, lastTurnClickedByPixels: false).needsScreenshot)
+        #expect(ComputerActionScreenshotRule.linkedTurnNeedsScreenshot(outlineToSend: changes, numberedControlCount: 100, modelAskedToSeeTheScreen: false, lastTurnClickedByPixels: true).needsScreenshot)
+        #expect(ComputerActionScreenshotRule.linkedTurnNeedsScreenshot(outlineToSend: changes, numberedControlCount: 3, modelAskedToSeeTheScreen: false, lastTurnClickedByPixels: false).needsScreenshot)
+        #expect(ComputerActionScreenshotRule.linkedTurnNeedsScreenshot(
+            outlineToSend: .wholeOutline(text: "App: Safari", reason: "new window or page"),
+            numberedControlCount: 100,
+            modelAskedToSeeTheScreen: false,
+            lastTurnClickedByPixels: false
+        ).needsScreenshot)
+    }
+
     // MARK: WebSocket events
 
     @Test func webSocketEventsAreRead() {

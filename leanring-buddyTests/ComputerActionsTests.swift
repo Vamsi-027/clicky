@@ -223,4 +223,11 @@ struct ComputerActionsTests {
         #expect(stepPrompt.contains("[1] search field"))
         #expect(stepPrompt.contains("turn 2 of at most 20"))
     }
+
+    @Test func lookLineAsksForTheScreenAndEndsTheBlock() {
+        let parsedActions = ComputerActionReplyParser.actions(fromModelReply: "```act\nlook()\nclick(3)\n```")
+        #expect(parsedActions.first == .look)
+        #expect(ComputerAction.look.changesTheScreen)
+        #expect(!ComputerAction.look.endsTheRun)
+    }
 }

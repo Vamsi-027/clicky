@@ -1868,7 +1868,6 @@ final class CompanionManager: ObservableObject {
                 captureMilliseconds: Int((Date().timeIntervalSince(lookStartDate) * 1000).rounded()) - readWindowMilliseconds
             )
             computerActionRun.latestWindowReading = windowReading
-            computerActionRun.latestScreenCaptures = screenCaptures
             computerActionRun.elementNumbering = windowReading.elementNumbering
 
             let screenshotNote = screenCaptures.isEmpty
@@ -1898,24 +1897,38 @@ final class CompanionManager: ObservableObject {
                         currentOutline: windowReading.outlineText,
                         changeOnlyLooksInARow: computerActionRun.changeOnlyOutlineLooksInARow
                     )
+                    // The picture only when the outline isn't enough.
+                    let screenshotDecision = ComputerActionScreenshotRule.linkedTurnNeedsScreenshot(
+                        outlineToSend: outlineToSend,
+                        numberedControlCount: windowReading.elements.count,
+                        modelAskedToSeeTheScreen: computerActionRun.modelAskedToSeeTheScreen,
+                        lastTurnClickedByPixels: computerActionRun.lastTurnClickedByPixels
+                    )
+                    let sendsScreenshot = screenshotDecision.needsScreenshot && !screenCaptures.isEmpty
                     let linkedUserPrompt = ComputerActionPrompt.linkedStepPrompt(
                         newStepsSinceLastReply: Array(computerActionRun.stepsSoFar.dropFirst(computerActionRun.stepCountTheModelWasTold)),
                         newUserNotesSinceLastReply: Array(computerActionRun.userNotes.dropFirst(computerActionRun.userNoteCountTheModelWasTold)),
                         outlineToSend: outlineToSend,
                         stepNumber: computerActionRun.modelTurnCount,
                         maximumStepCount: ComputerActionRun.maximumModelTurnCount,
-                        screenshotNote: screenshotNote
+                        screenshotNote: sendsScreenshot
+                            ? screenshotNote
+                            : nil
                     )
                     linkedRequestPlan = LinkedComputerActionRequestPlan(
                         linkedModelConversation: linkedModelConversation,
                         linkedUserPrompt: linkedUserPrompt,
-                        outlineToSend: outlineToSend
+                        outlineToSend: outlineToSend,
+                        sendsScreenshotWithLinkedPrompt: sendsScreenshot,
+                        screenshotReasonForLogs: screenshotDecision.reason
                     )
                 } else {
                     linkedRequestPlan = LinkedComputerActionRequestPlan(
                         linkedModelConversation: linkedModelConversation,
                         linkedUserPrompt: nil,
-                        outlineToSend: nil
+                        outlineToSend: nil,
+                        sendsScreenshotWithLinkedPrompt: true,
+                        screenshotReasonForLogs: "new chain"
                     )
                 }
             }
@@ -1938,6 +1951,8 @@ final class CompanionManager: ObservableObject {
             computerActionRun.stepCountTheModelWasTold = computerActionRun.stepsSoFar.count
             computerActionRun.userNoteCountTheModelWasTold = computerActionRun.userNotes.count
             computerActionRun.outlineOfTheModelsLastLook = windowReading.outlineText
+            computerActionRun.modelAskedToSeeTheScreen = false
+            computerActionRun.lastTurnClickedByPixels = false
             var performedActionCount = 0
             var replyEndedTheRun = false
             do {
@@ -1947,6 +1962,14 @@ final class CompanionManager: ObservableObject {
                         computerActionRun.timingLog.noteFirstActionLine(
                             millisecondsAfterRequest: Int((Date().timeIntervalSince(modelRequestStartDate) * 1000).rounded())
                         )
+                        // Pixel clicks map onto the picture the model last
+                        // saw: this turn's, only if it went with the turn.
+                        if streamingComputerActions.replyTextHolder.screenshotWasSent {
+                            computerActionRun.latestScreenCaptures = screenCaptures
+                        }
+                    }
+                    if case .click(target: .screenshotPoint, clickCount: _) = computerAction {
+                        computerActionRun.lastTurnClickedByPixels = true
                     }
                     if computerActionRun.modelTurnCount == 1 && performedActionCount == 0 {
                         currentQuestionTimingLog?.markStageFinished("first action")
@@ -2100,6 +2123,9 @@ final class CompanionManager: ObservableObject {
         var sentOnlyOutlineChanges = false
         /// The linked route couldn't connect; the run goes on over HTTP.
         var linkedRouteGaveUp = false
+        /// Whether the turn really went with its screenshot, so pixel
+        /// clicks map onto the picture the model last saw.
+        var screenshotWasSent = true
     }
 
     /// How a turn goes out on the linked route: only what's new
@@ -2109,6 +2135,10 @@ final class CompanionManager: ObservableObject {
         let linkedModelConversation: any LinkedModelConversation
         let linkedUserPrompt: String?
         let outlineToSend: ComputerActionOutlineToSend?
+        /// False when the linked prompt goes without the picture (the
+        /// outline is enough). A full resend always takes the picture.
+        let sendsScreenshotWithLinkedPrompt: Bool
+        let screenshotReasonForLogs: String
     }
 
     private func startStreamingComputerActions(
@@ -2203,9 +2233,10 @@ final class CompanionManager: ObservableObject {
                             if case .changesOnly = linkedRequestPlan.outlineToSend { return true }
                             return false
                         }()
-                        replyTextHolder.requestNoteForLogs = "\(routeName), builds on the last reply, \(linkedRequestPlan.outlineToSend?.noteForLogs ?? "whole outline")"
+                        replyTextHolder.screenshotWasSent = linkedRequestPlan.sendsScreenshotWithLinkedPrompt
+                        replyTextHolder.requestNoteForLogs = "\(routeName), builds on the last reply, \(linkedRequestPlan.outlineToSend?.noteForLogs ?? "whole outline"), \(linkedRequestPlan.sendsScreenshotWithLinkedPrompt ? "screenshot (\(linkedRequestPlan.screenshotReasonForLogs))" : "no screenshot")"
                         return try await linkedModelConversation.streamReply(
-                            images: images,
+                            images: linkedRequestPlan.sendsScreenshotWithLinkedPrompt ? images : [],
                             instructions: ComputerActionPrompt.systemPrompt(),
                             userPrompt: linkedUserPrompt,
                             continuesFromLastReply: true,
@@ -2217,6 +2248,7 @@ final class CompanionManager: ObservableObject {
                     }
                 }
                 replyTextHolder.sentOnlyOutlineChanges = false
+                replyTextHolder.screenshotWasSent = true
                 replyTextHolder.requestNoteForLogs = "\(routeName), new chain, whole outline"
                 do {
                     return try await linkedModelConversation.streamReply(
@@ -2240,6 +2272,7 @@ final class CompanionManager: ObservableObject {
         }
 
         replyTextHolder.sentOnlyOutlineChanges = false
+        replyTextHolder.screenshotWasSent = true
         replyTextHolder.requestNoteForLogs = "HTTP, whole prompt"
         let (modelReply, _) = try await chatProvider.analyzeImageStreaming(
             images: images,
@@ -2266,6 +2299,11 @@ final class CompanionManager: ObservableObject {
         case .say(let spokenText):
             speakWalkthroughLine(spokenText)
             return .keepGoing
+
+        case .look:
+            computerActionRun.modelAskedToSeeTheScreen = true
+            computerActionRun.stepsSoFar.append("asked to see the screen")
+            return .lookAgain
 
         case .done(let summary):
             computerActionRun.stepsSoFar.append("finished: \(summary)")

@@ -50,6 +50,7 @@ Step 2a result: reasoning "none" is taken by gpt-6.1-terra but saves at most 0.1
 - Controls keep their numbers between looks (`ComputerActionElementNumbering`: role, name and which one of its kind), so unchanged outline lines read the same and are left out (ComputerActionOutlineChanges.swift). The header always goes; a new window or page, changes longer than half the outline, or every fourth look send the whole outline.
 - A turn whose earlier turns were lost (connection closed, `previous_response_not_found`, any error on a linked turn) is sent again in full on a fresh chain; twice in a row, or no connection at all, and the run goes back to HTTP (and later runs this launch skip the WebSocket).
 - When Clicky stops reading a reply after its first screen-changing action, the reply still finishes on the server; the next turn waits for it (at most 5 s) and tells the model only the done steps ran.
+- Measured: the link works on the ChatGPT plan, but no faster (2.1 to 2.2 s between clicks): the screenshot is 0.18 of 0.19 MB and every picture stays in the connection's conversation. So linked turns now send the screenshot only when the outline isn't enough (the model asks with look(), a pixel click, a thin outline, a new page).
 - The ⏱️ turn line says how each request went out, e.g. "sent WebSocket, builds on the last reply, outline changes (4 lines)".
 
 ### Phase 2: live eyes, several actions per look (next)

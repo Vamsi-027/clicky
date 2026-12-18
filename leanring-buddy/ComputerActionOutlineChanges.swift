@@ -231,6 +231,34 @@ nonisolated enum ComputerActionOutlineChanges {
     }
 }
 
+// MARK: - When a linked turn needs a screenshot
+
+/// The screenshot is almost all of a request's bytes, and on one open
+/// connection every picture sent stays in the conversation, so each later
+/// turn costs more. A linked turn sends one only when the outline isn't
+/// enough to go on.
+nonisolated enum ComputerActionScreenshotRule {
+
+    /// Fewer numbered controls than this, and the outline is too thin to
+    /// drive by (canvases, games, custom-drawn apps): send the picture.
+    static let thinOutlineControlCount = 6
+
+    static func linkedTurnNeedsScreenshot(
+        outlineToSend: ComputerActionOutlineToSend,
+        numberedControlCount: Int,
+        modelAskedToSeeTheScreen: Bool,
+        lastTurnClickedByPixels: Bool
+    ) -> (needsScreenshot: Bool, reason: String) {
+        if modelAskedToSeeTheScreen { return (true, "the model asked to look") }
+        if lastTurnClickedByPixels { return (true, "last click was by pixels") }
+        if numberedControlCount < thinOutlineControlCount { return (true, "thin outline") }
+        if case .wholeOutline(_, let reason) = outlineToSend, reason != "refresh" {
+            return (true, reason)
+        }
+        return (false, "outline is enough")
+    }
+}
+
 // MARK: - The prompt for a linked turn
 
 extension ComputerActionPrompt {
@@ -259,6 +287,8 @@ extension ComputerActionPrompt {
         }
         if let screenshotNote {
             promptSections.append(screenshotNote + " Use only this newest screenshot for pixels.")
+        } else {
+            promptSections.append("No screenshot this turn: the outline is enough to go on. Reply look() if you need to see the screen.")
         }
         switch outlineToSend {
         case .wholeOutline(let text, _):
