@@ -300,6 +300,57 @@ nonisolated struct BrowserPageReading: Equatable, Sendable {
     /// `BrowserPageLoadReader.maximumPageElementsCounted`; nil when the
     /// page wasn't counted (not a browser, no page).
     let pageElementCount: Int?
+    /// Where the page area is on screen, so the settle watcher can check
+    /// from its pixels that the page shows anything yet.
+    var pageFrameInCoreGraphicsCoordinates: CGRect? = nil
+}
+
+/// Whether the page area of a screen sample is still blank: a new tab
+/// whose address is still loading shows one flat color, holds still and
+/// may not say it is loading. Any real page, even a mostly white one, has
+/// some text, a logo or a box on it.
+nonisolated enum BrowserPageBlankCheck {
+
+    /// The page's own edges (scroll bars, a border) are left out.
+    static let edgeInsetInPoints: CGFloat = 24
+    /// Pixels this close to the most common brightness count as background.
+    static let backgroundBrightnessTolerance = 8
+    /// Share of the page that must be background to call it blank.
+    static let blankBackgroundShare = 0.995
+
+    /// `sample` is one brightness byte per pixel, `sampleWidth` pixels per
+    /// row, covering `displayFrameInCoreGraphicsCoordinates`.
+    static func isPageAreaBlank(
+        sample: [UInt8],
+        sampleWidth: Int,
+        displayFrameInCoreGraphicsCoordinates: CGRect,
+        pageFrameInCoreGraphicsCoordinates: CGRect
+    ) -> Bool {
+        guard sampleWidth > 0, displayFrameInCoreGraphicsCoordinates.width > 0 else { return false }
+        let sampleHeight = sample.count / sampleWidth
+        let insetPageFrame = pageFrameInCoreGraphicsCoordinates
+            .insetBy(dx: edgeInsetInPoints, dy: edgeInsetInPoints)
+            .intersection(displayFrameInCoreGraphicsCoordinates)
+        guard !insetPageFrame.isNull, insetPageFrame.width > 0, insetPageFrame.height > 0 else { return false }
+        let pixelsPerPoint = Double(sampleWidth) / displayFrameInCoreGraphicsCoordinates.width
+        let firstColumn = max(0, Int(((insetPageFrame.minX - displayFrameInCoreGraphicsCoordinates.minX) * pixelsPerPoint).rounded(.down)))
+        let lastColumn = min(sampleWidth, Int(((insetPageFrame.maxX - displayFrameInCoreGraphicsCoordinates.minX) * pixelsPerPoint).rounded(.up)))
+        let firstRow = max(0, Int(((insetPageFrame.minY - displayFrameInCoreGraphicsCoordinates.minY) * pixelsPerPoint).rounded(.down)))
+        let lastRow = min(sampleHeight, Int(((insetPageFrame.maxY - displayFrameInCoreGraphicsCoordinates.minY) * pixelsPerPoint).rounded(.up)))
+        guard lastColumn > firstColumn, lastRow > firstRow else { return false }
+
+        var brightnessHistogram = [Int](repeating: 0, count: 256)
+        for row in firstRow..<lastRow {
+            for column in firstColumn..<lastColumn {
+                brightnessHistogram[Int(sample[row * sampleWidth + column])] += 1
+            }
+        }
+        let pixelCount = (lastRow - firstRow) * (lastColumn - firstColumn)
+        let mostCommonBrightness = brightnessHistogram.indices.max { brightnessHistogram[$0] < brightnessHistogram[$1] } ?? 0
+        let backgroundRange = max(0, mostCommonBrightness - backgroundBrightnessTolerance)...min(255, mostCommonBrightness + backgroundBrightnessTolerance)
+        let backgroundPixelCount = backgroundRange.reduce(0) { runningCount, brightness in runningCount + brightnessHistogram[brightness] }
+        return Double(backgroundPixelCount) / Double(pixelCount) >= blankBackgroundShare
+    }
 }
 
 /// How a wait watches the browser page's content (only what is on
@@ -339,6 +390,9 @@ nonisolated struct BrowserPageLoadWait: Sendable {
     static let secondsBetweenPageReadings: Double = 0.25
     /// A ready page ends a wait with a moving screen only after this long.
     static let readyPageEndsMovingScreenAfterSeconds: Double = 1.0
+    /// Fewer on-screen elements than this is a page not shown yet: a
+    /// window with no page area at all, or an empty one.
+    static let fewestElementsOfAShownPage = 2
 
     /// Set once the page was seen loading or growing (for the log).
     private(set) var sawPageLoading = false
@@ -376,7 +430,8 @@ nonisolated struct BrowserPageLoadWait: Sendable {
         screenDecision: ScreenSettleProgress.Decision,
         pageReading: BrowserPageReading,
         secondsSinceAction: Double,
-        didScreenChangeSinceAction: Bool = false
+        didScreenChangeSinceAction: Bool = false,
+        isPageAreaBlank: Bool = false
     ) -> ScreenSettleProgress.Decision {
         var isPageStillComing = false
         var isPageGrowing = false
@@ -413,6 +468,13 @@ nonisolated struct BrowserPageLoadWait: Sendable {
         }
         if isPageGrowing {
             isPageStillComing = true
+        }
+        // A page area with nothing on it yet (a new tab still blank while
+        // its address loads) holds still and may not say it is loading.
+        let hasNoPageYet = pageReading.pageElementCount.map { $0 < Self.fewestElementsOfAShownPage } ?? false
+        if contentRule != nil, hasNoPageYet || isPageAreaBlank {
+            isPageStillComing = true
+            sawPageLoading = true
         }
 
         // The model's wait(): the page it saw wasn't ready, so a page that

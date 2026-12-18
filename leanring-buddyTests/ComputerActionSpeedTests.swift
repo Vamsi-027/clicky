@@ -213,6 +213,32 @@ struct ComputerActionSpeedTests {
         #expect(otherAppWait.decision(screenDecision: .settled, pageReading: notABrowser, secondsSinceAction: 0.6) == .settled)
     }
 
+    @Test func aBlankNewTabHoldsTheWaitUntilThePageShows() {
+        // After open_url, Brave showed a flat gray tab still loading its
+        // address and the model spent a turn on wait(2).
+        var pageLoadWait = BrowserPageLoadWait(contentRule: ComputerActionSettleKind.openPage.browserPageContentRule)
+        let pageWithNothingYet = BrowserPageReading(loadState: .loaded, pageElementCount: 1)
+        #expect(pageLoadWait.decision(screenDecision: .settled, pageReading: pageWithNothingYet, secondsSinceAction: 2.0) == .keepWaiting)
+        #expect(pageLoadWait.sawPageLoading)
+        let blankLookingPage = BrowserPageReading(loadState: .loaded, pageElementCount: 150)
+        #expect(pageLoadWait.decision(screenDecision: .settled, pageReading: blankLookingPage, secondsSinceAction: 2.5, isPageAreaBlank: true) == .keepWaiting)
+        #expect(pageLoadWait.decision(screenDecision: .settled, pageReading: blankLookingPage, secondsSinceAction: 6.5, isPageAreaBlank: true) == .reachedTheLimit)
+    }
+
+    @Test func aFlatPageAreaIsBlankButAnyContentIsNot() {
+        let displayFrame = CGRect(x: 0, y: 0, width: 240, height: 100)
+        let pageFrame = CGRect(x: 0, y: 20, width: 240, height: 80)
+        var flatSample = [UInt8](repeating: 50, count: 240 * 100)
+        for column in 0..<240 { flatSample[column] = 200 }
+        #expect(BrowserPageBlankCheck.isPageAreaBlank(sample: flatSample, sampleWidth: 240, displayFrameInCoreGraphicsCoordinates: displayFrame, pageFrameInCoreGraphicsCoordinates: pageFrame))
+
+        var sampleWithALogo = flatSample
+        for row in 50..<56 {
+            for column in 100..<130 { sampleWithALogo[row * 240 + column] = 230 }
+        }
+        #expect(!BrowserPageBlankCheck.isPageAreaBlank(sample: sampleWithALogo, sampleWidth: 240, displayFrameInCoreGraphicsCoordinates: displayFrame, pageFrameInCoreGraphicsCoordinates: pageFrame))
+    }
+
     @Test func modelRequestedWaitNeverGoesPastWhatTheModelAsked() {
         #expect(ComputerActionSettleKind.modelRequestedWait(seconds: 2).maximumWaitWhileBrowserPageLoadsInSeconds == 2)
         #expect(ComputerActionSettleKind.openPage.maximumWaitWhileBrowserPageLoadsInSeconds == 6)

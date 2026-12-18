@@ -32,7 +32,7 @@ enum ScreenSettleWatcher {
 
     /// The display filter (Clicky's own windows left out) is reused for a
     /// few seconds, since asking ScreenCaptureKit for it takes tens of ms.
-    private static var cachedDisplayFilter: (displayID: CGDirectDisplayID, contentFilter: SCContentFilter, displaySizeInPoints: CGSize, madeDate: Date)?
+    private static var cachedDisplayFilter: (displayID: CGDirectDisplayID, contentFilter: SCContentFilter, displayFrameInCoreGraphicsCoordinates: CGRect, madeDate: Date)?
     private static let displayFilterReuseInSeconds: TimeInterval = 5
 
     /// Waits until the screen around `nearCoreGraphicsPoint` (else under
@@ -62,7 +62,8 @@ enum ScreenSettleWatcher {
         defer { accessibilityChangeCounter.stop() }
 
         let sampleConfiguration = SCStreamConfiguration()
-        let sampleHeight = max(1, Int((Double(samplePictureWidthInPixels) * displayFilter.displaySizeInPoints.height / max(1, displayFilter.displaySizeInPoints.width)).rounded()))
+        let displaySizeInPoints = displayFilter.displayFrameInCoreGraphicsCoordinates.size
+        let sampleHeight = max(1, Int((Double(samplePictureWidthInPixels) * displaySizeInPoints.height / max(1, displaySizeInPoints.width)).rounded()))
         sampleConfiguration.width = samplePictureWidthInPixels
         sampleConfiguration.height = sampleHeight
         sampleConfiguration.showsCursor = false
@@ -127,11 +128,21 @@ enum ScreenSettleWatcher {
                         BrowserPageLoadReader.readFrontPage(countingPageElements: countsPageElements)
                     }.value
                     lastPageReadingDate = Date()
+                    var isPageAreaBlank = false
+                    if countsPageElements, let pageFrame = pageReading.pageFrameInCoreGraphicsCoordinates {
+                        isPageAreaBlank = BrowserPageBlankCheck.isPageAreaBlank(
+                            sample: currentSample,
+                            sampleWidth: samplePictureWidthInPixels,
+                            displayFrameInCoreGraphicsCoordinates: displayFilter.displayFrameInCoreGraphicsCoordinates,
+                            pageFrameInCoreGraphicsCoordinates: pageFrame
+                        )
+                    }
                     decision = browserPageLoadWait.decision(
                         screenDecision: decision,
                         pageReading: pageReading,
                         secondsSinceAction: Date().timeIntervalSince(waitStartDate),
-                        didScreenChangeSinceAction: settleProgress.changedSampleCount > 0
+                        didScreenChangeSinceAction: settleProgress.changedSampleCount > 0,
+                        isPageAreaBlank: isPageAreaBlank
                     )
                 } else if decision != .keepWaiting, lastPageReadingDate != nil {
                     // Between page readings, a still screen waits for the
@@ -283,7 +294,7 @@ enum ScreenSettleWatcher {
 
     /// The display containing the point (else the one under the mouse),
     /// with Clicky's own windows (cursor overlay, the pill) left out.
-    private static func displayFilter(nearCoreGraphicsPoint: CGPoint?) async -> (contentFilter: SCContentFilter, displaySizeInPoints: CGSize)? {
+    private static func displayFilter(nearCoreGraphicsPoint: CGPoint?) async -> (contentFilter: SCContentFilter, displayFrameInCoreGraphicsCoordinates: CGRect)? {
         let primaryDisplayHeight = NSScreen.screens.first?.frame.height ?? 0
         let mouseLocationInAppKit = NSEvent.mouseLocation
         let pointInCoreGraphics = nearCoreGraphicsPoint
@@ -297,7 +308,7 @@ enum ScreenSettleWatcher {
         if let cachedDisplayFilter,
            cachedDisplayFilter.displayID == displayID,
            Date().timeIntervalSince(cachedDisplayFilter.madeDate) < displayFilterReuseInSeconds {
-            return (cachedDisplayFilter.contentFilter, cachedDisplayFilter.displaySizeInPoints)
+            return (cachedDisplayFilter.contentFilter, cachedDisplayFilter.displayFrameInCoreGraphicsCoordinates)
         }
 
         guard let shareableContent = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
@@ -309,9 +320,9 @@ enum ScreenSettleWatcher {
             window.owningApplication?.bundleIdentifier == ownBundleIdentifier
         }
         let contentFilter = SCContentFilter(display: display, excludingWindows: ownAppWindows)
-        let displaySizeInPoints = CGDisplayBounds(displayID).size
-        cachedDisplayFilter = (displayID, contentFilter, displaySizeInPoints, Date())
-        return (contentFilter, displaySizeInPoints)
+        let displayFrameInCoreGraphicsCoordinates = CGDisplayBounds(displayID)
+        cachedDisplayFilter = (displayID, contentFilter, displayFrameInCoreGraphicsCoordinates, Date())
+        return (contentFilter, displayFrameInCoreGraphicsCoordinates)
     }
 
     /// The picture redrawn as one brightness byte per pixel.
@@ -394,7 +405,10 @@ nonisolated enum BrowserPageLoadReader {
             elementsToVisit.append(contentsOf: AccessibilityElementReading.children(of: element))
         }
         guard let pageElement = biggestWebArea?.element else {
-            return BrowserPageReading(loadState: .unknown, pageElementCount: nil)
+            // A browser window with no page area yet (a new tab still
+            // blank) has nothing on it, which a wait watching the page
+            // treats as not shown yet.
+            return BrowserPageReading(loadState: .unknown, pageElementCount: countingPageElements ? 0 : nil)
         }
 
         var loadedValue: CFTypeRef?
@@ -424,7 +438,11 @@ nonisolated enum BrowserPageLoadReader {
         } else {
             pageElementCount = nil
         }
-        return BrowserPageReading(loadState: loadState, pageElementCount: pageElementCount)
+        return BrowserPageReading(
+            loadState: loadState,
+            pageElementCount: pageElementCount,
+            pageFrameInCoreGraphicsCoordinates: AccessibilityElementReading.frameInCoreGraphicsCoordinates(of: pageElement)
+        )
     }
 
     /// How many of the page's elements are on screen (inside the window's
