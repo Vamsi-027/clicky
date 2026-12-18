@@ -68,6 +68,7 @@ enum ScreenSettleWatcher {
         sampleConfiguration.showsCursor = false
 
         var settleProgress = ScreenSettleProgress(timing: timing)
+        var browserPageLoadWait = BrowserPageLoadWait()
         var previousSample: [UInt8]?
         var accessibilityChangeCountAlreadySeen = 0
 
@@ -106,11 +107,24 @@ enum ScreenSettleWatcher {
                secondsSinceAction < timing.maximumWaitInSeconds {
                 decision = .keepWaiting
             }
+            // The screen looks still, but a page may still be loading
+            // behind a network wait: ask the browser before going on.
+            if decision != .keepWaiting, settleKind.waitsForBrowserPageToLoad {
+                let pageLoadState = await Task.detached(priority: .userInitiated) {
+                    BrowserPageLoadReader.readFrontPageLoadState()
+                }.value
+                decision = browserPageLoadWait.decision(
+                    screenDecision: decision,
+                    pageLoadState: pageLoadState,
+                    secondsSinceAction: Date().timeIntervalSince(waitStartDate)
+                )
+            }
+            let pageLoadNote = browserPageLoadWait.sawPageLoading ? ", after page load" : ""
             switch decision {
             case .settled:
-                return ScreenSettleOutcome(waitedMilliseconds: millisecondsSince(waitStartDate), note: "settled")
+                return ScreenSettleOutcome(waitedMilliseconds: millisecondsSince(waitStartDate), note: "settled" + pageLoadNote)
             case .reachedTheLimit:
-                return ScreenSettleOutcome(waitedMilliseconds: millisecondsSince(waitStartDate), note: "limit")
+                return ScreenSettleOutcome(waitedMilliseconds: millisecondsSince(waitStartDate), note: "limit" + pageLoadNote)
             case .keepWaiting:
                 try? await Task.sleep(for: .seconds(ScreenSettleTiming.sampleIntervalInSeconds))
             }
@@ -182,6 +196,75 @@ enum ScreenSettleWatcher {
             return true
         }
         return didDraw ? grayBytes : nil
+    }
+}
+
+// MARK: - Browser Page Loading
+
+/// Reads whether the front browser's page has finished loading: the
+/// biggest AXWebArea in its focused window, its `AXLoaded` flag and
+/// `AXLoadingProgress` value (Safari and Chromium browsers report them).
+/// The page is found afresh each time, since opening an address can bring
+/// a new tab with a new page.
+nonisolated enum BrowserPageLoadReader {
+
+    /// The page sits a few levels under the window; its own contents are
+    /// never walked.
+    private static let maximumElementsVisited = 400
+    private static let timeBudgetInSeconds: TimeInterval = 0.15
+
+    static func readFrontPageLoadState() -> BrowserPageLoadState {
+        guard let frontApplication = NSWorkspace.shared.frontmostApplication,
+              let bundleIdentifier = frontApplication.bundleIdentifier,
+              ScreenCaptureExclusion.browserBundleIdentifiers.contains(bundleIdentifier) else {
+            return .unknown
+        }
+        let applicationElement = AXUIElementCreateApplication(frontApplication.processIdentifier)
+        AccessibilityElementReading.setShortMessagingTimeout(on: applicationElement)
+
+        var focusedWindowValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(applicationElement, kAXFocusedWindowAttribute as CFString, &focusedWindowValue) == .success,
+              let focusedWindowValue,
+              CFGetTypeID(focusedWindowValue) == AXUIElementGetTypeID() else {
+            return .unknown
+        }
+        let focusedWindowElement = focusedWindowValue as! AXUIElement
+
+        // Breadth first; the biggest web area is the page (not developer
+        // tools or a side panel).
+        let deadline = Date().addingTimeInterval(timeBudgetInSeconds)
+        var elementsToVisit: [AXUIElement] = [focusedWindowElement]
+        var visitedElementCount = 0
+        var biggestWebArea: (element: AXUIElement, area: CGFloat)?
+        while !elementsToVisit.isEmpty, visitedElementCount < maximumElementsVisited, Date() < deadline {
+            let element = elementsToVisit.removeFirst()
+            visitedElementCount += 1
+            AccessibilityElementReading.setShortMessagingTimeout(on: element)
+            if AccessibilityElementReading.stringAttribute(kAXRoleAttribute, of: element) == "AXWebArea" {
+                let webAreaFrame = AccessibilityElementReading.frameInCoreGraphicsCoordinates(of: element) ?? .zero
+                let webAreaSize = webAreaFrame.width * webAreaFrame.height
+                if biggestWebArea == nil || webAreaSize > biggestWebArea!.area {
+                    biggestWebArea = (element, webAreaSize)
+                }
+                continue
+            }
+            elementsToVisit.append(contentsOf: AccessibilityElementReading.children(of: element))
+        }
+        guard let pageElement = biggestWebArea?.element else { return .unknown }
+
+        var loadedValue: CFTypeRef?
+        var loadedFlag: Bool?
+        if AXUIElementCopyAttributeValue(pageElement, "AXLoaded" as CFString, &loadedValue) == .success,
+           let loadedNumber = loadedValue as? NSNumber {
+            loadedFlag = loadedNumber.boolValue
+        }
+        var progressValue: CFTypeRef?
+        var loadingProgress: Double?
+        if AXUIElementCopyAttributeValue(pageElement, "AXLoadingProgress" as CFString, &progressValue) == .success,
+           let progressNumber = progressValue as? NSNumber {
+            loadingProgress = progressNumber.doubleValue
+        }
+        return BrowserPageLoadState.from(loadedFlag: loadedFlag, loadingProgress: loadingProgress)
     }
 }
 

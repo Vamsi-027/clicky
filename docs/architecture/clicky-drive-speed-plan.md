@@ -53,6 +53,16 @@ Step 2a result: reasoning "none" is taken by gpt-6.1-terra but saves at most 0.1
 - Measured: the link works on the ChatGPT plan, but no faster (2.1 to 2.2 s between clicks): the screenshot is 0.18 of 0.19 MB and every picture stays in the connection's conversation. So linked turns now send the screenshot only when the outline isn't enough (the model asks with look(), a pixel click, a thin outline, a new page).
 - The ⏱️ turn line says how each request went out, e.g. "sent WebSocket, builds on the last reply, outline changes (4 lines)".
 
+- Measured with screenshots only when needed (Dec 18): 10/10, median 1.28 to 1.41 s between clicks, linked turns 0.00 MB, the model's first action line about 0.65 to 0.9 s. Inside the 1 to 1.5 s gate (secrets off).
+- Real task (secrets on): the Dune trailer on YouTube in 13.0 s with 5 model turns, but 2 of them were only wait(3): Clicky looked before the page had loaded.
+
+### Step 2d: wait for the page to load (built Dec 18, not yet measured)
+
+- After a click, key, link or opened page, a still screen only counts once the browser says its page has loaded (`AXLoaded` and `AXLoadingProgress` on the page's `AXWebArea`), up to 6 s.
+- A click on a link in a browser waits for 0.35 s of stillness instead of 0.12 s, because a web app's next view (YouTube) arrives after a network pause with nothing moving and without the browser reporting a load.
+- The prompt says Clicky already waits for pages, so wait() is only for a screen that is clearly still loading.
+- Expected: the YouTube task drops from 5 model turns to 3, about 10 s.
+
 ### Phase 2: live eyes, several actions per look (next)
 
 - One ScreenCaptureKit stream kept in memory while a run is on, so looking costs about 0 ms.

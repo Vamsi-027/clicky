@@ -51,7 +51,7 @@ struct ComputerActionSpeedTests {
     }
 
     @Test func everyKindIsCappedAtItsOldFixedWait() {
-        let settleKinds: [ComputerActionSettleKind] = [.click, .keyPress, .scroll, .focusField, .afterTyping, .openPage, .modelRequestedWait(seconds: 2)]
+        let settleKinds: [ComputerActionSettleKind] = [.click, .keyPress, .scroll, .focusField, .afterTyping, .openPage, .openLink, .modelRequestedWait(seconds: 2)]
         for settleKind in settleKinds {
             #expect(settleKind.timing.maximumWaitInSeconds <= settleKind.oldFixedWaitInSeconds)
             #expect(settleKind.timing.minimumWaitInSeconds <= settleKind.timing.maximumWaitInSeconds)
@@ -59,6 +59,58 @@ struct ComputerActionSpeedTests {
         // Opening an app may wait longer than the old 1.5 s, but only while
         // its window is still flying in.
         #expect(ComputerActionSettleKind.openApp.timing.maximumWaitInSeconds == 2.5)
+    }
+
+    @Test func linkClicksWaitThroughAShortNetworkPause() {
+        var settleProgress = ScreenSettleProgress(timing: ComputerActionSettleKind.openLink.timing)
+        #expect(settleProgress.addSample(secondsSinceAction: 0.04, didScreenChange: true) == .keepWaiting)
+        // 0.2 s of stillness would end a plain click's wait, not a link's.
+        #expect(settleProgress.addSample(secondsSinceAction: 0.24, didScreenChange: false) == .keepWaiting)
+        #expect(settleProgress.addSample(secondsSinceAction: 0.32, didScreenChange: false) == .keepWaiting)
+        #expect(settleProgress.addSample(secondsSinceAction: 0.40, didScreenChange: false) == .settled)
+    }
+
+    @Test func pageLoadStateComesFromTheLoadedFlagAndProgress() {
+        #expect(BrowserPageLoadState.from(loadedFlag: true, loadingProgress: 1) == .loaded)
+        #expect(BrowserPageLoadState.from(loadedFlag: true, loadingProgress: nil) == .loaded)
+        #expect(BrowserPageLoadState.from(loadedFlag: nil, loadingProgress: 1) == .loaded)
+        #expect(BrowserPageLoadState.from(loadedFlag: false, loadingProgress: 0.4) == .loading(progress: 0.4))
+        #expect(BrowserPageLoadState.from(loadedFlag: nil, loadingProgress: 0.5) == .loading(progress: 0.5))
+        #expect(BrowserPageLoadState.from(loadedFlag: true, loadingProgress: 0.7) == .loading(progress: 0.7))
+        #expect(BrowserPageLoadState.from(loadedFlag: nil, loadingProgress: nil) == .unknown)
+    }
+
+    @Test func aLoadingPageHoldsAStillScreenUntilItLoads() {
+        var pageLoadWait = BrowserPageLoadWait(maximumWaitWhileLoadingInSeconds: 6)
+        #expect(pageLoadWait.decision(screenDecision: .keepWaiting, pageLoadState: .loading(progress: 0.2), secondsSinceAction: 0.2) == .keepWaiting)
+        #expect(pageLoadWait.sawPageLoading == false)
+        #expect(pageLoadWait.decision(screenDecision: .settled, pageLoadState: .loading(progress: 0.5), secondsSinceAction: 0.5) == .keepWaiting)
+        // Past the screen's own cap, still held while loading.
+        #expect(pageLoadWait.decision(screenDecision: .reachedTheLimit, pageLoadState: .loading(progress: nil), secondsSinceAction: 3) == .keepWaiting)
+        #expect(pageLoadWait.decision(screenDecision: .settled, pageLoadState: .loaded, secondsSinceAction: 3.2) == .settled)
+        #expect(pageLoadWait.sawPageLoading)
+    }
+
+    @Test func aPageThatNeverLoadsStopsAtItsOwnCap() {
+        var pageLoadWait = BrowserPageLoadWait(maximumWaitWhileLoadingInSeconds: 6)
+        #expect(pageLoadWait.decision(screenDecision: .settled, pageLoadState: .loading(progress: 0.9), secondsSinceAction: 6.0) == .reachedTheLimit)
+    }
+
+    @Test func unknownPagesAndNonBrowsersGoOnAsTheScreenSays() {
+        var pageLoadWait = BrowserPageLoadWait()
+        #expect(pageLoadWait.decision(screenDecision: .settled, pageLoadState: .unknown, secondsSinceAction: 0.2) == .settled)
+        #expect(pageLoadWait.decision(screenDecision: .reachedTheLimit, pageLoadState: .loaded, secondsSinceAction: 1.0) == .reachedTheLimit)
+        #expect(pageLoadWait.sawPageLoading == false)
+    }
+
+    @Test func onlyActionsThatCanLoadAPageWaitForIt() {
+        #expect(ComputerActionSettleKind.openPage.waitsForBrowserPageToLoad)
+        #expect(ComputerActionSettleKind.openLink.waitsForBrowserPageToLoad)
+        #expect(ComputerActionSettleKind.click.waitsForBrowserPageToLoad)
+        #expect(ComputerActionSettleKind.keyPress.waitsForBrowserPageToLoad)
+        #expect(!ComputerActionSettleKind.scroll.waitsForBrowserPageToLoad)
+        #expect(!ComputerActionSettleKind.afterTyping.waitsForBrowserPageToLoad)
+        #expect(!ComputerActionSettleKind.modelRequestedWait(seconds: 2).waitsForBrowserPageToLoad)
     }
 
     @Test func modelRequestedWaitNeverGoesPastWhatTheModelAsked() {

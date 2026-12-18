@@ -82,6 +82,11 @@ nonisolated enum ComputerActionSettleKind: Equatable, Sendable {
     case openApp
     /// `open_url`: a page starts loading.
     case openPage
+    /// A click on a link in a web browser: the next page (or a web app's
+    /// next view, which loads without the browser showing it) arrives
+    /// after a network wait with nothing moving, so the quiet period is
+    /// longer than a plain click's.
+    case openLink
     /// The model wrote `wait(seconds)`: wait at most that long, less if the
     /// screen is already still.
     case modelRequestedWait(seconds: Double)
@@ -95,10 +100,24 @@ nonisolated enum ComputerActionSettleKind: Equatable, Sendable {
         case .focusField: return 0.3
         case .afterTyping: return 0.5
         case .openApp: return 1.5
-        case .openPage: return 2.5
+        case .openPage, .openLink: return 2.5
         case .modelRequestedWait(let seconds): return seconds
         }
     }
+
+    /// Whether the wait also holds while the browser in front says its page
+    /// is still loading (Accessibility's loaded flag and load progress on
+    /// the page). Looking at a half-loaded page made the model spend a
+    /// whole turn on wait(3).
+    var waitsForBrowserPageToLoad: Bool {
+        switch self {
+        case .click, .keyPress, .openPage, .openLink: return true
+        case .scroll, .focusField, .afterTyping, .openApp, .modelRequestedWait: return false
+        }
+    }
+
+    /// How long a loading page may hold the wait, past the screen's own cap.
+    static let maximumWaitWhileBrowserPageLoadsInSeconds: Double = 6.0
 
     var timing: ScreenSettleTiming {
         switch self {
@@ -124,6 +143,10 @@ nonisolated enum ComputerActionSettleKind: Equatable, Sendable {
             // Pages load in bursts with short pauses between them, so the
             // quiet period is longer. The cap is the old fixed wait.
             return ScreenSettleTiming(minimumWaitInSeconds: 0.4, quietPeriodInSeconds: 0.3, maximumWaitInSeconds: 2.5)
+        case .openLink:
+            // Long enough to bridge the pause between the click and the
+            // next view's first paint; still well under a model turn.
+            return ScreenSettleTiming(minimumWaitInSeconds: 0.25, quietPeriodInSeconds: 0.35, maximumWaitInSeconds: 2.5)
         case .modelRequestedWait(let seconds):
             let cappedSeconds = max(0, seconds)
             return ScreenSettleTiming(
@@ -143,6 +166,7 @@ nonisolated enum ComputerActionSettleKind: Equatable, Sendable {
         case .afterTyping: return "typing"
         case .openApp: return "open app"
         case .openPage: return "open page"
+        case .openLink: return "open link"
         case .modelRequestedWait: return "wait"
         }
     }
@@ -201,6 +225,63 @@ nonisolated struct ScreenSettleProgress: Sendable {
 
     private func isQuiet(atSecondsSinceAction secondsSinceAction: Double) -> Bool {
         secondsSinceAction - secondsOfLastChange >= timing.quietPeriodInSeconds
+    }
+}
+
+// MARK: - Waiting For A Browser Page To Load
+
+/// What the browser in front says about its page, read through
+/// Accessibility (BrowserPageLoadReader in ScreenSettleWatcher.swift).
+nonisolated enum BrowserPageLoadState: Equatable, Sendable {
+    /// The page's loaded flag is set and its progress (if given) is full.
+    case loaded
+    /// Still loading; progress 0 to 1 when the browser reports it.
+    case loading(progress: Double?)
+    /// Not a browser, no page found, or the browser doesn't say.
+    case unknown
+
+    /// The page's `AXLoaded` flag and `AXLoadingProgress` value, either of
+    /// which a browser may leave out.
+    static func from(loadedFlag: Bool?, loadingProgress: Double?) -> BrowserPageLoadState {
+        if loadedFlag == false {
+            return .loading(progress: loadingProgress)
+        }
+        if let loadingProgress, loadingProgress < 0.999 {
+            return .loading(progress: loadingProgress)
+        }
+        if loadedFlag == true || loadingProgress != nil {
+            return .loaded
+        }
+        return .unknown
+    }
+}
+
+/// Holds a settled screen while the browser says its page is still
+/// loading, up to its own cap. Pure, so it is tested without a browser.
+nonisolated struct BrowserPageLoadWait: Sendable {
+
+    let maximumWaitWhileLoadingInSeconds: Double
+    /// Set once the page was seen loading during this wait (for the log).
+    private(set) var sawPageLoading = false
+
+    init(maximumWaitWhileLoadingInSeconds: Double = ComputerActionSettleKind.maximumWaitWhileBrowserPageLoadsInSeconds) {
+        self.maximumWaitWhileLoadingInSeconds = maximumWaitWhileLoadingInSeconds
+    }
+
+    /// `screenDecision` is what the screen samples alone say. Only asked
+    /// once they say go, so the page is read only then.
+    mutating func decision(
+        screenDecision: ScreenSettleProgress.Decision,
+        pageLoadState: BrowserPageLoadState,
+        secondsSinceAction: Double
+    ) -> ScreenSettleProgress.Decision {
+        guard screenDecision != .keepWaiting else { return .keepWaiting }
+        guard case .loading = pageLoadState else { return screenDecision }
+        sawPageLoading = true
+        if secondsSinceAction < maximumWaitWhileLoadingInSeconds {
+            return .keepWaiting
+        }
+        return .reachedTheLimit
     }
 }
 

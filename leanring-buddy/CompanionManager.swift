@@ -2417,8 +2417,11 @@ final class CompanionManager: ObservableObject {
             computerActionPanelManager.setLettingClicksThrough(false)
             let clickWord = clickCount > 1 ? "double-clicked" : "clicked"
             computerActionRun.stepsSoFar.append(didClick ? "\(clickWord) \(resolvedTarget.descriptionForModel)" : "tried to click \(resolvedTarget.descriptionForModel), but it didn't respond")
+            // A link in a browser usually brings a new page or view after a
+            // network wait, so it gets a longer quiet period.
+            let clickSettleKind: ComputerActionSettleKind = (isInWebBrowser && resolvedTarget.controlRole == "AXLink") ? .openLink : .click
             await settleAfterComputerAction(
-                .click,
+                clickSettleKind,
                 actionNameForLogs: "click \u{201C}\(shortLabel)\u{201D}",
                 actingStartDate: clickingStartDate,
                 nearCoreGraphicsPoint: CGPoint(x: finalClickFrame.midX, y: finalClickFrame.midY),
