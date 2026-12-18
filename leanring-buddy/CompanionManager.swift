@@ -1814,6 +1814,13 @@ final class CompanionManager: ObservableObject {
             finishComputerActionRun(computerActionRun, spokenLine: "i need a chat model first. pick one in the menu bar panel.", reasonForLogs: "no chat provider")
             return
         }
+        // One open connection for the whole task, when the provider has
+        // one (Clicky Drive phase 2). It starts connecting now, while the
+        // first look is taken.
+        if computerActionRun.linkedModelConversation == nil && !computerActionRun.linkedModelConversationGaveUp {
+            computerActionRun.linkedModelConversation = chatProvider.makeLinkedModelConversation()
+            computerActionRun.linkedModelConversation?.openConnectionAhead()
+        }
 
         while isStillRunning(computerActionRun) {
             let secondsSinceStart = Date().timeIntervalSince(computerActionRun.startDate)
@@ -1836,7 +1843,7 @@ final class CompanionManager: ObservableObject {
             let screenSnapshotTask = Task { @MainActor in
                 try await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendEntriesForCapture)
             }
-            guard let windowReading = await readFrontWindowForComputerAction(),
+            guard let windowReading = await readFrontWindowForComputerAction(elementNumbering: computerActionRun.elementNumbering),
                   isStillRunning(computerActionRun) else {
                 screenSnapshotTask.cancel()
                 if isStillRunning(computerActionRun) {
@@ -1862,18 +1869,56 @@ final class CompanionManager: ObservableObject {
             )
             computerActionRun.latestWindowReading = windowReading
             computerActionRun.latestScreenCaptures = screenCaptures
+            computerActionRun.elementNumbering = windowReading.elementNumbering
 
-            let userPrompt = ComputerActionPrompt.stepPrompt(
+            let screenshotNote = screenCaptures.isEmpty
+                ? "No screenshot this turn; go by the outline."
+                : "The screenshot is \(screenCaptures[0].screenshotWidthInPixels)x\(screenCaptures[0].screenshotHeightInPixels) pixels."
+            // Everything, for a turn that can't build on the last reply.
+            let wholeUserPrompt = ComputerActionPrompt.stepPrompt(
                 goal: computerActionRun.goal,
                 windowOutline: windowReading.outlineText,
                 stepsSoFar: computerActionRun.stepsSoFar,
                 userNotes: computerActionRun.userNotes,
                 stepNumber: computerActionRun.modelTurnCount,
                 maximumStepCount: ComputerActionRun.maximumModelTurnCount,
-                screenshotNote: screenCaptures.isEmpty
-                    ? "No screenshot this turn; go by the outline."
-                    : "The screenshot is \(screenCaptures[0].screenshotWidthInPixels)x\(screenCaptures[0].screenshotHeightInPixels) pixels."
+                screenshotNote: screenshotNote
             )
+            // Only what's new, when the model still has the earlier turns
+            // on the open connection.
+            var linkedRequestPlan: LinkedComputerActionRequestPlan?
+            if let linkedModelConversation = computerActionRun.linkedModelConversation {
+                let canBuildOnLastReply = computerActionRun.outlineOfTheModelsLastLook != nil
+                    ? await linkedModelConversation.waitUntilReadyToContinue()
+                    : false
+                guard isStillRunning(computerActionRun) else { return }
+                if canBuildOnLastReply {
+                    let outlineToSend = ComputerActionOutlineChanges.outlineToSend(
+                        previousOutlineSeenByModel: computerActionRun.outlineOfTheModelsLastLook,
+                        currentOutline: windowReading.outlineText,
+                        changeOnlyLooksInARow: computerActionRun.changeOnlyOutlineLooksInARow
+                    )
+                    let linkedUserPrompt = ComputerActionPrompt.linkedStepPrompt(
+                        newStepsSinceLastReply: Array(computerActionRun.stepsSoFar.dropFirst(computerActionRun.stepCountTheModelWasTold)),
+                        newUserNotesSinceLastReply: Array(computerActionRun.userNotes.dropFirst(computerActionRun.userNoteCountTheModelWasTold)),
+                        outlineToSend: outlineToSend,
+                        stepNumber: computerActionRun.modelTurnCount,
+                        maximumStepCount: ComputerActionRun.maximumModelTurnCount,
+                        screenshotNote: screenshotNote
+                    )
+                    linkedRequestPlan = LinkedComputerActionRequestPlan(
+                        linkedModelConversation: linkedModelConversation,
+                        linkedUserPrompt: linkedUserPrompt,
+                        outlineToSend: outlineToSend
+                    )
+                } else {
+                    linkedRequestPlan = LinkedComputerActionRequestPlan(
+                        linkedModelConversation: linkedModelConversation,
+                        linkedUserPrompt: nil,
+                        outlineToSend: nil
+                    )
+                }
+            }
             computerActionPanelManager.updateStatus("Thinking about the next step")
 
             // Each action runs as soon as its line arrives, while the model
@@ -1884,9 +1929,15 @@ final class CompanionManager: ObservableObject {
             let streamingComputerActions = startStreamingComputerActions(
                 chatProvider: chatProvider,
                 screenCaptures: screenCaptures,
-                userPrompt: userPrompt,
+                wholeUserPrompt: wholeUserPrompt,
+                linkedRequestPlan: linkedRequestPlan,
                 thinking: computerActionRun.pace.modelThinking
             )
+            // What the model is told this turn counts as told, whichever
+            // prompt goes out (the whole one tells everything too).
+            computerActionRun.stepCountTheModelWasTold = computerActionRun.stepsSoFar.count
+            computerActionRun.userNoteCountTheModelWasTold = computerActionRun.userNotes.count
+            computerActionRun.outlineOfTheModelsLastLook = windowReading.outlineText
             var performedActionCount = 0
             var replyEndedTheRun = false
             do {
@@ -1915,6 +1966,7 @@ final class CompanionManager: ObservableObject {
                 }
             } catch {
                 streamingComputerActions.stop()
+                noteHowTheModelRequestWent(streamingComputerActions, in: computerActionRun)
                 guard isStillRunning(computerActionRun) else { return }
                 print("⚠️ Do it: the model request failed: \(error)")
                 if performedActionCount == 0 {
@@ -1925,6 +1977,7 @@ final class CompanionManager: ObservableObject {
                 continue
             }
             streamingComputerActions.stop()
+            noteHowTheModelRequestWent(streamingComputerActions, in: computerActionRun)
             print("🤖 Do it: turn \(computerActionRun.modelTurnCount) reply (\(performedActionCount) action(s) done):\n\(streamingComputerActions.replyTextSoFar())")
             // A finished run prints its last turn with the run summary.
             if activeComputerActionRun === computerActionRun,
@@ -1947,11 +2000,30 @@ final class CompanionManager: ObservableObject {
     }
 
     /// Reads the front window off the main thread.
-    private func readFrontWindowForComputerAction() async -> ComputerActionWindowReading? {
+    private func readFrontWindowForComputerAction(elementNumbering: ComputerActionElementNumbering) async -> ComputerActionWindowReading? {
         let neverSendEntries = neverSendListEntries
         return await Task.detached(priority: .userInitiated) {
-            ComputerActionScreenReader.readFrontWindow(neverSendEntries: neverSendEntries)
+            ComputerActionScreenReader.readFrontWindow(neverSendEntries: neverSendEntries, elementNumbering: elementNumbering)
         }.value
+    }
+
+    /// Keeps the run's linked-turn state in step with how the request
+    /// really went, and notes it for the ⏱️ line.
+    private func noteHowTheModelRequestWent(_ streamingComputerActions: StreamingComputerActions, in computerActionRun: ComputerActionRun) {
+        let replyTextHolder = streamingComputerActions.replyTextHolder
+        if replyTextHolder.linkedRouteGaveUp {
+            computerActionRun.linkedModelConversation?.close()
+            computerActionRun.linkedModelConversation = nil
+            computerActionRun.linkedModelConversationGaveUp = true
+        }
+        if replyTextHolder.sentOnlyOutlineChanges {
+            computerActionRun.changeOnlyOutlineLooksInARow += 1
+        } else {
+            computerActionRun.changeOnlyOutlineLooksInARow = 0
+        }
+        if let requestNoteForLogs = replyTextHolder.requestNoteForLogs {
+            computerActionRun.timingLog.noteModelRequest(requestNoteForLogs)
+        }
     }
 
     /// The display with the front window (else the one under the mouse),
@@ -2022,12 +2094,28 @@ final class CompanionManager: ObservableObject {
     @MainActor private final class ComputerActionReplyTextHolder {
         var accumulatedReplyText = ""
         var streamingSplitter = ComputerActionReplyStreamingSplitter()
+        /// How the request went out, for the ⏱️ line, e.g. "WebSocket,
+        /// builds on the last reply, outline changes (4 lines)".
+        var requestNoteForLogs: String?
+        var sentOnlyOutlineChanges = false
+        /// The linked route couldn't connect; the run goes on over HTTP.
+        var linkedRouteGaveUp = false
+    }
+
+    /// How a turn goes out on the linked route: only what's new
+    /// (`linkedUserPrompt`), or the whole prompt on a fresh chain when the
+    /// last reply can't be built on (`linkedUserPrompt` nil).
+    private struct LinkedComputerActionRequestPlan {
+        let linkedModelConversation: any LinkedModelConversation
+        let linkedUserPrompt: String?
+        let outlineToSend: ComputerActionOutlineToSend?
     }
 
     private func startStreamingComputerActions(
         chatProvider: any BuddyChatProvider,
         screenCaptures: [CompanionScreenCapture],
-        userPrompt: String,
+        wholeUserPrompt: String,
+        linkedRequestPlan: LinkedComputerActionRequestPlan?,
         thinking: ChatRequestThinking
     ) -> StreamingComputerActions {
         let images = screenCaptures.map { screenCapture in
@@ -2036,25 +2124,27 @@ final class CompanionManager: ObservableObject {
         let (actionStream, actionContinuation) = AsyncThrowingStream<ComputerAction, Error>.makeStream()
         let replyTextHolder = ComputerActionReplyTextHolder()
 
+        let handleReplyTextChunk: @MainActor @Sendable (String) -> Void = { accumulatedReplyText in
+            replyTextHolder.accumulatedReplyText = accumulatedReplyText
+            let newActions = replyTextHolder.streamingSplitter.takeNewActions(
+                fromAccumulatedReplyText: accumulatedReplyText,
+                isReplyComplete: false
+            )
+            for newAction in newActions {
+                actionContinuation.yield(newAction)
+            }
+        }
+
         let modelRequestTask = Task<String, Error> { @MainActor in
             do {
-                let (modelReply, _) = try await chatProvider.analyzeImageStreaming(
+                let modelReply = try await Self.requestComputerActionReply(
+                    chatProvider: chatProvider,
                     images: images,
-                    systemPrompt: ComputerActionPrompt.systemPrompt(),
-                    conversationHistory: [],
-                    userPrompt: userPrompt,
-                    allowWebSearch: false,
+                    wholeUserPrompt: wholeUserPrompt,
+                    linkedRequestPlan: linkedRequestPlan,
                     thinking: thinking,
-                    onTextChunk: { accumulatedReplyText in
-                        replyTextHolder.accumulatedReplyText = accumulatedReplyText
-                        let newActions = replyTextHolder.streamingSplitter.takeNewActions(
-                            fromAccumulatedReplyText: accumulatedReplyText,
-                            isReplyComplete: false
-                        )
-                        for newAction in newActions {
-                            actionContinuation.yield(newAction)
-                        }
-                    }
+                    replyTextHolder: replyTextHolder,
+                    onTextChunk: handleReplyTextChunk
                 )
                 replyTextHolder.accumulatedReplyText = modelReply
                 let lastActions = replyTextHolder.streamingSplitter.takeNewActions(
@@ -2087,6 +2177,80 @@ final class CompanionManager: ObservableObject {
             timeoutTask: timeoutTask,
             replyTextHolder: replyTextHolder
         )
+    }
+
+    /// Sends one turn: on the linked route when there is one (only what's
+    /// new when it can build on the last reply), else the usual request.
+    /// A linked turn whose earlier turns were lost is sent once more in
+    /// full on a fresh chain; when the linked route can't connect, the
+    /// turn (and the rest of the run) goes over HTTP.
+    private static func requestComputerActionReply(
+        chatProvider: any BuddyChatProvider,
+        images: [(data: Data, label: String)],
+        wholeUserPrompt: String,
+        linkedRequestPlan: LinkedComputerActionRequestPlan?,
+        thinking: ChatRequestThinking,
+        replyTextHolder: ComputerActionReplyTextHolder,
+        onTextChunk: @escaping @MainActor @Sendable (String) -> Void
+    ) async throws -> String {
+        if let linkedRequestPlan {
+            let linkedModelConversation = linkedRequestPlan.linkedModelConversation
+            let routeName = linkedModelConversation.routeNameForLogs
+            do {
+                if let linkedUserPrompt = linkedRequestPlan.linkedUserPrompt {
+                    do {
+                        replyTextHolder.sentOnlyOutlineChanges = {
+                            if case .changesOnly = linkedRequestPlan.outlineToSend { return true }
+                            return false
+                        }()
+                        replyTextHolder.requestNoteForLogs = "\(routeName), builds on the last reply, \(linkedRequestPlan.outlineToSend?.noteForLogs ?? "whole outline")"
+                        return try await linkedModelConversation.streamReply(
+                            images: images,
+                            instructions: ComputerActionPrompt.systemPrompt(),
+                            userPrompt: linkedUserPrompt,
+                            continuesFromLastReply: true,
+                            thinking: thinking,
+                            onTextChunk: onTextChunk
+                        )
+                    } catch LinkedModelConversationError.lostEarlierTurns(let reason) where replyTextHolder.accumulatedReplyText.isEmpty {
+                        print("🔌 Do it link: sending this turn again in full (\(reason))")
+                    }
+                }
+                replyTextHolder.sentOnlyOutlineChanges = false
+                replyTextHolder.requestNoteForLogs = "\(routeName), new chain, whole outline"
+                do {
+                    return try await linkedModelConversation.streamReply(
+                        images: images,
+                        instructions: ComputerActionPrompt.systemPrompt(),
+                        userPrompt: wholeUserPrompt,
+                        continuesFromLastReply: false,
+                        thinking: thinking,
+                        onTextChunk: onTextChunk
+                    )
+                } catch LinkedModelConversationError.lostEarlierTurns(let reason) where replyTextHolder.accumulatedReplyText.isEmpty {
+                    // Twice in a row: something is off with the link, so
+                    // this turn and the rest go over HTTP.
+                    print("🔌 Do it link: giving up on the link for this run (\(reason))")
+                    replyTextHolder.linkedRouteGaveUp = true
+                }
+            } catch LinkedModelConversationError.couldNotConnect(let reason) {
+                print("🔌 Do it link: couldn't connect (\(reason)); using the usual request for this launch")
+                replyTextHolder.linkedRouteGaveUp = true
+            }
+        }
+
+        replyTextHolder.sentOnlyOutlineChanges = false
+        replyTextHolder.requestNoteForLogs = "HTTP, whole prompt"
+        let (modelReply, _) = try await chatProvider.analyzeImageStreaming(
+            images: images,
+            systemPrompt: ComputerActionPrompt.systemPrompt(),
+            conversationHistory: [],
+            userPrompt: wholeUserPrompt,
+            allowWebSearch: false,
+            thinking: thinking,
+            onTextChunk: onTextChunk
+        )
+        return modelReply
     }
 
     /// Does one action. Anything that can't be undone waits for a yes
@@ -2586,6 +2750,8 @@ final class CompanionManager: ObservableObject {
         guard activeComputerActionRun === computerActionRun else { return }
         activeComputerActionRun = nil
         computerActionRun.loopTask?.cancel()
+        computerActionRun.linkedModelConversation?.close()
+        computerActionRun.linkedModelConversation = nil
         stopWatchingForEscapeDuringComputerAction()
         computerActionPanelManager.hide()
         computerActionPanelManager.setLettingClicksThrough(false)

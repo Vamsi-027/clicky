@@ -64,6 +64,18 @@ final class OpenAIResponsesAPI: BuddyChatProvider {
         }
     }
 
+    /// Do it for me runs keep one WebSocket open per task, so later turns
+    /// send only what's new (LinkedModelConversation.swift). Nil once the
+    /// WebSocket route failed to connect in this launch.
+    func makeLinkedModelConversation() -> (any LinkedModelConversation)? {
+        guard !model.isEmpty, !OpenAIResponsesWebSocketConversation.isUnavailableThisLaunch else { return nil }
+        return OpenAIResponsesWebSocketConversation(
+            model: model,
+            isUsingChatGPTPlan: isUsingChatGPTPlan,
+            bearerCredentialProvider: bearerCredentialProvider
+        )
+    }
+
     func analyzeImageStreaming(
         images: [(data: Data, label: String)],
         systemPrompt: String,
@@ -253,6 +265,11 @@ final class OpenAIResponsesAPI: BuddyChatProvider {
     ]
 
     private func makeError(statusCode: Int, errorDetails: [String: Any]?, rawErrorText: String) -> Error {
+        Self.makeError(statusCode: statusCode, errorDetails: errorDetails, rawErrorText: rawErrorText, isUsingChatGPTPlan: isUsingChatGPTPlan)
+    }
+
+    /// Shared with the WebSocket route (LinkedModelConversation.swift).
+    static func makeError(statusCode: Int, errorDetails: [String: Any]?, rawErrorText: String, isUsingChatGPTPlan: Bool) -> Error {
         // The error object is either the payload itself or nested under "error".
         let nestedErrorDetails = (errorDetails?["error"] as? [String: Any]) ?? errorDetails
         let errorCode = nestedErrorDetails?["code"] as? String
@@ -276,14 +293,14 @@ final class OpenAIResponsesAPI: BuddyChatProvider {
 
     // MARK: - Helpers
 
-    private static func parseJSONObject(_ jsonString: String) -> [String: Any]? {
+    static func parseJSONObject(_ jsonString: String) -> [String: Any]? {
         guard let jsonData = jsonString.data(using: .utf8) else { return nil }
         return (try? JSONSerialization.jsonObject(with: jsonData)) as? [String: Any]
     }
 
     /// Screen captures are JPEG; pasted images may be PNG. The declared type
     /// has to match the bytes.
-    private static func detectImageMediaType(for imageData: Data) -> String {
+    static func detectImageMediaType(for imageData: Data) -> String {
         let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47]
         if imageData.count >= 4 && [UInt8](imageData.prefix(4)) == pngSignature {
             return "image/png"

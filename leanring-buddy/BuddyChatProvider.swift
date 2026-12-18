@@ -43,11 +43,20 @@ protocol BuddyChatProvider: AnyObject {
     /// (called when the push-to-talk keys go down), so the handshake is
     /// done while the user is still talking. Best effort; errors ignored.
     func warmUpConnection()
+
+    /// A conversation whose turns build on each other over one open
+    /// connection, so a Do it for me run's later turns send only what's
+    /// new (LinkedModelConversation.swift). Nil when the provider has no
+    /// such route; the run then sends every turn in full as before.
+    func makeLinkedModelConversation() -> (any LinkedModelConversation)?
 }
 
 extension BuddyChatProvider {
     /// Providers without a warm-up do nothing.
     func warmUpConnection() {}
+
+    /// Only OpenAI's Responses API has a linked route today.
+    func makeLinkedModelConversation() -> (any LinkedModelConversation)? { nil }
 
     /// The usual thinking setting.
     func analyzeImageStreaming(

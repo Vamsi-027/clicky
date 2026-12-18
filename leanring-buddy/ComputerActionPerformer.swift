@@ -59,6 +59,9 @@ nonisolated struct ComputerActionWindowReading: @unchecked Sendable {
     let leftOutReason: String?
     let focusedElementRole: String?
     let focusedElementIsMultiLineTextInput: Bool
+    /// The run's control numbers after this look, for the next look (so a
+    /// control keeps its number while it stays; ComputerActionOutlineChanges.swift).
+    let elementNumbering: ComputerActionElementNumbering
 
     func element(numbered elementNumber: Int) -> ComputerActionElement? {
         elements.first { $0.number == elementNumber }
@@ -115,7 +118,15 @@ nonisolated enum ComputerActionScreenReader {
     /// Reads the front app's front window (and any open menu) in reading
     /// order. Runs off the main thread; every Accessibility call has a
     /// short timeout so a busy app can't hang Clicky.
-    static func readFrontWindow(neverSendEntries: [String], timeBudgetInSeconds: TimeInterval = 1.6) -> ComputerActionWindowReading? {
+    /// `elementNumbering` carries the numbers given in the run's earlier
+    /// looks, so a control that is still there keeps its number.
+    static func readFrontWindow(
+        neverSendEntries: [String],
+        elementNumbering earlierElementNumbering: ComputerActionElementNumbering = ComputerActionElementNumbering(),
+        timeBudgetInSeconds: TimeInterval = 1.6
+    ) -> ComputerActionWindowReading? {
+        var elementNumbering = earlierElementNumbering
+        elementNumbering.startLook()
         guard let frontApplication = NSWorkspace.shared.frontmostApplication else { return nil }
         let processIdentifier = frontApplication.processIdentifier
         let applicationName = frontApplication.localizedName ?? "the app"
@@ -128,7 +139,8 @@ nonisolated enum ComputerActionScreenReader {
                 applicationName: applicationName, bundleIdentifier: bundleIdentifier, processIdentifier: processIdentifier,
                 windowTitle: windowTitle, pageAddress: nil, isWebBrowser: isWebBrowser,
                 windowFrameInCoreGraphicsCoordinates: nil, elements: [], outlineText: "(hidden: \(reason))",
-                leftOutReason: reason, focusedElementRole: nil, focusedElementIsMultiLineTextInput: false
+                leftOutReason: reason, focusedElementRole: nil, focusedElementIsMultiLineTextInput: false,
+                elementNumbering: earlierElementNumbering
             )
         }
 
@@ -217,7 +229,7 @@ nonisolated enum ComputerActionScreenReader {
                         && (windowFrame.map { $0.insetBy(dx: -2, dy: -2).intersects(elementFrame) } ?? true)
                     let isFocused = focusedElement.map { CFEqual($0, element) } ?? false
                     let numberedElement = ComputerActionElement(
-                        number: numberedElements.count + 1,
+                        number: elementNumbering.number(forRole: role, subrole: subrole, name: elementName),
                         element: element,
                         role: role,
                         subrole: subrole,
@@ -268,6 +280,7 @@ nonisolated enum ComputerActionScreenReader {
         let menuBarLines = appendMenuBarElements(
             of: applicationElement,
             to: &numberedElements,
+            elementNumbering: &elementNumbering,
             focusedElement: focusedElement,
             visibleScreenFrames: visibleScreenFrames
         )
@@ -301,7 +314,8 @@ nonisolated enum ComputerActionScreenReader {
             outlineText: (headerLines + outlineLines).joined(separator: "\n"),
             leftOutReason: nil,
             focusedElementRole: focusedElementRole,
-            focusedElementIsMultiLineTextInput: focusedElementRole == (kAXTextAreaRole as String)
+            focusedElementIsMultiLineTextInput: focusedElementRole == (kAXTextAreaRole as String),
+            elementNumbering: elementNumbering
         )
     }
 
@@ -310,6 +324,7 @@ nonisolated enum ComputerActionScreenReader {
     private static func appendMenuBarElements(
         of applicationElement: AXUIElement,
         to numberedElements: inout [ComputerActionElement],
+        elementNumbering: inout ComputerActionElementNumbering,
         focusedElement: AXUIElement?,
         visibleScreenFrames: [CGRect]
     ) -> [String] {
@@ -334,11 +349,12 @@ nonisolated enum ComputerActionScreenReader {
             guard !elementName.isEmpty,
                   let elementFrame = AccessibilityElementReading.frameInCoreGraphicsCoordinates(of: element),
                   elementFrame.width >= 2, elementFrame.height >= 2 else { return true }
+            let elementSubrole = AccessibilityElementReading.stringAttribute(kAXSubroleAttribute, of: element)
             let numberedElement = ComputerActionElement(
-                number: numberedElements.count + 1,
+                number: elementNumbering.number(forRole: role, subrole: elementSubrole, name: elementName),
                 element: element,
                 role: role,
-                subrole: AccessibilityElementReading.stringAttribute(kAXSubroleAttribute, of: element),
+                subrole: elementSubrole,
                 name: elementName,
                 value: nil,
                 frameInCoreGraphicsCoordinates: elementFrame,

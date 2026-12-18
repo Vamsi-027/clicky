@@ -32,6 +32,8 @@ Each phase is one PR from main and has to pass a gate on a real Mac before the n
 | Clicky Watch (old waits), gpt-6-astra | 8 of 10 | 3.8 to 3.9 s |
 | Clicky Fast, gpt-6-astra, secrets check on | 10 of 10 | 2.2 to 2.4 s |
 | Clicky Fast, gpt-6.1-terra, secrets check off | 10 of 10 | 1.8 to 2.1 s |
+| Step 2a, gpt-6.1-terra, secrets check on | 10 of 10 | 2.0 to 2.2 s |
+| Step 2a, gpt-6.1-terra, secrets check off | 10 of 10 | 1.8 to 1.9 s |
 
 Phase 1's gate passed (Fast is about 1.6 s per click under Watch). In the last row a click splits into about 1.35 s of model time, 0.07 s reading the window and screen, and 0.37 s for the cursor flight, the click and the settle wait. The secrets check cost about 0.29 s per look when it read both displays in full.
 
@@ -40,17 +42,27 @@ Phase 1's gate passed (Fast is about 1.6 s per click under Watch). In the last r
 - In Fast, Do it asks OpenAI for reasoning effort "none" (Open Voice Cursor's Quick mode on terra); a model that refuses it gets "low", remembered for the launch.
 - The secrets check reads only the display that is sent, and only the bands of it that changed since the last look (SensitiveTextReuse.swift), so it can stay on.
 
+Step 2a result: reasoning "none" is taken by gpt-6.1-terra but saves at most 0.1 s against "low". Reading only the changed bands costs about the same as the whole display (Vision has a ~0.2 s floor per call), so the secrets check still adds about 0.2 s a click. The model request (about 1.3 s) is now most of each click.
+
+### Step 2b: smaller requests on one open connection (built Dec 18, not yet measured)
+
+- One Responses API WebSocket per Do it task (LinkedModelConversation.swift). It opens when the run starts, during the first look. Each later turn names the reply before it (`previous_response_id`) and sends only what's new: the steps done since that reply, what the user said, the new screenshot, and the outline's changes. `store: false` holds; the server keeps the earlier turns in memory for that connection only. OpenAI's Sign in with ChatGPT notes allow WebSocket continuation within one authenticated connection.
+- Controls keep their numbers between looks (`ComputerActionElementNumbering`: role, name and which one of its kind), so unchanged outline lines read the same and are left out (ComputerActionOutlineChanges.swift). The header always goes; a new window or page, changes longer than half the outline, or every fourth look send the whole outline.
+- A turn whose earlier turns were lost (connection closed, `previous_response_not_found`, any error on a linked turn) is sent again in full on a fresh chain; twice in a row, or no connection at all, and the run goes back to HTTP (and later runs this launch skip the WebSocket).
+- When Clicky stops reading a reply after its first screen-changing action, the reply still finishes on the server; the next turn waits for it (at most 5 s) and tells the model only the done steps ran.
+- The ⏱️ turn line says how each request went out, e.g. "sent WebSocket, builds on the last reply, outline changes (4 lines)".
+
 ### Phase 2: live eyes, several actions per look (next)
 
 - One ScreenCaptureKit stream kept in memory while a run is on, so looking costs about 0 ms.
 - (Done in step 2a) The secrets check runs only on the parts of the screen that changed, and reuses earlier results for the rest.
-- After the first step, only the changes to the Accessibility outline are sent.
+- (Done in step 2b) After the first step, only the changes to the Accessibility outline are sent.
 - A pre-click check, ported from Open Voice Cursor (MIT): before each click, compare the window and a 72 x 32 pixel patch with what the model saw. If 8% or more changed, drop the click and look again. That makes it safe to run up to 6 actions per look.
 - The gate: the median is under 2 s per click, with fewer model turns.
 
 ### Phase 3: fast link to the model
 
-- One Responses API WebSocket per task. Each turn sends only the new picture and what happened, chained to the last reply, with HTTPS as the fallback. Whether ChatGPT sign-in tokens can use it is untested.
+- (Done in step 2b) One Responses API WebSocket per task. Each turn sends only the new picture and what happened, chained to the last reply, with HTTPS as the fallback.
 - A Fast driving setting: no reasoning (effort none), the fast service tier where the account allows it, and a fast driving model such as gpt-6.1-terra.
 - The prompt is in cache order: fixed rules first, new things last.
 - The gate: about 1 to 1.5 s per click on the Speed Grid.

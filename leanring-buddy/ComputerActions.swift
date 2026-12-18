@@ -572,7 +572,7 @@ nonisolated enum ComputerActionPrompt {
 
     static func systemPrompt() -> String {
         """
-        You are Clicky, and right now you are using the user's Mac for them, like a careful person sitting at their keyboard. They asked you to do something. Each turn you see a screenshot of the screen and an outline of the front window: its controls, each with a number in brackets, and its text, including parts scrolled out of view. You also see what you already did. Decide the next action.
+        You are Clicky, and right now you are using the user's Mac for them, like a careful person sitting at their keyboard. They asked you to do something. Each turn you see a screenshot of the screen and an outline of the front window: its controls, each with a number in brackets, and its text, including parts scrolled out of view. You also see what you already did. Later turns may show only what changed in the outline since your last look; a control keeps its number while it stays on screen. Pixels always refer to the newest screenshot. Decide the next action.
 
         Reply with only a ```act block of one to four lines, one action per line:
         say("short line spoken to the user, under 12 words")
@@ -679,6 +679,25 @@ final class ComputerActionRun {
     /// What the last look's secrets check read on the sent display, so the
     /// next look reads only what changed (SensitiveTextReuse.swift).
     var lastSensitiveTextReading: SensitiveTextReadingOfDisplay?
+
+    // Clicky Drive phase 2: linked turns (LinkedModelConversation.swift,
+    // ComputerActionOutlineChanges.swift).
+    /// Control numbers given so far, so a control keeps its number from
+    /// one look to the next.
+    var elementNumbering = ComputerActionElementNumbering()
+    /// The open connection whose turns build on each other; nil when the
+    /// provider has none or it failed (then every turn goes in full).
+    var linkedModelConversation: (any LinkedModelConversation)?
+    /// Set once the linked route failed to connect in this run.
+    var linkedModelConversationGaveUp = false
+    /// How many of `stepsSoFar` and `userNotes` the model has already been
+    /// told, so a linked turn sends only the rest.
+    var stepCountTheModelWasTold = 0
+    var userNoteCountTheModelWasTold = 0
+    /// The whole outline of the model's last look.
+    var outlineOfTheModelsLastLook: String?
+    /// Looks in a row that sent only outline changes.
+    var changeOnlyOutlineLooksInARow = 0
 
     init(goal: String, pace: ComputerActionPace = .defaultPace) {
         self.goal = goal

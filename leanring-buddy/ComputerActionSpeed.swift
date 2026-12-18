@@ -285,6 +285,9 @@ nonisolated struct ComputerActionTimingLog: Sendable {
         /// button can switch it while the model is still answering, so it
         /// is taken again when each action is noted, not only at the start.
         var paceUsed: ComputerActionPace = .fast
+        /// How the model request went out (phase 2), e.g. "WebSocket,
+        /// builds on the last reply, outline changes (4 lines)".
+        var modelRequestNote: String?
     }
 
     /// The run's current pace; `ComputerActionRun.pace` keeps it in step
@@ -311,6 +314,11 @@ nonisolated struct ComputerActionTimingLog: Sendable {
     mutating func noteFirstActionLine(millisecondsAfterRequest: Int) {
         guard !turns.isEmpty, turns[turns.count - 1].firstActionLineMilliseconds == nil else { return }
         turns[turns.count - 1].firstActionLineMilliseconds = millisecondsAfterRequest
+    }
+
+    mutating func noteModelRequest(_ modelRequestNote: String) {
+        guard !turns.isEmpty else { return }
+        turns[turns.count - 1].modelRequestNote = modelRequestNote
     }
 
     mutating func notePerformedAction(_ performedAction: PerformedAction) {
@@ -354,6 +362,9 @@ nonisolated struct ComputerActionTimingLog: Sendable {
             lineParts.append("first action line \(firstActionLineMilliseconds)")
         } else {
             lineParts.append("no action line")
+        }
+        if let modelRequestNote = turn.modelRequestNote {
+            lineParts.append("sent \(modelRequestNote)")
         }
         var line = "⏱️ Do it turn \(turn.turnNumber) (\(turn.paceUsed.nameForLogs)): " + lineParts.joined(separator: ", ")
         for performedAction in turn.performedActions {
