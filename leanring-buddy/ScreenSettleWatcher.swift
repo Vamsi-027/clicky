@@ -68,7 +68,8 @@ enum ScreenSettleWatcher {
         sampleConfiguration.showsCursor = false
 
         var settleProgress = ScreenSettleProgress(timing: timing)
-        var browserPageLoadWait = BrowserPageLoadWait()
+        var browserPageLoadWait = BrowserPageLoadWait(watchesPageContentGrow: settleKind.watchesBrowserPageContentGrow)
+        var lastPageReadingDate: Date?
         var previousSample: [UInt8]?
         var accessibilityChangeCountAlreadySeen = 0
 
@@ -107,17 +108,32 @@ enum ScreenSettleWatcher {
                secondsSinceAction < timing.maximumWaitInSeconds {
                 decision = .keepWaiting
             }
-            // The screen looks still, but a page may still be loading
-            // behind a network wait: ask the browser before going on.
-            if decision != .keepWaiting, settleKind.waitsForBrowserPageToLoad {
-                let pageLoadState = await Task.detached(priority: .userInitiated) {
-                    BrowserPageLoadReader.readFrontPageLoadState()
-                }.value
-                decision = browserPageLoadWait.decision(
+            // The screen looks still, but a page may still be loading or
+            // filling in behind a network wait; and after opening a page,
+            // a ready page ends the wait even while a video keeps playing.
+            // So ask the browser.
+            if settleKind.waitsForBrowserPageToLoad {
+                let secondsSinceLastPageReading = lastPageReadingDate.map { Date().timeIntervalSince($0) }
+                if browserPageLoadWait.wantsPageReading(
                     screenDecision: decision,
-                    pageLoadState: pageLoadState,
-                    secondsSinceAction: Date().timeIntervalSince(waitStartDate)
-                )
+                    secondsSinceAction: secondsSinceAction,
+                    secondsSinceLastPageReading: secondsSinceLastPageReading
+                ) {
+                    let countsPageElements = settleKind.watchesBrowserPageContentGrow
+                    let pageReading = await Task.detached(priority: .userInitiated) {
+                        BrowserPageLoadReader.readFrontPage(countingPageElements: countsPageElements)
+                    }.value
+                    lastPageReadingDate = Date()
+                    decision = browserPageLoadWait.decision(
+                        screenDecision: decision,
+                        pageReading: pageReading,
+                        secondsSinceAction: Date().timeIntervalSince(waitStartDate)
+                    )
+                } else if decision != .keepWaiting, lastPageReadingDate != nil {
+                    // Between page readings, a still screen waits for the
+                    // next one rather than going on unchecked.
+                    decision = .keepWaiting
+                }
             }
             let pageLoadNote = browserPageLoadWait.sawPageLoading ? ", after page load" : ""
             switch decision {
@@ -213,11 +229,15 @@ nonisolated enum BrowserPageLoadReader {
     private static let maximumElementsVisited = 400
     private static let timeBudgetInSeconds: TimeInterval = 0.15
 
-    static func readFrontPageLoadState() -> BrowserPageLoadState {
+    /// Elements inside the page counted at most, so a huge page costs no
+    /// more than a few tens of ms to count.
+    static let maximumPageElementsCounted = 3_000
+
+    static func readFrontPage(countingPageElements: Bool) -> BrowserPageReading {
         guard let frontApplication = NSWorkspace.shared.frontmostApplication,
               let bundleIdentifier = frontApplication.bundleIdentifier,
               ScreenCaptureExclusion.browserBundleIdentifiers.contains(bundleIdentifier) else {
-            return .unknown
+            return BrowserPageReading(loadState: .unknown, pageElementCount: nil)
         }
         let applicationElement = AXUIElementCreateApplication(frontApplication.processIdentifier)
         AccessibilityElementReading.setShortMessagingTimeout(on: applicationElement)
@@ -229,7 +249,7 @@ nonisolated enum BrowserPageLoadReader {
             // A browser in front with no window yet is still on its way
             // (a full-screen window's Space sliding in), so it counts as
             // loading rather than ready.
-            return .loading(progress: nil)
+            return BrowserPageReading(loadState: .loading(progress: nil), pageElementCount: nil)
         }
         let focusedWindowElement = focusedWindowValue as! AXUIElement
 
@@ -253,7 +273,9 @@ nonisolated enum BrowserPageLoadReader {
             }
             elementsToVisit.append(contentsOf: AccessibilityElementReading.children(of: element))
         }
-        guard let pageElement = biggestWebArea?.element else { return .unknown }
+        guard let pageElement = biggestWebArea?.element else {
+            return BrowserPageReading(loadState: .unknown, pageElementCount: nil)
+        }
 
         var loadedValue: CFTypeRef?
         var loadedFlag: Bool?
@@ -267,7 +289,24 @@ nonisolated enum BrowserPageLoadReader {
            let progressNumber = progressValue as? NSNumber {
             loadingProgress = progressNumber.doubleValue
         }
-        return BrowserPageLoadState.from(loadedFlag: loadedFlag, loadingProgress: loadingProgress)
+        let loadState = BrowserPageLoadState.from(loadedFlag: loadedFlag, loadingProgress: loadingProgress)
+        let pageElementCount = countingPageElements ? countElements(inside: pageElement) : nil
+        return BrowserPageReading(loadState: loadState, pageElementCount: pageElementCount)
+    }
+
+    /// How many elements the page holds, up to the limit or the time budget.
+    private static func countElements(inside pageElement: AXUIElement) -> Int {
+        let deadline = Date().addingTimeInterval(0.12)
+        var elementsToVisit: [AXUIElement] = [pageElement]
+        var countedElementCount = 0
+        while let element = elementsToVisit.popLast(),
+              countedElementCount < maximumPageElementsCounted,
+              Date() < deadline {
+            countedElementCount += 1
+            AccessibilityElementReading.setShortMessagingTimeout(on: element)
+            elementsToVisit.append(contentsOf: AccessibilityElementReading.children(of: element))
+        }
+        return countedElementCount
     }
 }
 

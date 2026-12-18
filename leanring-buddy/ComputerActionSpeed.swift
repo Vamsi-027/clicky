@@ -119,6 +119,11 @@ nonisolated enum ComputerActionSettleKind: Equatable, Sendable {
     /// How long a loading page may hold the wait, past the screen's own cap.
     static let maximumWaitWhileBrowserPageLoadsInSeconds: Double = 6.0
 
+    /// Opening a page or a link brings new content worth waiting for.
+    var watchesBrowserPageContentGrow: Bool {
+        self == .openPage || self == .openLink
+    }
+
     var timing: ScreenSettleTiming {
         switch self {
         case .click, .keyPress:
@@ -256,32 +261,108 @@ nonisolated enum BrowserPageLoadState: Equatable, Sendable {
     }
 }
 
-/// Holds a settled screen while the browser says its page is still
-/// loading, up to its own cap. Pure, so it is tested without a browser.
+/// One look at the browser's page during a wait.
+nonisolated struct BrowserPageReading: Equatable, Sendable {
+    let loadState: BrowserPageLoadState
+    /// Elements inside the page, counted up to
+    /// `BrowserPageLoadReader.maximumPageElementsCounted`; nil when the
+    /// page wasn't counted (not a browser, no page).
+    let pageElementCount: Int?
+}
+
+/// Decides, with the browser's page, when a wait after an action ends.
+/// Pure, so it is tested without a browser:
+/// - a page that says it is loading holds a still screen, up to its cap;
+/// - after opening a page or a link, a page whose content is still
+///   growing holds it too (web apps like YouTube fill in their results
+///   after the page reports loaded, so the model saw an empty page and
+///   spent a turn on wait());
+/// - after opening a page or a link, a loaded page whose content stopped
+///   growing ends the wait even while the screen still moves, since a
+///   playing video never goes still.
 nonisolated struct BrowserPageLoadWait: Sendable {
 
     let maximumWaitWhileLoadingInSeconds: Double
-    /// Set once the page was seen loading during this wait (for the log).
-    private(set) var sawPageLoading = false
+    /// Only after opening a page or a link: other clicks rarely bring new
+    /// content, and counting the page costs a little each time.
+    let watchesPageContentGrow: Bool
 
-    init(maximumWaitWhileLoadingInSeconds: Double = ComputerActionSettleKind.maximumWaitWhileBrowserPageLoadsInSeconds) {
+    /// Page readings this far apart are compared for growth.
+    static let secondsBetweenPageReadings: Double = 0.25
+    /// Content must hold its size over this many readings after the first.
+    static let steadyReadingsNeeded = 2
+    /// A ready page ends a wait with a moving screen only after this long.
+    static let readyPageEndsMovingScreenAfterSeconds: Double = 1.0
+
+    /// Set once the page was seen loading or growing (for the log).
+    private(set) var sawPageLoading = false
+    private var previousPageElementCount: Int?
+    private var steadyReadingCount = 0
+
+    init(
+        maximumWaitWhileLoadingInSeconds: Double = ComputerActionSettleKind.maximumWaitWhileBrowserPageLoadsInSeconds,
+        watchesPageContentGrow: Bool
+    ) {
         self.maximumWaitWhileLoadingInSeconds = maximumWaitWhileLoadingInSeconds
+        self.watchesPageContentGrow = watchesPageContentGrow
     }
 
-    /// `screenDecision` is what the screen samples alone say. Only asked
-    /// once they say go, so the page is read only then.
+    /// Whether the watcher should read the page now, given what the screen
+    /// says and when the page was last read.
+    func wantsPageReading(
+        screenDecision: ScreenSettleProgress.Decision,
+        secondsSinceAction: Double,
+        secondsSinceLastPageReading: Double?
+    ) -> Bool {
+        if let secondsSinceLastPageReading, secondsSinceLastPageReading < Self.secondsBetweenPageReadings {
+            return false
+        }
+        if screenDecision != .keepWaiting { return true }
+        return watchesPageContentGrow && secondsSinceAction >= Self.readyPageEndsMovingScreenAfterSeconds
+    }
+
+    /// `screenDecision` is what the screen samples alone say.
     mutating func decision(
         screenDecision: ScreenSettleProgress.Decision,
-        pageLoadState: BrowserPageLoadState,
+        pageReading: BrowserPageReading,
         secondsSinceAction: Double
     ) -> ScreenSettleProgress.Decision {
-        guard screenDecision != .keepWaiting else { return .keepWaiting }
-        guard case .loading = pageLoadState else { return screenDecision }
-        sawPageLoading = true
-        if secondsSinceAction < maximumWaitWhileLoadingInSeconds {
-            return .keepWaiting
+        var isPageStillComing = false
+        if case .loading = pageReading.loadState {
+            isPageStillComing = true
+            sawPageLoading = true
         }
-        return .reachedTheLimit
+        if watchesPageContentGrow, let pageElementCount = pageReading.pageElementCount {
+            if let previousPageElementCount {
+                // A few elements come and go (a clock, an ad); a twentieth
+                // more is the page still filling in.
+                let didPageGrow = pageElementCount > previousPageElementCount + max(5, previousPageElementCount / 20)
+                if didPageGrow {
+                    steadyReadingCount = 0
+                    sawPageLoading = true
+                } else {
+                    steadyReadingCount += 1
+                }
+            }
+            previousPageElementCount = pageElementCount
+            if steadyReadingCount < Self.steadyReadingsNeeded {
+                isPageStillComing = true
+            }
+        }
+
+        if isPageStillComing {
+            if screenDecision == .keepWaiting { return .keepWaiting }
+            return secondsSinceAction < maximumWaitWhileLoadingInSeconds ? .keepWaiting : .reachedTheLimit
+        }
+
+        if screenDecision == .keepWaiting {
+            let isReadyPage = watchesPageContentGrow
+                && pageReading.pageElementCount != nil
+                && pageReading.loadState != .unknown
+                && secondsSinceAction >= Self.readyPageEndsMovingScreenAfterSeconds
+            return isReadyPage ? .settled : .keepWaiting
+        }
+        return screenDecision
     }
 }
 

@@ -144,6 +144,20 @@ nonisolated enum ComputerActionScreenReader {
             )
         }
 
+        // Clicky itself in front (just launched from Xcode, or its panel
+        // was clicked): its own windows are never read or sent, and reading
+        // its menus from this background thread trips AppKit's main-menu
+        // check. The model sees that no app is in front and can open one.
+        if bundleIdentifier == Bundle.main.bundleIdentifier {
+            return ComputerActionWindowReading(
+                applicationName: "none (no app window is in front)", bundleIdentifier: bundleIdentifier, processIdentifier: processIdentifier,
+                windowTitle: "", pageAddress: nil, isWebBrowser: false,
+                windowFrameInCoreGraphicsCoordinates: nil, elements: [], outlineText: "(no app window is in front; open_app or open_url to start)",
+                leftOutReason: nil, focusedElementRole: nil, focusedElementIsMultiLineTextInput: false,
+                elementNumbering: earlierElementNumbering
+            )
+        }
+
         for neverSendEntry in neverSendEntries where !NeverSendList.isWebsiteEntry(neverSendEntry) {
             if NeverSendList.appEntry(neverSendEntry, matchesApplicationName: applicationName, bundleIdentifier: bundleIdentifier) {
                 return leftOutReading(reason: "\(applicationName) is on the never-send list", windowTitle: "")
