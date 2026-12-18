@@ -1853,8 +1853,7 @@ final class CompanionManager: ObservableObject {
             let screenCaptures = await captureScreenForComputerAction(
                 screenSnapshotTask: screenSnapshotTask,
                 windowReading: windowReading,
-                goal: computerActionRun.goal,
-                turnNumber: computerActionRun.modelTurnCount
+                computerActionRun: computerActionRun
             )
             guard isStillRunning(computerActionRun) else { return }
             computerActionRun.timingLog.noteLooking(
@@ -1885,7 +1884,8 @@ final class CompanionManager: ObservableObject {
             let streamingComputerActions = startStreamingComputerActions(
                 chatProvider: chatProvider,
                 screenCaptures: screenCaptures,
-                userPrompt: userPrompt
+                userPrompt: userPrompt,
+                thinking: computerActionRun.pace.modelThinking
             )
             var performedActionCount = 0
             var replyEndedTheRun = false
@@ -1959,9 +1959,10 @@ final class CompanionManager: ObservableObject {
     private func captureScreenForComputerAction(
         screenSnapshotTask: Task<ScreenContextSnapshot, Error>,
         windowReading: ComputerActionWindowReading,
-        goal: String,
-        turnNumber: Int
+        computerActionRun: ComputerActionRun
     ) async -> [CompanionScreenCapture] {
+        let goal = computerActionRun.goal
+        let turnNumber = computerActionRun.modelTurnCount
         do {
             let screenContextSnapshot = try await screenSnapshotTask.value
             let frontWindowDisplayIndex = screenContextSnapshot.visibleWindows
@@ -1970,7 +1971,15 @@ final class CompanionManager: ObservableObject {
             let displayIndex = frontWindowDisplayIndex ?? screenContextSnapshot.cursorDisplayIndex
             var sensitiveScreenAreas: [SensitiveScreenArea] = screenContextSnapshot.leftOutWindowAreas
             if isHidingSensitiveInfoBeforeSending {
-                sensitiveScreenAreas += await Self.findSensitiveScreenAreas(in: screenContextSnapshot)
+                let sensitiveAreasFound = await Self.findSensitiveScreenAreasForComputerAction(
+                    in: screenContextSnapshot,
+                    sentDisplayIndex: displayIndex,
+                    lastSensitiveTextReading: computerActionRun.lastSensitiveTextReading
+                )
+                sensitiveScreenAreas += sensitiveAreasFound.sensitiveScreenAreas
+                computerActionRun.lastSensitiveTextReading = sensitiveAreasFound.readingToKeep
+            } else {
+                computerActionRun.lastSensitiveTextReading = nil
             }
             let screenCaptures = SensitiveScreenAreaHiding.coveringSensitiveAreas(
                 sensitiveScreenAreas,
@@ -2018,7 +2027,8 @@ final class CompanionManager: ObservableObject {
     private func startStreamingComputerActions(
         chatProvider: any BuddyChatProvider,
         screenCaptures: [CompanionScreenCapture],
-        userPrompt: String
+        userPrompt: String,
+        thinking: ChatRequestThinking
     ) -> StreamingComputerActions {
         let images = screenCaptures.map { screenCapture in
             (data: screenCapture.imageData, label: screenCapture.label)
@@ -2033,6 +2043,8 @@ final class CompanionManager: ObservableObject {
                     systemPrompt: ComputerActionPrompt.systemPrompt(),
                     conversationHistory: [],
                     userPrompt: userPrompt,
+                    allowWebSearch: false,
+                    thinking: thinking,
                     onTextChunk: { accumulatedReplyText in
                         replyTextHolder.accumulatedReplyText = accumulatedReplyText
                         let newActions = replyTextHolder.streamingSplitter.takeNewActions(
@@ -5135,6 +5147,47 @@ final class CompanionManager: ObservableObject {
             .joined(separator: ", ")
         print("🔒 Auto-hide: \(allSensitiveScreenAreas.count) area(s) to cover on \(recognitionInputs.count) display(s) in \(searchMilliseconds) ms\(foundKindsDescription.isEmpty ? "" : " (\(foundKindsDescription))")")
         return allSensitiveScreenAreas
+    }
+
+    /// Like `findSensitiveScreenAreas`, for one look of Do it for me: only
+    /// the display that is sent is read for text, and only the parts of it
+    /// that changed since the last look (SensitiveTextReuse.swift). The
+    /// window and Accessibility checks run in full, as for a question.
+    private static func findSensitiveScreenAreasForComputerAction(
+        in screenContextSnapshot: ScreenContextSnapshot,
+        sentDisplayIndex: Int,
+        lastSensitiveTextReading: SensitiveTextReadingOfDisplay?
+    ) async -> (sensitiveScreenAreas: [SensitiveScreenArea], readingToKeep: SensitiveTextReadingOfDisplay?) {
+        let searchStartDate = Date()
+        let sensitiveWindowAreas = SensitiveWindowFinder.findSensitiveWindowAreas(
+            on: screenContextSnapshot.capturedDisplays,
+            windowNumbersAlreadyCovered: Set(screenContextSnapshot.windowsLeftOutOfCapture.map(\.windowNumber))
+        )
+
+        let accessibilityScanWindows = makeAccessibilityScanWindows(for: screenContextSnapshot)
+        let sensitiveFieldAreasTask = Task.detached(priority: .userInitiated) {
+            SensitiveAccessibilityFieldFinder.findSensitiveFieldAreas(in: accessibilityScanWindows)
+        }
+
+        guard screenContextSnapshot.capturedDisplays.indices.contains(sentDisplayIndex) else {
+            let sensitiveFieldAreas = await sensitiveFieldAreasTask.value
+            return (sensitiveScreenAreas: sensitiveWindowAreas + sensitiveFieldAreas, readingToKeep: nil)
+        }
+        let sentDisplay = screenContextSnapshot.capturedDisplays[sentDisplayIndex]
+        let recognitionInput = SensitiveTextRecognitionInput(
+            displayIndex: sentDisplayIndex,
+            displayImage: sentDisplay.screenshotImage,
+            displaySizeInPoints: sentDisplay.displayFrameInAppKitCoordinates.size
+        )
+        let textAreasResult = await Task.detached(priority: .userInitiated) {
+            SensitiveTextReuseReader.findSensitiveTextAreas(onOneDisplay: recognitionInput, lastReading: lastSensitiveTextReading)
+        }.value
+        let sensitiveFieldAreas = await sensitiveFieldAreasTask.value
+
+        let allSensitiveScreenAreas = sensitiveWindowAreas + sensitiveFieldAreas + textAreasResult.sensitiveTextAreas
+        let searchMilliseconds = Int(Date().timeIntervalSince(searchStartDate) * 1000)
+        print("🔒 Auto-hide (Do it): \(allSensitiveScreenAreas.count) area(s) to cover on display \(sentDisplayIndex + 1) in \(searchMilliseconds) ms; text: \(textAreasResult.descriptionForLogs)")
+        return (sensitiveScreenAreas: allSensitiveScreenAreas, readingToKeep: textAreasResult.readingToKeep)
     }
 
     /// The windows Accessibility should read for secret fields: front to

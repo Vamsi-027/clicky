@@ -24,10 +24,26 @@ Each phase is one PR from main and has to pass a gate on a real Mac before the n
 - **Fast / Watch pace**: Fast is the default. The pill's "Slow down" button switches to Watch, which keeps the old fixed waits and the slow flight, so a person can follow along. Watch is also the "before" for a speed test. The choice is kept (UserDefaults `computerActionPace`).
 - The gate: the median time per click is at least 1.5 s lower than Watch, with the same success on the five tasks.
 
+### Measured on a MacBook Air (Dec 18, Speed Grid, ChatGPT plan)
+
+| Setup | Hits | Median per click |
+|---|---|---|
+| HeyClicky | 6 to 7 of 10 | 4.9 to 5.0 s |
+| Clicky Watch (old waits), gpt-6-astra | 8 of 10 | 3.8 to 3.9 s |
+| Clicky Fast, gpt-6-astra, secrets check on | 10 of 10 | 2.2 to 2.4 s |
+| Clicky Fast, gpt-6.1-terra, secrets check off | 10 of 10 | 1.8 to 2.1 s |
+
+Phase 1's gate passed (Fast is about 1.6 s per click under Watch). In the last row a click splits into about 1.35 s of model time, 0.07 s reading the window and screen, and 0.37 s for the cursor flight, the click and the settle wait. The secrets check cost about 0.29 s per look when it read both displays in full.
+
+### Step 2a: least thinking + secrets on what changed (built Dec 18)
+
+- In Fast, Do it asks OpenAI for reasoning effort "none" (Open Voice Cursor's Quick mode on terra); a model that refuses it gets "low", remembered for the launch.
+- The secrets check reads only the display that is sent, and only the bands of it that changed since the last look (SensitiveTextReuse.swift), so it can stay on.
+
 ### Phase 2: live eyes, several actions per look (next)
 
 - One ScreenCaptureKit stream kept in memory while a run is on, so looking costs about 0 ms.
-- The secrets check runs only on the parts of the screen that changed, and reuses earlier results for the rest.
+- (Done in step 2a) The secrets check runs only on the parts of the screen that changed, and reuses earlier results for the rest.
 - After the first step, only the changes to the Accessibility outline are sent.
 - A pre-click check, ported from Open Voice Cursor (MIT): before each click, compare the window and a 72 x 32 pixel patch with what the model saw. If 8% or more changed, drop the click and look again. That makes it safe to run up to 6 actions per look.
 - The gate: the median is under 2 s per click, with fewer model turns.

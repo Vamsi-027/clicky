@@ -53,6 +53,15 @@ nonisolated enum ComputerActionPace: String, CaseIterable, Sendable {
     }
 
     var nameForLogs: String { rawValue }
+
+    /// Fast asks the model for the least thinking it takes (OpenAI effort
+    /// "none"); Watch keeps the usual setting.
+    var modelThinking: ChatRequestThinking {
+        switch self {
+        case .fast: return .least
+        case .watch: return .usual
+        }
+    }
 }
 
 // MARK: - Settling After An Action

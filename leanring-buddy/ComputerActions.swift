@@ -676,6 +676,9 @@ final class ComputerActionRun {
     var lastCursorTargetAppKitPoint: CGPoint?
     /// The flight before the action now being done, for the timing log.
     var pendingFlightMilliseconds = 0
+    /// What the last look's secrets check read on the sent display, so the
+    /// next look reads only what changed (SensitiveTextReuse.swift).
+    var lastSensitiveTextReading: SensitiveTextReadingOfDisplay?
 
     init(goal: String, pace: ComputerActionPace = .defaultPace) {
         self.goal = goal

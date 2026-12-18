@@ -70,6 +70,7 @@ final class OpenAIResponsesAPI: BuddyChatProvider {
         conversationHistory: [(userPlaceholder: String, assistantResponse: String)],
         userPrompt: String,
         allowWebSearch: Bool,
+        thinking: ChatRequestThinking,
         onTextChunk: @MainActor @Sendable (String) -> Void
     ) async throws -> (text: String, duration: TimeInterval) {
         let startTime = Date()
@@ -126,13 +127,17 @@ final class OpenAIResponsesAPI: BuddyChatProvider {
         // take the field (an older non-reasoning model) answers 400; then
         // the question is sent once more without it, and the model is
         // remembered so later questions skip it.
+        // Do it for me in the Fast pace asks for "none" (no reasoning
+        // tokens before the reply). A model that turns that down gets
+        // "low" instead, remembered for this launch.
         var includesReasoningSetting = !ChatModelThinkingSettings.modelRejectsThinkingSetting(model)
+        var reasoningEffortToSend = ChatModelThinkingSettings.openAIReasoningEffort(for: thinking, model: model)
         var successfulByteStream: URLSession.AsyncBytes?
         var successfulHTTPResponse: HTTPURLResponse?
         while successfulByteStream == nil {
             var requestBody = baseRequestBody
             if includesReasoningSetting {
-                requestBody["reasoning"] = ["effort": ChatModelThinkingSettings.openAIReasoningEffort]
+                requestBody["reasoning"] = ["effort": reasoningEffortToSend]
             }
 
             var request = URLRequest(url: Self.responsesEndpointURL)
@@ -145,7 +150,7 @@ final class OpenAIResponsesAPI: BuddyChatProvider {
             let requestBodyData = try JSONSerialization.data(withJSONObject: requestBody)
             request.httpBody = requestBodyData
             let payloadMB = Double(requestBodyData.count) / 1_048_576.0
-            print("🌐 OpenAI Responses streaming request (\(isUsingChatGPTPlan ? "ChatGPT plan" : "API key"), \(model)): \(String(format: "%.1f", payloadMB))MB, \(images.count) image(s)\(allowWebSearch ? ", web search on" : "")\(includesReasoningSetting ? ", reasoning \(ChatModelThinkingSettings.openAIReasoningEffort)" : "")")
+            print("🌐 OpenAI Responses streaming request (\(isUsingChatGPTPlan ? "ChatGPT plan" : "API key"), \(model)): \(String(format: "%.1f", payloadMB))MB, \(images.count) image(s)\(allowWebSearch ? ", web search on" : "")\(includesReasoningSetting ? ", reasoning \(reasoningEffortToSend)" : "")")
 
             let (responseByteStream, response) = try await session.bytes(for: request)
 
@@ -159,6 +164,14 @@ final class OpenAIResponsesAPI: BuddyChatProvider {
                     errorBodyLines.append(line)
                 }
                 let errorBody = errorBodyLines.joined(separator: "\n")
+                if includesReasoningSetting
+                    && reasoningEffortToSend != ChatModelThinkingSettings.openAIReasoningEffort
+                    && ChatModelThinkingSettings.errorIsAboutThinkingSetting(statusCode: responseAsHTTPResponse.statusCode, errorText: errorBody) {
+                    print("⚡ \(model) doesn't take reasoning effort \(reasoningEffortToSend); asking again with \(ChatModelThinkingSettings.openAIReasoningEffort)")
+                    ChatModelThinkingSettings.rememberModelRejectsLeastReasoningEffort(model)
+                    reasoningEffortToSend = ChatModelThinkingSettings.openAIReasoningEffort
+                    continue
+                }
                 if includesReasoningSetting
                     && ChatModelThinkingSettings.errorIsAboutThinkingSetting(statusCode: responseAsHTTPResponse.statusCode, errorText: errorBody) {
                     print("⚡ \(model) doesn't take a reasoning effort; asking again without it")

@@ -45,6 +45,7 @@ final class GeminiAPI: BuddyChatProvider {
         conversationHistory: [(userPlaceholder: String, assistantResponse: String)],
         userPrompt: String,
         allowWebSearch: Bool,
+        thinking: ChatRequestThinking,
         onTextChunk: @MainActor @Sendable (String) -> Void
     ) async throws -> (text: String, duration: TimeInterval) {
         let startTime = Date()

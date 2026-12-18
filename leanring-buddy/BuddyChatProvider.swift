@@ -24,12 +24,18 @@ protocol BuddyChatProvider: AnyObject {
     /// tool (used for highlight-to-search and for questions about news
     /// and other current things), so the model can look things up. The search runs on the provider's servers and
     /// only the answer text streams back.
+    /// `thinking` asks for the usual thinking setting or the least the
+    /// model takes (Do it for me in the Fast pace, where each step is a
+    /// small choice and the wait is felt on every click). Only OpenAI's
+    /// Responses API has a lower setting than the usual one today; Claude
+    /// and Gemini already send their lowest (see ChatRequestSpeedups.swift).
     func analyzeImageStreaming(
         images: [(data: Data, label: String)],
         systemPrompt: String,
         conversationHistory: [(userPlaceholder: String, assistantResponse: String)],
         userPrompt: String,
         allowWebSearch: Bool,
+        thinking: ChatRequestThinking,
         onTextChunk: @MainActor @Sendable (String) -> Void
     ) async throws -> (text: String, duration: TimeInterval)
 
@@ -42,6 +48,26 @@ protocol BuddyChatProvider: AnyObject {
 extension BuddyChatProvider {
     /// Providers without a warm-up do nothing.
     func warmUpConnection() {}
+
+    /// The usual thinking setting.
+    func analyzeImageStreaming(
+        images: [(data: Data, label: String)],
+        systemPrompt: String,
+        conversationHistory: [(userPlaceholder: String, assistantResponse: String)],
+        userPrompt: String,
+        allowWebSearch: Bool,
+        onTextChunk: @MainActor @Sendable (String) -> Void
+    ) async throws -> (text: String, duration: TimeInterval) {
+        return try await analyzeImageStreaming(
+            images: images,
+            systemPrompt: systemPrompt,
+            conversationHistory: conversationHistory,
+            userPrompt: userPrompt,
+            allowWebSearch: allowWebSearch,
+            thinking: .usual,
+            onTextChunk: onTextChunk
+        )
+    }
 
     /// The usual request, without web search.
     func analyzeImageStreaming(
@@ -57,6 +83,7 @@ extension BuddyChatProvider {
             conversationHistory: conversationHistory,
             userPrompt: userPrompt,
             allowWebSearch: false,
+            thinking: .usual,
             onTextChunk: onTextChunk
         )
     }
