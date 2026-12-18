@@ -365,12 +365,17 @@ nonisolated enum BrowserPageLoadReader {
 
     /// The page sits a few levels under the window; its own contents are
     /// never walked.
-    private static let maximumElementsVisited = 400
-    private static let timeBudgetInSeconds: TimeInterval = 0.15
+    /// Brave's tab strip and toolbar can hold hundreds of elements before
+    /// the page, so the walk goes far enough to reach it.
+    private static let maximumElementsVisited = 1_500
+    private static let timeBudgetInSeconds: TimeInterval = 0.3
 
     /// Elements inside the page counted at most, so a huge page costs no
     /// more than a few tens of ms to count.
     static let maximumPageElementsCounted = 3_000
+
+    /// Tabs, address bar and bookmarks bar on top of a browser window.
+    private static let browserToolbarHeightGuessInPoints: CGFloat = 120
 
     static func readFrontPage(countingPageElements: Bool) -> BrowserPageReading {
         guard let frontApplication = NSWorkspace.shared.frontmostApplication,
@@ -413,10 +418,21 @@ nonisolated enum BrowserPageLoadReader {
             elementsToVisit.append(contentsOf: AccessibilityElementReading.children(of: element))
         }
         guard let pageElement = biggestWebArea?.element else {
-            // A browser window with no page area yet (a new tab still
-            // blank) has nothing on it, which a wait watching the page
-            // treats as not shown yet.
-            return BrowserPageReading(loadState: .unknown, pageElementCount: countingPageElements ? 0 : nil)
+            // No page area found (Accessibility didn't reach it in time).
+            // That says nothing about the page, so no count; the blank
+            // check still looks at the window below its tab strip and
+            // toolbar.
+            var pageFrameGuess: CGRect?
+            if let windowFrame = AccessibilityElementReading.frameInCoreGraphicsCoordinates(of: focusedWindowElement),
+               windowFrame.height > browserToolbarHeightGuessInPoints * 2 {
+                pageFrameGuess = CGRect(
+                    x: windowFrame.minX,
+                    y: windowFrame.minY + browserToolbarHeightGuessInPoints,
+                    width: windowFrame.width,
+                    height: windowFrame.height - browserToolbarHeightGuessInPoints
+                )
+            }
+            return BrowserPageReading(loadState: .unknown, pageElementCount: nil, pageFrameInCoreGraphicsCoordinates: pageFrameGuess)
         }
 
         var loadedValue: CFTypeRef?
