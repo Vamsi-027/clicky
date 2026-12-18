@@ -135,6 +135,15 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
     /// Whiteboard: a named box lights up for a moment (what is being
     /// talked about now).
     case boardFocus(name: String)
+    /// Whiteboard: short handwritten words beside a named box (under it,
+    /// or above it when the box sits at the bottom of the board), so the
+    /// model can annotate a picture without knowing where it was laid out.
+    case boardNote(name: String, text: String)
+    /// Whiteboard: Clicky's cursor flies to a named box and points at it,
+    /// with `label` in its bubble.
+    case boardPoint(name: String, label: String?)
+    /// Whiteboard: a hand-drawn loop around a named box.
+    case boardRing(name: String, label: String?)
     /// Whiteboard: a named box changes in place while Clicky talks (the
     /// lens goes from "f/11" to "f/2", the photo brightens): new words, a
     /// new picture, or a new look; what is left out stays.
@@ -186,6 +195,7 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
         case .point, .ring, .highlight, .underline, .arrow, .label, .stepNumber,
              .frame, .trace, .write, .sticky, .check, .cross, .spotlight, .zoom, .callout, .clickTarget,
              .board, .boardNode, .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardChange, .boardTie,
+             .boardNote, .boardPoint, .boardRing,
              .boardChart, .boardTable, .boardFormula, .boardPage, .boardSteps, .boardTick, .boardRecap,
              .freeShape, .styledText:
             return true
@@ -640,6 +650,21 @@ nonisolated enum ScreenDrawingLineParser {
             }
             guard let screenNumberFromOption = markOptions.screenNumber else { return nil }
             return .scrollToPageScreen(screenNumber: screenNumberFromOption)
+
+        case "point" where startsWithName, "pointat" where startsWithName:
+            // point("lens", "the opening"): at a box on the whiteboard.
+            guard let boxNames = names(count: 1) else { return nil }
+            return .boardPoint(name: boxNames[0], label: label(from: 1))
+
+        case "ring" where startsWithName, "circle" where startsWithName:
+            guard let boxNames = names(count: 1) else { return nil }
+            return .boardRing(name: boxNames[0], label: label(from: 1))
+
+        case "note" where startsWithName, "label" where startsWithName,
+             "write" where startsWithName, "handwrite" where startsWithName, "jot" where startsWithName:
+            // note("lens", "the opening"): words beside a box.
+            guard let boxNames = names(count: 1), let noteText = label(from: 1) else { return nil }
+            return .boardNote(name: boxNames[0], text: noteText)
 
         case "point", "pointat":
             guard let x = number(at: 0), let y = number(at: 1) else { return nil }

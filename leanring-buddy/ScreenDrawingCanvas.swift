@@ -477,9 +477,10 @@ final class ScreenDrawingCanvas: ObservableObject {
     /// Marks erase themselves this long after the last one finished drawing
     /// Short, so the drawing never sits over what the user is working on.
     static let marksStayOnScreenInSeconds: TimeInterval = 3
-    /// A drawing with a whiteboard card stays a little longer, so the
-    /// diagram can be read.
-    static let boardStaysOnScreenInSeconds: TimeInterval = 8
+    /// A drawing with a whiteboard card stays longer, so the finished
+    /// explainer can be read at leisure (the next push-to-talk still
+    /// clears it at once).
+    static let boardStaysOnScreenInSeconds: TimeInterval = 12
 
     /// True while a walkthrough waits for the user to click its target:
     /// the drawing stays up (no automatic erase) so the ring is still there

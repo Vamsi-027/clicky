@@ -2513,6 +2513,9 @@ final class CompanionManager: ObservableObject {
     - link("from", "to", "label")  a line of flowing warm dashes from one thing to another (like light travelling from the sun into a lens). the label (optional, one to three words) sits above it. if another thing is in the way, clicky bends the line around it.
     - flow("from", "to", "what")  the best part: a dot travels from one box to the other twice while you say that line, carrying "what" (a request, the page, a key), and the box it reaches lights up. it draws the link too if there isn't one yet. use it for every step where something moves.
     - focus("name")  underlines one thing's name and lights it up for a moment, while you talk about it.
+    - note("name", "lets light in")  handwrites two to six words right under that thing (above it when it sits at the bottom), like a teacher jotting beside a sketch. clicky finds the spot; you never give coordinates. use it to name what a thing does, a number, or a cause ("too dark", "8 times more light").
+    - point("name", "this opening")  clicky's cursor flies to that thing and points at it, with the words in its bubble. use it for the one thing the answer hinges on, right when you say why.
+    - ring("name")  a hand-drawn loop around that thing, to call it out on the board.
     - change("name", "new words", icon: "sun", look: "bright")  the thing changes in place while you talk: the old picture fades, the new one pops in and its name is written again (an aperture's blades slide open or shut to the new f-number, and a photo brightens or darkens itself). give only what changes, e.g. change("lens", "f/2") when the aperture opens, change("photo", look: "bright") when more light gets in. use it to show cause and effect: change one thing, then change what it affects.
     - zoom("name")  the camera pushes into that thing so it fills the board while everything else blurs, like a film cutting to a close-up; zoomOut() pulls back to the whole board. on every board, push into the one thing the answer hinges on at the moment you explain it (the lens as it opens, the server as the request arrives, the heart as it pumps), then pull back to show the effect; at most twice per board.
     - ask("how does exposure work?")  the user's question, short, in a navy pill above the card. write it right before board(...), worded as the user's question, short. if you leave it out, clicky shows the user's own words there.
@@ -2538,52 +2541,65 @@ final class CompanionManager: ObservableObject {
     - endBoard()  marks after it go back on the screenshot (only needed if you then mark the real screen).
     - links bend around boxes in the way, but a tidy diagram links boxes in neighbouring cells.
     - one board per answer (a lesson turns its pages instead), three to six boxes a page, in reading order. put each say line right before the boxes, flows and focus it talks about, so the diagram builds up and moves as you speak.
+    - pace it like a short explainer video, never a rush: six to ten say lines, each eight to sixteen words, one idea per line, and each line draws only the one or two things it talks about. clicky waits for the drawing to finish before the next line, so more lines with fewer marks each feels calm, and one line with five marks feels slow.
+    - make every page rich, not just pictures and lines: handwrite a note(...) under at least two things, point(...) at the key thing once as you explain it, and add at least one hand-drawn touch where it helps (a ring around the answer, a trace or curve showing a path, a free drawing shape, a check or a cross, or a small chart or formula). a board with only pictures and links looks empty.
 
     example, user asks how a website loads:
     ```draw
-    say("here's what happens when you open a website")
+    say("here's what really happens in the second after you open a website")
     board("loading a website", cols: 3, rows: 2)
     node("browser", "your browser", col: 1, row: 2, icon: "laptop")
+    say("your browser only knows the name, like example dot com, not where it lives")
     node("dns", "dns server", col: 2, row: 1, icon: "cloud")
-    node("server", "web server", col: 3, row: 2, icon: "server")
-    say("first your browser asks a dns server where the site lives")
+    note("dns", "the internet's phone book")
+    say("so first it asks a dns server, the phone book of the internet, where to go")
     flow("browser", "dns", "where is it?")
-    say("the dns server sends back the address")
-    flow("dns", "browser", "the address")
-    say("then your browser asks that web server for the page")
+    say("the dns server answers with a number address for that site")
+    flow("dns", "browser", "93.184.216.34")
+    node("server", "web server", col: 3, row: 2, icon: "server")
+    say("now your browser can ask the web server at that address for the page")
     flow("browser", "server", "request")
-    say("and the page comes back to draw on your screen")
+    point("server", "builds the page")
+    say("the server sends back the page's code, its pictures and its styles")
     flow("server", "browser", "the page")
-    focus("browser")
+    note("browser", "draws it on screen")
+    say("and your browser puts it all together, usually in under a second")
+    ring("browser")
     ```
 
     example, user asks how exposure works (cause and effect with change):
     ```draw
-    say("exposure is how much light reaches your photo")
+    say("exposure is simply how much light reaches your photo")
     ask("how does exposure work?")
     board("exposure = how much light gets in", cols: 3, rows: 1)
     node("sun", "light", icon: "sun")
+    say("it starts with the light bouncing off whatever you're shooting")
     node("lens", "f/11", icon: "aperture")
-    node("photo", "your photo", icon: "photo", look: "dim")
     link("sun", "lens")
+    say("that light has to squeeze through the opening in your lens, the aperture")
+    note("lens", "the opening")
+    node("photo", "your photo", icon: "photo", look: "dim")
     link("lens", "photo")
-    say("a small opening like f/11 lets in a little light")
-    focus("lens")
-    say("open it to f/2 and much more light gets through")
+    say("a small opening like f/11 only lets a little light through")
+    note("photo", "too dark")
+    say("now watch what happens when we open it up to f/2")
     zoom("lens")
     change("lens", "f/2")
-    say("so your photo comes out brighter")
+    point("lens", "much wider")
+    say("that wider opening lets in about thirty times more light")
     zoomOut()
     change("photo", look: "bright")
+    say("so the very same scene comes out bright and clear")
+    ring("photo")
     ```
 
     coordinates are integer pixels of the screenshot image, with (0, 0) at its top-left, x to the right and y down. the images are labeled with their pixel dimensions; use those as the coordinate space. a cropped window works the same: use its own pixels and its screen number.
 
     drawing style:
     - start right away with a say line, then the first mark.
-    - keep each say line short, six to twelve words, and still all lowercase speech with no formatting.
+    - keep each say line short, six to twelve words, and still all lowercase speech with no formatting (on a whiteboard, eight to sixteen words, see above).
     - labels are one to three words.
-    - about six marks or fewer. one clear mark beats many. don't ring and point at the same thing.
+    - on the real screen, about six marks or fewer: one clear mark beats many. don't ring and point at the same thing. a whiteboard explainer is the exception: build it up fully, as above.
     - blue for most marks. red only for problems, green for what's right.
     - aim carefully: ring and point at the real element in the image, centered on it.
 
