@@ -70,6 +70,12 @@ Step 2a result: reasoning "none" is taken by gpt-6.1-terra but saves at most 0.1
 - Only on-screen page elements are counted (inside the window's visible part), so content filling in below the fold doesn't hold the wait.
 - An opened page must hold still for a full second (four readings). After a link click, once the page says loaded, growth stops holding the wait after 1.5 s, so a playing video's page ends the wait at about 1.5 s instead of 4 s.
 - The model's `wait(s)` in a browser first waits for the page or screen to change at all, then settles, never past s. Before, it ended after 0.6 s of stillness and the model could see the same empty page again.
+- Third run (Dec 18): 13.0 s, 5 turns. Brave shows only about 140 page elements on YouTube even after the results load, so the element count can't see them arrive; the model still waited twice.
+
+### Step 3a: several actions per look (built Dec 18, not yet measured)
+
+- From Open Voice Cursor (MIT): one reply may plan up to 6 actions on controls already on screen. After a click, key or scroll, the next action runs only if a 72 x 32 pt patch around its target still matches the turn's look (at most 8% changed); a key press or untargeted typing, or a failed check, stops and looks again. open_url, open_app and look() always end the reply. done(...) may follow a click, so "click the video, done" is one turn.
+- Expected: fewer model turns on forms, menus already open, and finishing tasks; the Speed Grid is unchanged (each target appears only after the click).
 
 ### Phase 2: live eyes, several actions per look (next)
 

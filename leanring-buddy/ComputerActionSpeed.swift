@@ -469,6 +469,99 @@ nonisolated enum ScreenFingerprintComparison {
     }
 }
 
+// MARK: - Several Actions Per Look
+
+/// Lets one model reply run several actions in a row, like Open Voice
+/// Cursor (https://github.com/voice-cursor/open-voice-cursor, MIT): after
+/// an action that changes the screen, the reply's next action still runs
+/// when the spot it points at looks the same as when the model saw it.
+/// Otherwise Clicky looks again and asks the model, as before. Pure, so it
+/// is tested without a screen.
+nonisolated enum ComputerActionChaining {
+
+    /// How the next action of a reply is treated once the screen may have
+    /// changed under it.
+    enum NextActionCheck: Equatable, Sendable {
+        /// Doesn't depend on what is on screen (speak, wait, open an
+        /// address or app, finish, ask).
+        case runWithoutCheck
+        /// Points at a control or a spot: run it only if that spot still
+        /// looks as it did.
+        case checkItsSpot
+        /// Depends on the whole screen in a way a spot can't vouch for
+        /// (a key press, typing into whatever has focus, look()).
+        case lookAgainFirst
+    }
+
+    /// Whether a reply may go on after this action changed the screen.
+    /// Opening an app or page brings a screen the model hasn't seen at all.
+    static func replyMayGoOn(after previousAction: ComputerAction) -> Bool {
+        switch previousAction {
+        case .click, .press, .scroll:
+            return true
+        case .openApp, .openURL, .look, .say, .type, .wait, .ask, .done:
+            return false
+        }
+    }
+
+    static func check(forNextAction nextAction: ComputerAction) -> NextActionCheck {
+        switch nextAction {
+        case .say, .wait, .done, .ask, .openApp, .openURL:
+            return .runWithoutCheck
+        case .click:
+            return .checkItsSpot
+        case .type(let target, _):
+            return target == nil ? .lookAgainFirst : .checkItsSpot
+        case .scroll(let target, _):
+            return target == nil ? .lookAgainFirst : .checkItsSpot
+        case .press, .look:
+            return .lookAgainFirst
+        }
+    }
+}
+
+/// The check before acting on an older look: a small patch around the
+/// target, as the model saw it and as it is now (Open Voice Cursor checks
+/// a 72 x 32 patch and gives up at 8% changed).
+nonisolated enum ComputerActionSpotCheck {
+
+    static let patchWidthInPoints: Double = 72
+    static let patchHeightInPoints: Double = 32
+    /// Brightness steps a pixel must move to count as changed; two
+    /// captures of the same pixels differ by a few steps (scaling).
+    static let changedBrightnessThreshold = 24
+    /// More than this share of the patch changed: the spot is not the
+    /// same any more.
+    static let maximumChangedFraction = 0.08
+
+    /// The patch around a point, in display points with a top-left origin,
+    /// moved inside the display.
+    static func patchRect(aroundDisplayPoint displayPoint: CGPoint, displayWidthInPoints: Double, displayHeightInPoints: Double) -> CGRect {
+        let patchWidth = min(patchWidthInPoints, displayWidthInPoints)
+        let patchHeight = min(patchHeightInPoints, displayHeightInPoints)
+        let originX = min(max(0, displayPoint.x - patchWidth / 2), displayWidthInPoints - patchWidth)
+        let originY = min(max(0, displayPoint.y - patchHeight / 2), displayHeightInPoints - patchHeight)
+        return CGRect(x: originX, y: originY, width: patchWidth, height: patchHeight)
+    }
+
+    /// Share of pixels (0 to 1) that moved by more than the threshold.
+    /// Patches of different sizes count as fully changed.
+    static func changedFraction(between patchTheModelSaw: [UInt8], and patchNow: [UInt8]) -> Double {
+        guard patchTheModelSaw.count == patchNow.count, !patchTheModelSaw.isEmpty else { return 1 }
+        var changedPixelCount = 0
+        for pixelIndex in patchTheModelSaw.indices {
+            if abs(Int(patchTheModelSaw[pixelIndex]) - Int(patchNow[pixelIndex])) > changedBrightnessThreshold {
+                changedPixelCount += 1
+            }
+        }
+        return Double(changedPixelCount) / Double(patchTheModelSaw.count)
+    }
+
+    static func spotLooksTheSame(changedFraction: Double) -> Bool {
+        changedFraction <= maximumChangedFraction
+    }
+}
+
 // MARK: - Cursor Flight
 
 nonisolated enum CursorFlightTiming {

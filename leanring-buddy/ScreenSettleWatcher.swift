@@ -151,6 +151,67 @@ enum ScreenSettleWatcher {
         }
     }
 
+    /// The patch around a point as it is now (ComputerActionSpotCheck), as
+    /// one brightness byte per point, Clicky's own windows left out. Nil
+    /// when the screen can't be captured.
+    static func grayscalePatchNow(aroundCoreGraphicsPoint coreGraphicsPoint: CGPoint) async -> [UInt8]? {
+        var matchingDisplayID: CGDirectDisplayID = 0
+        var matchingDisplayCount: UInt32 = 0
+        guard CGGetDisplaysWithPoint(coreGraphicsPoint, 1, &matchingDisplayID, &matchingDisplayCount) == .success,
+              matchingDisplayCount > 0,
+              let displayFilter = await displayFilter(nearCoreGraphicsPoint: coreGraphicsPoint) else {
+            return nil
+        }
+        let displayBounds = CGDisplayBounds(matchingDisplayID)
+        let patchRect = ComputerActionSpotCheck.patchRect(
+            aroundDisplayPoint: CGPoint(x: coreGraphicsPoint.x - displayBounds.minX, y: coreGraphicsPoint.y - displayBounds.minY),
+            displayWidthInPoints: displayBounds.width,
+            displayHeightInPoints: displayBounds.height
+        )
+        let patchWidthInPixels = Int(patchRect.width.rounded())
+        let patchHeightInPixels = Int(patchRect.height.rounded())
+        let patchConfiguration = SCStreamConfiguration()
+        patchConfiguration.sourceRect = patchRect
+        patchConfiguration.width = patchWidthInPixels
+        patchConfiguration.height = patchHeightInPixels
+        patchConfiguration.showsCursor = false
+        guard let patchImage = try? await SCScreenshotManager.captureImage(
+            contentFilter: displayFilter.contentFilter,
+            configuration: patchConfiguration
+        ) else {
+            return nil
+        }
+        return grayscaleBytes(of: patchImage, width: patchWidthInPixels, height: patchHeightInPixels)
+    }
+
+    /// The same patch cut from a sharp picture of the whole display taken
+    /// earlier (the look the model got), at one byte per point.
+    static func grayscalePatch(
+        aroundCoreGraphicsPoint coreGraphicsPoint: CGPoint,
+        inDisplayPicture displayPicture: CGImage,
+        displayFrameInCoreGraphicsCoordinates: CGRect
+    ) -> [UInt8]? {
+        guard displayFrameInCoreGraphicsCoordinates.contains(coreGraphicsPoint),
+              displayFrameInCoreGraphicsCoordinates.width > 0 else { return nil }
+        let patchRect = ComputerActionSpotCheck.patchRect(
+            aroundDisplayPoint: CGPoint(
+                x: coreGraphicsPoint.x - displayFrameInCoreGraphicsCoordinates.minX,
+                y: coreGraphicsPoint.y - displayFrameInCoreGraphicsCoordinates.minY
+            ),
+            displayWidthInPoints: displayFrameInCoreGraphicsCoordinates.width,
+            displayHeightInPoints: displayFrameInCoreGraphicsCoordinates.height
+        )
+        let pixelsPerPoint = CGFloat(displayPicture.width) / displayFrameInCoreGraphicsCoordinates.width
+        let pixelRect = CGRect(
+            x: patchRect.minX * pixelsPerPoint,
+            y: patchRect.minY * pixelsPerPoint,
+            width: patchRect.width * pixelsPerPoint,
+            height: patchRect.height * pixelsPerPoint
+        ).integral
+        guard let patchPicture = displayPicture.cropping(to: pixelRect) else { return nil }
+        return grayscaleBytes(of: patchPicture, width: Int(patchRect.width.rounded()), height: Int(patchRect.height.rounded()))
+    }
+
     /// The old fixed sleep, used for the Watch pace and when the screen
     /// can't be sampled (no Screen Recording permission, no display).
     static func waitTheOldFixedTime(for settleKind: ComputerActionSettleKind, since waitStartDate: Date = Date()) async -> ScreenSettleOutcome {

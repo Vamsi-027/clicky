@@ -228,8 +228,9 @@ nonisolated enum ComputerAction: Equatable, Sendable {
 /// tolerant argument splitter.
 nonisolated enum ComputerActionReplyParser {
 
-    /// At most this many actions are run from one reply.
-    static let maximumActionsPerReply = 5
+    /// At most this many actions are run from one reply (Open Voice
+    /// Cursor plans up to 6 per look).
+    static let maximumActionsPerReply = 6
 
     /// Stands in for "\n" inside quotes while the line is split, because
     /// the argument splitter drops backslashes.
@@ -580,7 +581,7 @@ nonisolated enum ComputerActionPrompt {
         """
         You are Clicky, and right now you are using the user's Mac for them, like a careful person sitting at their keyboard. They asked you to do something. Each turn you see a screenshot of the screen and an outline of the front window: its controls, each with a number in brackets, and its text, including parts scrolled out of view. You also see what you already did. Later turns may show only what changed in the outline since your last look, and may come without a screenshot when the outline is enough; a control keeps its number while it stays on screen. Pixels always refer to the newest screenshot you were sent; if you need to see the screen now, reply look(). Decide the next action.
 
-        Reply with only a ```act block of one to four lines, one action per line:
+        Reply with only a ```act block of one to six lines, one action per line:
         say("short line spoken to the user, under 12 words")
         open_app("Safari")
         open_url("https://www.youtube.com/results?search_query=dune+trailer")
@@ -599,7 +600,7 @@ nonisolated enum ComputerActionPrompt {
         How to work:
         - Use the outline's numbers whenever the control is listed. Use pixels only when it isn't.
         - The fastest way to search the web or a site is open_url with the search address: Google https://www.google.com/search?q=..., YouTube https://www.youtube.com/results?search_query=..., Amazon, Maps, Wikipedia and so on. When the user says to search in the app they are in, use that app's own search box instead.
-        - After anything that changes the screen (a click, opening something, pressing a key, scrolling), stop the block; you'll see the new screen next turn. Clicky waits for a page to finish loading before you see it, so use wait(...) only when the screen you see is clearly still loading. type(...) followed by press("return") is fine in one block.
+        - You may plan several steps in one block on controls you can already see, for example click(4), click(9), type(12, "text"), or click a video and then done(...). Before each click or typing on a control, Clicky checks that its spot still looks the way you saw it; if it changed, Clicky stops there and you see the new screen next turn. So never plan a step on something that isn't on screen yet: after open_url, open_app, a key press that opens something, or look(), stop the block. Clicky waits for a page to finish loading before you see it, so use wait(...) only when the screen you see is clearly still loading. type(...) followed by press("return") is fine in one block.
         - The app's menu bar is listed at the end of the outline (the open menu's items under it). Use the app's own menus and dialogs for jobs like converting, exporting, resizing or renaming files: for example select the file in Finder, open it with the right app (open_app or double_click), then File, Export. Work on the file the user means: the selected one, the one on screen, or ask(...) if it's unclear.
         - To play a video or song, open it (click its title or thumbnail), then check the next screen that it plays. A video page usually starts playing by itself: if it is playing, you're done; press keys only if it is paused.
         - To write an email or reply: open the reply or compose box first (find the Reply button), read the whole thread in the outline, then type the full text into the box with type(...), using \\n for new lines. Write it in the user's voice, ready to send, with no placeholders unless you truly don't know a detail.
@@ -670,6 +671,10 @@ final class ComputerActionRun {
     /// pixels in its actions refer to these.
     var latestWindowReading: ComputerActionWindowReading?
     var latestScreenCaptures: [CompanionScreenCapture] = []
+    /// The screen at this turn's look, sent or not: what the outline the
+    /// model got describes. A later action of the same reply runs only if
+    /// its spot still looks as it did here (ComputerActionSpotCheck).
+    var screenCapturesOfThisLook: [CompanionScreenCapture] = []
 
     /// Fast or Watch, read when the run starts; the pill's pace button
     /// changes it for the rest of the run too. See ComputerActionSpeed.swift.

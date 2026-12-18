@@ -1881,6 +1881,7 @@ final class CompanionManager: ObservableObject {
             )
             computerActionRun.latestWindowReading = windowReading
             computerActionRun.elementNumbering = windowReading.elementNumbering
+            computerActionRun.screenCapturesOfThisLook = screenCaptures
 
             let screenshotNote = screenCaptures.isEmpty
                 ? "No screenshot this turn; go by the outline."
@@ -1967,9 +1968,17 @@ final class CompanionManager: ObservableObject {
             computerActionRun.lastTurnClickedByPixels = false
             var performedActionCount = 0
             var replyEndedTheRun = false
+            // Set once an action of this reply changed the screen: the next
+            // one runs only if its spot still looks as the model saw it.
+            var screenMayHaveChangedSinceTheLook = false
             do {
                 actionLoop: for try await computerAction in streamingComputerActions.actions {
                     guard isStillRunning(computerActionRun) else { break actionLoop }
+                    if screenMayHaveChangedSinceTheLook {
+                        let mayGoOn = await nextComputerActionStillFitsTheScreen(computerAction, in: computerActionRun)
+                        guard isStillRunning(computerActionRun) else { break actionLoop }
+                        if !mayGoOn { break actionLoop }
+                    }
                     if performedActionCount == 0 {
                         computerActionRun.timingLog.noteFirstActionLine(
                             millisecondsAfterRequest: Int((Date().timeIntervalSince(modelRequestStartDate) * 1000).rounded())
@@ -1993,7 +2002,15 @@ final class CompanionManager: ObservableObject {
                     case .keepGoing:
                         continue
                     case .lookAgain:
-                        break actionLoop
+                        // Several actions per look: a click, key or scroll
+                        // may be followed by more of the same reply, each
+                        // checked first. Anything else looks again now.
+                        guard ComputerActionChaining.replyMayGoOn(after: computerAction),
+                              performedActionCount < ComputerActionReplyParser.maximumActionsPerReply else {
+                            break actionLoop
+                        }
+                        screenMayHaveChangedSinceTheLook = true
+                        continue
                     case .waitForUser, .finished:
                         replyEndedTheRun = true
                         break actionLoop
@@ -2032,6 +2049,75 @@ final class CompanionManager: ObservableObject {
                 continue
             }
         }
+    }
+
+    /// After an action of this reply changed the screen: whether the next
+    /// action may still run on the model's look (its target's spot looks
+    /// the same, ComputerActionSpotCheck), like Open Voice Cursor's check
+    /// before each click. When it may not, the step is noted for the model
+    /// and Clicky looks again.
+    private func nextComputerActionStillFitsTheScreen(
+        _ nextComputerAction: ComputerAction,
+        in computerActionRun: ComputerActionRun
+    ) async -> Bool {
+        switch ComputerActionChaining.check(forNextAction: nextComputerAction) {
+        case .runWithoutCheck:
+            return true
+        case .lookAgainFirst:
+            computerActionRun.stepsSoFar.append("(stopped before your next planned step to look at the screen again)")
+            print("🔗 Do it chain: looking again before the next action")
+            return false
+        case .checkItsSpot:
+            break
+        }
+        let actionTarget: ComputerActionTarget?
+        switch nextComputerAction {
+        case .click(let target, _): actionTarget = target
+        case .type(let target, _): actionTarget = target
+        case .scroll(let target, _): actionTarget = target
+        default: actionTarget = nil
+        }
+        guard let actionTarget,
+              let resolvedTarget = resolveComputerActionTarget(actionTarget, in: computerActionRun) else {
+            computerActionRun.stepsSoFar.append("(stopped before your next planned step: its control isn't on this screen any more)")
+            print("🔗 Do it chain: the next target is gone, looking again")
+            return false
+        }
+        let targetFrame = resolvedTarget.frameInCoreGraphicsCoordinates
+        let targetPoint = CGPoint(x: targetFrame.midX, y: targetFrame.midY)
+        let primaryDisplayHeight = NSScreen.screens.first?.frame.height ?? 0
+        // The look the model got: the sharp picture of the display it
+        // was on (sent or not this turn).
+        let lookPatch: [UInt8]? = computerActionRun.screenCapturesOfThisLook.lazy.compactMap { screenCapture -> [UInt8]? in
+            guard let displayPicture = screenCapture.sourceImageForEditing,
+                  screenCapture.sourceImageRegionInDisplayPointsTopLeftOrigin == nil else { return nil }
+            let displayFrameInCoreGraphicsCoordinates = CGRect(
+                x: screenCapture.displayFrame.minX,
+                y: primaryDisplayHeight - screenCapture.displayFrame.maxY,
+                width: screenCapture.displayFrame.width,
+                height: screenCapture.displayFrame.height
+            )
+            return ScreenSettleWatcher.grayscalePatch(
+                aroundCoreGraphicsPoint: targetPoint,
+                inDisplayPicture: displayPicture,
+                displayFrameInCoreGraphicsCoordinates: displayFrameInCoreGraphicsCoordinates
+            )
+        }.first
+        guard let lookPatch,
+              let patchNow = await ScreenSettleWatcher.grayscalePatchNow(aroundCoreGraphicsPoint: targetPoint) else {
+            computerActionRun.stepsSoFar.append("(stopped before your next planned step to look at the screen again)")
+            print("🔗 Do it chain: couldn't compare the next target's spot, looking again")
+            return false
+        }
+        let changedFraction = ComputerActionSpotCheck.changedFraction(between: lookPatch, and: patchNow)
+        let changedPercentText = String(format: "%.0f%%", changedFraction * 100)
+        if ComputerActionSpotCheck.spotLooksTheSame(changedFraction: changedFraction) {
+            print("🔗 Do it chain: next target \(resolvedTarget.descriptionForModel) looks the same (\(changedPercentText) changed), going on without a new look")
+            return true
+        }
+        computerActionRun.stepsSoFar.append("(stopped before your next planned step on \(resolvedTarget.descriptionForModel): the screen there changed)")
+        print("🔗 Do it chain: next target \(resolvedTarget.descriptionForModel) changed (\(changedPercentText)), looking again")
+        return false
     }
 
     /// Reads the front window off the main thread.

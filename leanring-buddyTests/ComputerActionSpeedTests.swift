@@ -222,6 +222,51 @@ struct ComputerActionSpeedTests {
         #expect(negativeWait.maximumWaitInSeconds == 0)
     }
 
+    // MARK: Several actions per look
+
+    @Test func onlyClicksKeysAndScrollsLetAReplyGoOn() {
+        #expect(ComputerActionChaining.replyMayGoOn(after: .click(target: .element(number: 3), clickCount: 1)))
+        #expect(ComputerActionChaining.replyMayGoOn(after: .press(keyCombination: "space")))
+        #expect(ComputerActionChaining.replyMayGoOn(after: .scroll(target: nil, direction: .down)))
+        // A new page or app is a screen the model hasn't seen at all.
+        #expect(!ComputerActionChaining.replyMayGoOn(after: .openURL(address: "https://www.youtube.com")))
+        #expect(!ComputerActionChaining.replyMayGoOn(after: .openApp(applicationName: "Notes")))
+        #expect(!ComputerActionChaining.replyMayGoOn(after: .look))
+    }
+
+    @Test func theNextActionIsCheckedByWhatItPointsAt() {
+        #expect(ComputerActionChaining.check(forNextAction: .click(target: .element(number: 9), clickCount: 1)) == .checkItsSpot)
+        #expect(ComputerActionChaining.check(forNextAction: .click(target: .screenshotPoint(x: 10, y: 20), clickCount: 2)) == .checkItsSpot)
+        #expect(ComputerActionChaining.check(forNextAction: .type(target: .element(number: 4), text: "hi")) == .checkItsSpot)
+        #expect(ComputerActionChaining.check(forNextAction: .type(target: nil, text: "hi")) == .lookAgainFirst)
+        #expect(ComputerActionChaining.check(forNextAction: .press(keyCombination: "return")) == .lookAgainFirst)
+        #expect(ComputerActionChaining.check(forNextAction: .scroll(target: nil, direction: .down)) == .lookAgainFirst)
+        #expect(ComputerActionChaining.check(forNextAction: .done(summary: "playing")) == .runWithoutCheck)
+        #expect(ComputerActionChaining.check(forNextAction: .wait(seconds: 1)) == .runWithoutCheck)
+        #expect(ComputerActionChaining.check(forNextAction: .look) == .lookAgainFirst)
+    }
+
+    @Test func thePatchSitsAroundThePointInsideTheDisplay() {
+        let middlePatch = ComputerActionSpotCheck.patchRect(aroundDisplayPoint: CGPoint(x: 500, y: 300), displayWidthInPoints: 1470, displayHeightInPoints: 956)
+        #expect(middlePatch == CGRect(x: 464, y: 284, width: 72, height: 32))
+        let cornerPatch = ComputerActionSpotCheck.patchRect(aroundDisplayPoint: CGPoint(x: 5, y: 950), displayWidthInPoints: 1470, displayHeightInPoints: 956)
+        #expect(cornerPatch == CGRect(x: 0, y: 924, width: 72, height: 32))
+    }
+
+    @Test func aSpotGivesUpPast8PercentChanged() {
+        let patchTheModelSaw = [UInt8](repeating: 200, count: 72 * 32)
+        var nearlySamePatch = patchTheModelSaw.map { $0 &- 10 }
+        for pixelIndex in 0..<100 { nearlySamePatch[pixelIndex] = 30 }
+        let nearlySameFraction = ComputerActionSpotCheck.changedFraction(between: patchTheModelSaw, and: nearlySamePatch)
+        #expect(ComputerActionSpotCheck.spotLooksTheSame(changedFraction: nearlySameFraction))
+
+        var coveredPatch = patchTheModelSaw
+        for pixelIndex in 0..<400 { coveredPatch[pixelIndex] = 30 }
+        let coveredFraction = ComputerActionSpotCheck.changedFraction(between: patchTheModelSaw, and: coveredPatch)
+        #expect(!ComputerActionSpotCheck.spotLooksTheSame(changedFraction: coveredFraction))
+        #expect(ComputerActionSpotCheck.changedFraction(between: [1, 2], and: [1]) == 1)
+    }
+
     // MARK: Comparing samples
 
     @Test func smallChangesDoNotCountAsMoving() {
