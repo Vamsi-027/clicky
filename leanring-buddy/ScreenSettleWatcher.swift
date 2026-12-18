@@ -74,6 +74,9 @@ enum ScreenSettleWatcher {
             contentRule: settleKind.browserPageContentRule
         )
         var lastPageReadingDate: Date?
+        // What the last page reading saw, for the ⏱️ line, so a wait that
+        // runs long says whether the page looked empty or blank.
+        var lastPageCheckNote = ""
         var previousSample: [UInt8]?
         var accessibilityChangeCountAlreadySeen = 0
 
@@ -137,6 +140,11 @@ enum ScreenSettleWatcher {
                             pageFrameInCoreGraphicsCoordinates: pageFrame
                         )
                     }
+                    if countsPageElements {
+                        let elementCountText = pageReading.pageElementCount.map { "\($0) elements" } ?? "no count"
+                        let pageAreaText = pageReading.pageFrameInCoreGraphicsCoordinates == nil ? "no page area" : (isPageAreaBlank ? "blank" : "not blank")
+                        lastPageCheckNote = " (page: \(elementCountText), \(pageAreaText), \(pageReading.loadState))"
+                    }
                     decision = browserPageLoadWait.decision(
                         screenDecision: decision,
                         pageReading: pageReading,
@@ -150,7 +158,7 @@ enum ScreenSettleWatcher {
                     decision = .keepWaiting
                 }
             }
-            let pageLoadNote = browserPageLoadWait.sawPageLoading ? ", after page load" : ""
+            let pageLoadNote = (browserPageLoadWait.sawPageLoading ? ", after page load" : "") + lastPageCheckNote
             switch decision {
             case .settled:
                 return ScreenSettleOutcome(waitedMilliseconds: millisecondsSince(waitStartDate), note: "settled" + pageLoadNote)
