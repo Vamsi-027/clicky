@@ -52,7 +52,7 @@ struct ClickyCursorMoodTests {
 
     @Test func listeningTurnsTheHeadOverSevenTenthsOfASecond() {
         #expect(pose(.listening, moodSeconds: 0).headTurnAmount == 0)
-        #expect(pose(.listening, moodSeconds: 0.7).headTurnAmount == 1)
+        #expect(pose(.listening, moodSeconds: 0.35).headTurnAmount == 1)
         let turnedPose = pose(.listening, moodSeconds: 1)
         #expect(turnedPose.squashX < 0.8)
         #expect(turnedPose.leftEye.widthScale < 0.7)
@@ -70,35 +70,35 @@ struct ClickyCursorMoodTests {
     }
 
     @Test func happyBouncesWithArcEyes() {
-        let topOfBounce = pose(.happy, moodSeconds: 0.374)
+        let topOfBounce = pose(.happy, moodSeconds: 0.262)
         #expect(topOfBounce.happyEyesAmount == 1)
         #expect(topOfBounce.offsetY < -2.5)
         #expect(topOfBounce.body.roundness >= 0.5)
     }
 
     @Test func unsureShrugsUpThenDown() {
-        #expect(ClickyCursorMoodPoseMaker.shrugAmount(atMoodSeconds: 0.1) == 0)
-        #expect(ClickyCursorMoodPoseMaker.shrugAmount(atMoodSeconds: 1.2) == 1)
-        #expect(ClickyCursorMoodPoseMaker.shrugAmount(atMoodSeconds: 2.5) == 0)
-        let shruggingPose = pose(.unsure, moodSeconds: 1.2)
+        #expect(ClickyCursorMoodPoseMaker.shrugAmount(atMoodSeconds: 0) == 0)
+        #expect(ClickyCursorMoodPoseMaker.shrugAmount(atMoodSeconds: 0.7) == 1)
+        #expect(ClickyCursorMoodPoseMaker.shrugAmount(atMoodSeconds: 1.6) == 0)
+        let shruggingPose = pose(.unsure, moodSeconds: 0.7)
         // The shoulders (bottom corners) come up.
         #expect(shruggingPose.body.corners[1].y < 26)
     }
 
     @Test func startledJumpsOnceWithBigEyes() {
-        #expect(ClickyCursorMoodPoseMaker.startledJumpAmount(atMoodSeconds: 0.275) > 0.99)
-        #expect(ClickyCursorMoodPoseMaker.startledJumpAmount(atMoodSeconds: 0.8) == 0)
-        let jumpingPose = pose(.startled, moodSeconds: 0.275)
+        #expect(ClickyCursorMoodPoseMaker.startledJumpAmount(atMoodSeconds: 0.2) > 0.99)
+        #expect(ClickyCursorMoodPoseMaker.startledJumpAmount(atMoodSeconds: 0.5) == 0)
+        let jumpingPose = pose(.startled, moodSeconds: 0.2)
         #expect(jumpingPose.offsetY < -2.9)
         #expect(jumpingPose.leftEye.radius > 3)
     }
 
     @Test func sorryShakesThenHangsItsHeadWithDroopyLids() {
-        #expect(ClickyCursorMoodPoseMaker.sorryHeadShake(atMoodSeconds: 0.2) == 0)
-        #expect(abs(ClickyCursorMoodPoseMaker.sorryHeadShake(atMoodSeconds: 1.0)) > 0.1)
-        #expect(ClickyCursorMoodPoseMaker.sorryHeadDownAmount(atMoodSeconds: 2) == 1)
-        #expect(ClickyCursorMoodPoseMaker.sorryHeadDownAmount(atMoodSeconds: 4.1) == 0)
-        let sorryPose = pose(.sorry, moodSeconds: 3)
+        #expect(ClickyCursorMoodPoseMaker.sorryHeadShake(atMoodSeconds: 0.05) == 0)
+        #expect(abs(ClickyCursorMoodPoseMaker.sorryHeadShake(atMoodSeconds: 0.6)) > 0.1)
+        #expect(ClickyCursorMoodPoseMaker.sorryHeadDownAmount(atMoodSeconds: 1.2) == 1)
+        #expect(ClickyCursorMoodPoseMaker.sorryHeadDownAmount(atMoodSeconds: 2.4) == 0)
+        let sorryPose = pose(.sorry, moodSeconds: 1.6)
         #expect(sorryPose.leftEye.lidAmount > 0.4)
         #expect(sorryPose.leftEye.lidTiltDegrees == 16)
         #expect(sorryPose.offsetY > 3)
@@ -147,14 +147,14 @@ struct ClickyCursorMoodTests {
         #expect(ClickyCursorMoodPose.blended(from: calmPose, to: happyPose, fraction: 1) == happyPose)
     }
 
-    @Test func animatorBlendsIntoANewMoodOverHalfASecond() {
+    @Test func animatorSnapsQuicklyIntoAReaction() {
         let moodAnimator = ClickyCursorMoodAnimator()
         let startDate = Date(timeIntervalSinceReferenceDate: 1000)
         let calmPose = moodAnimator.pose(showing: .calm, at: startDate, voiceLevel: 0, isReduceMotionOn: true)
-        let quarterWayPose = moodAnimator.pose(showing: .sorry, at: startDate.addingTimeInterval(0.01), voiceLevel: 0, isReduceMotionOn: true)
+        let quarterWayPose = moodAnimator.pose(showing: .sorry, at: startDate.addingTimeInterval(0.002), voiceLevel: 0, isReduceMotionOn: true)
         // Still mostly calm right after the change.
         #expect(abs(quarterWayPose.topColor.red - calmPose.topColor.red) < 0.05)
-        let finishedPose = moodAnimator.pose(showing: .sorry, at: startDate.addingTimeInterval(0.7), voiceLevel: 0, isReduceMotionOn: true)
+        let finishedPose = moodAnimator.pose(showing: .sorry, at: startDate.addingTimeInterval(0.15), voiceLevel: 0, isReduceMotionOn: true)
         #expect(finishedPose.topColor == ClickyCursorMoodColor(hex: "#B3BED3"))
     }
 

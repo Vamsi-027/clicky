@@ -8,7 +8,7 @@
 //  when stopped, shakes its head and droops when something failed, and
 //  types on a tiny keyboard while it works in the user's apps. Each mood
 //  changes the color, the eyes and the shape itself (rounder, pinched,
-//  squashed, tilted), and moods blend into each other over half a second.
+//  squashed, tilted), and moods blend into each other quickly (reactions snap in).
 //
 //  Everything here is plain math in a 32x32 "cursor unit" space (y down,
 //  the tip at the top, the body around (16, 18)): the pose for a mood at
@@ -49,10 +49,10 @@ enum ClickyCursorMood: String, CaseIterable, Sendable {
     /// listening, thinking, pointing, working) last as long as the state.
     var reactionLengthInSeconds: Double? {
         switch self {
-        case .happy: return 1.9
-        case .unsure: return 3.2
-        case .startled: return 1.4
-        case .sorry: return 4.0
+        case .happy: return 1.2
+        case .unsure: return 1.6
+        case .startled: return 0.8
+        case .sorry: return 2.4
         case .calm, .listening, .thinking, .pointing, .working: return nil
         }
     }
@@ -325,10 +325,10 @@ enum ClickyCursorMoodPoseMaker {
     static func stillFrameSeconds(for mood: ClickyCursorMood) -> Double {
         switch mood {
         case .listening: return 1.0       // head fully turned
-        case .happy: return 0.374         // top of the first bounce
-        case .unsure: return 1.2          // shoulders up
-        case .startled: return 0.27       // top of the jump
-        case .sorry: return 3.0           // head hanging down
+        case .happy: return 0.262         // top of the first bounce
+        case .unsure: return 0.7          // shoulders up
+        case .startled: return 0.2        // top of the jump
+        case .sorry: return 1.6           // head hanging down
         case .calm, .pointing, .thinking, .working: return 0
         }
     }
@@ -362,7 +362,7 @@ enum ClickyCursorMoodPoseMaker {
     /// face narrows, the eyes slide to the far side, an ear shows on the
     /// near side, and waves come in at the voice's level.
     private static func listeningPose(moodSeconds: Double, clock: Double, voiceLevel: Double) -> ClickyCursorMoodPose {
-        let headTurn = ClickyCursorMoodMath.easeInOut(min(1, moodSeconds / 0.7))
+        let headTurn = ClickyCursorMoodMath.easeInOut(min(1, moodSeconds / 0.35))
         let heardVoice = voiceLevel * headTurn
         var pose = ClickyCursorMoodPose()
         pose.headTurnAmount = headTurn
@@ -416,7 +416,7 @@ enum ClickyCursorMoodPoseMaker {
 
     /// Bounces, squashing round on each landing, with ^ ^ eyes and cheeks.
     private static func happyPose(moodSeconds: Double) -> ClickyCursorMoodPose {
-        let bounceHeight = abs(sin(4.2 * moodSeconds))
+        let bounceHeight = abs(sin(6 * moodSeconds))
         let landingSquash = bounceHeight < 0.2 ? (0.2 - bounceHeight) * 5 : 0
         var pose = ClickyCursorMoodPose()
         pose.happyAmount = 1
@@ -429,7 +429,7 @@ enum ClickyCursorMoodPoseMaker {
         ]
         pose.body.roundness = 0.5 + 0.15 * landingSquash
         pose.body.softeningPasses = 3
-        pose.rotationDegrees = -35 + sin(4.2 * moodSeconds) * 3
+        pose.rotationDegrees = -35 + sin(6 * moodSeconds) * 3
         pose.topColor = ClickyCursorMoodColor(hex: "#FFB37A")
         pose.bottomColor = ClickyCursorMoodColor(hex: "#FF6FA8")
         return pose
@@ -452,7 +452,7 @@ enum ClickyCursorMoodPoseMaker {
         pose.body.roundness = 0.14
         pose.body.softeningPasses = 3
         pose.eyeCenterY = 19.4 + 0.4 * shrug
-        let glanceX: Double = sin(1.6 * moodSeconds) >= 0 ? 0.8 : -0.8
+        let glanceX: Double = sin(2.6 * moodSeconds) >= 0 ? 0.8 : -0.8
         for eyeKeyPath in [\ClickyCursorMoodPose.leftEye, \ClickyCursorMoodPose.rightEye] {
             pose[keyPath: eyeKeyPath].radius = 2.65
             pose[keyPath: eyeKeyPath].pupilOffsetX = glanceX
@@ -463,14 +463,14 @@ enum ClickyCursorMoodPoseMaker {
         return pose
     }
 
-    /// Shoulders go up 0.3 to 0.65 s, stay up until 1.7 s, and are down
-    /// again by 2.1 s.
+    /// Shoulders go up right away (up by 0.25 s), stay up until 1.2 s,
+    /// and are down again by 1.55 s.
     static func shrugAmount(atMoodSeconds moodSeconds: Double) -> Double {
         let easeInOut = ClickyCursorMoodMath.easeInOut
-        if moodSeconds < 0.3 { return 0 }
-        if moodSeconds < 0.65 { return easeInOut((moodSeconds - 0.3) / 0.35) }
-        if moodSeconds < 1.7 { return 1 }
-        if moodSeconds < 2.1 { return 1 - easeInOut((moodSeconds - 1.7) / 0.4) }
+        if moodSeconds < 0 { return 0 }
+        if moodSeconds < 0.25 { return easeInOut(moodSeconds / 0.25) }
+        if moodSeconds < 1.2 { return 1 }
+        if moodSeconds < 1.55 { return 1 - easeInOut((moodSeconds - 1.2) / 0.35) }
         return 0
     }
 
@@ -482,7 +482,7 @@ enum ClickyCursorMoodPoseMaker {
         pose.startledAmount = 1
         pose.jumpAmount = jump
         pose.offsetY = -3 * jump
-        pose.offsetX = sin(45 * moodSeconds) * 0.5 * max(0, 1 - moodSeconds / 0.7)
+        pose.offsetX = sin(45 * moodSeconds) * 0.5 * max(0, 1 - moodSeconds / 0.5)
         pose.body.corners = [
             CGPoint(x: 16, y: 3 - 4 * jump),
             CGPoint(x: 29 + 1.5 * jump, y: 26),
@@ -502,15 +502,15 @@ enum ClickyCursorMoodPoseMaker {
     }
 
     static func startledJumpAmount(atMoodSeconds moodSeconds: Double) -> Double {
-        guard moodSeconds >= 0, moodSeconds < 0.55 else { return 0 }
-        return sin(moodSeconds / 0.55 * .pi)
+        guard moodSeconds >= 0, moodSeconds < 0.4 else { return 0 }
+        return sin(moodSeconds / 0.4 * .pi)
     }
 
     /// Shakes its head in disappointment, sighs, and hangs its head, with
     /// droopy lids that slope down at the outer corners.
     private static func sorryPose(moodSeconds: Double) -> ClickyCursorMoodPose {
         let headShake = sorryHeadShake(atMoodSeconds: moodSeconds)
-        let sigh = (moodSeconds >= 2.1 && moodSeconds < 3.2) ? sin((moodSeconds - 2.1) / 1.1 * .pi) : 0
+        let sigh = (moodSeconds >= 1.25 && moodSeconds < 1.95) ? sin((moodSeconds - 1.25) / 0.7 * .pi) : 0
         let headDown = sorryHeadDownAmount(atMoodSeconds: moodSeconds)
         var pose = ClickyCursorMoodPose()
         pose.body.corners = [CGPoint(x: 16, y: 6), CGPoint(x: 29, y: 27), CGPoint(x: 3, y: 27)]
@@ -534,21 +534,21 @@ enum ClickyCursorMoodPoseMaker {
         return pose
     }
 
-    /// Side to side from 0.3 s to 2.1 s, strongest in the middle.
+    /// Side to side from 0.1 s to 1.25 s, strongest in the middle.
     static func sorryHeadShake(atMoodSeconds moodSeconds: Double) -> Double {
-        guard moodSeconds >= 0.3, moodSeconds < 2.1 else { return 0 }
-        let shakeEnvelope = sin((moodSeconds - 0.3) / 1.8 * .pi)
-        return sin((moodSeconds - 0.3) * 8.5) * shakeEnvelope
+        guard moodSeconds >= 0.1, moodSeconds < 1.25 else { return 0 }
+        let shakeEnvelope = sin((moodSeconds - 0.1) / 1.15 * .pi)
+        return sin((moodSeconds - 0.1) * 11) * shakeEnvelope
     }
 
-    /// The head goes down by 0.4 s, stays down until 3.4 s, and is back
-    /// up at 4 s.
+    /// The head goes down by 0.25 s, stays down until 1.95 s, and is
+    /// back up at 2.35 s.
     static func sorryHeadDownAmount(atMoodSeconds moodSeconds: Double) -> Double {
         let easeInOut = ClickyCursorMoodMath.easeInOut
         if moodSeconds < 0 { return 0 }
-        if moodSeconds < 0.4 { return easeInOut(moodSeconds / 0.4) }
-        if moodSeconds < 3.4 { return 1 }
-        if moodSeconds < 4.0 { return 1 - easeInOut((moodSeconds - 3.4) / 0.6) }
+        if moodSeconds < 0.25 { return easeInOut(moodSeconds / 0.25) }
+        if moodSeconds < 1.95 { return 1 }
+        if moodSeconds < 2.35 { return 1 - easeInOut((moodSeconds - 1.95) / 0.4) }
         return 0
     }
 
@@ -582,10 +582,12 @@ enum ClickyCursorMoodPoseMaker {
 // MARK: - Blending Between Moods
 
 /// Remembers which mood is showing and when it started, and blends from
-/// whatever was on screen into a new mood over half a second, so a mood
-/// change mid-blend never jumps.
+/// whatever was on screen into a new mood, so a mood change mid-blend
+/// never jumps. Reactions snap in fast (they answer something that just
+/// happened, so a slow fade reads as lag); other moods blend a bit softer.
 final class ClickyCursorMoodAnimator {
-    static let blendLengthInSeconds: Double = 0.5
+    static let blendLengthInSeconds: Double = 0.25
+    static let reactionBlendLengthInSeconds: Double = 0.12
 
     private(set) var currentMood: ClickyCursorMood?
     private var currentMoodStartDate = Date.distantPast
@@ -615,7 +617,11 @@ final class ClickyCursorMoodAnimator {
 
         var poseToShow = targetPose
         if let poseShownWhenMoodChanged {
-            let blendFraction = ClickyCursorMoodMath.easeInOut(min(1, max(0, secondsSinceMoodStarted / Self.blendLengthInSeconds)))
+            let isReaction = mood.reactionLengthInSeconds != nil
+            let blendLengthInSeconds = isReaction ? Self.reactionBlendLengthInSeconds : Self.blendLengthInSeconds
+            let blendProgress = min(1, max(0, secondsSinceMoodStarted / blendLengthInSeconds))
+            // Ease out: most of the change shows in the first frames.
+            let blendFraction = 1 - (1 - blendProgress) * (1 - blendProgress)
             if blendFraction >= 1 {
                 self.poseShownWhenMoodChanged = nil
             } else {

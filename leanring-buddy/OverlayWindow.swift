@@ -167,6 +167,12 @@ struct BlueCursorView: View {
     /// The mood the cursor shows: pointing (sharp, eyes on the tip) while
     /// it flies to or points at something, else what Clicky is doing.
     private var cursorMoodToShow: ClickyCursorMood {
+        // A reaction (happy, unsure, startled, sorry) answers something
+        // that just happened, so it plays at once, even while the cursor
+        // is still out pointing; waiting for the fly-back made it late.
+        if let cursorReactionMood = companionManager.cursorReactionMood {
+            return cursorReactionMood
+        }
         if buddyNavigationMode != .followingCursor {
             return .pointing
         }
