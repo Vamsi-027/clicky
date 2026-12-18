@@ -226,7 +226,10 @@ nonisolated enum BrowserPageLoadReader {
         guard AXUIElementCopyAttributeValue(applicationElement, kAXFocusedWindowAttribute as CFString, &focusedWindowValue) == .success,
               let focusedWindowValue,
               CFGetTypeID(focusedWindowValue) == AXUIElementGetTypeID() else {
-            return .unknown
+            // A browser in front with no window yet is still on its way
+            // (a full-screen window's Space sliding in), so it counts as
+            // loading rather than ready.
+            return .loading(progress: nil)
         }
         let focusedWindowElement = focusedWindowValue as! AXUIElement
 

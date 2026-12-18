@@ -1840,10 +1840,22 @@ final class CompanionManager: ObservableObject {
             // if the front window turns out to be one.
             let lookStartDate = Date()
             let neverSendEntriesForCapture = neverSendListEntries
-            let screenSnapshotTask = Task { @MainActor in
+            var screenSnapshotTask = Task { @MainActor in
                 try await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendEntriesForCapture)
             }
-            guard let windowReading = await readFrontWindowForComputerAction(elementNumbering: computerActionRun.elementNumbering),
+            var firstWindowReading = await readFrontWindowForComputerAction(elementNumbering: computerActionRun.elementNumbering)
+            if firstWindowReading == nil, isStillRunning(computerActionRun) {
+                // Right after opening a page in a full-screen browser, macOS
+                // is still sliding to that Space and the browser has no
+                // window to report yet. Try again for a moment, then capture
+                // the screen afresh, since the first capture caught the slide.
+                screenSnapshotTask.cancel()
+                firstWindowReading = await readFrontWindowAfterItAppears(elementNumbering: computerActionRun.elementNumbering)
+                screenSnapshotTask = Task { @MainActor in
+                    try await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendEntriesForCapture)
+                }
+            }
+            guard let windowReading = firstWindowReading,
                   isStillRunning(computerActionRun) else {
                 screenSnapshotTask.cancel()
                 if isStillRunning(computerActionRun) {
@@ -2023,6 +2035,21 @@ final class CompanionManager: ObservableObject {
     }
 
     /// Reads the front window off the main thread.
+    /// Reads the front window again every 0.15 s, for up to about 1.2 s,
+    /// until the front app reports one (an app on its way to the front,
+    /// or a full-screen window whose Space is still sliding in).
+    private func readFrontWindowAfterItAppears(elementNumbering: ComputerActionElementNumbering) async -> ComputerActionWindowReading? {
+        let waitStartDate = Date()
+        for _ in 0..<8 {
+            try? await Task.sleep(for: .seconds(0.15))
+            if let windowReading = await readFrontWindowForComputerAction(elementNumbering: elementNumbering) {
+                print("🤖 Do it: the front window appeared after \(Int((Date().timeIntervalSince(waitStartDate) * 1000).rounded())) ms")
+                return windowReading
+            }
+        }
+        return nil
+    }
+
     private func readFrontWindowForComputerAction(elementNumbering: ComputerActionElementNumbering) async -> ComputerActionWindowReading? {
         let neverSendEntries = neverSendListEntries
         return await Task.detached(priority: .userInitiated) {
