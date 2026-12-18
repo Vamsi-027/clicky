@@ -243,17 +243,52 @@ enum ScreenSettleWatcher {
             return true
         }
         let smallestWindowSideInPoints = 200.0
-        return windowInfoList.contains { windowInfo in
+        var frontApplicationWindowFrames: [CGRect] = []
+        var otherApplicationWindowFrames: [CGRect] = []
+        for windowInfo in windowInfoList {
             guard let ownerProcessIdentifier = windowInfo[kCGWindowOwnerPID as String] as? pid_t,
-                  ownerProcessIdentifier == frontProcessIdentifier,
                   let windowLayer = windowInfo[kCGWindowLayer as String] as? Int,
                   windowLayer == 0,
                   let windowBoundsDictionary = windowInfo[kCGWindowBounds as String] as? NSDictionary,
-                  let windowBounds = CGRect(dictionaryRepresentation: windowBoundsDictionary) else {
-                return false
+                  let windowBounds = CGRect(dictionaryRepresentation: windowBoundsDictionary),
+                  windowBounds.width >= smallestWindowSideInPoints,
+                  windowBounds.height >= smallestWindowSideInPoints else {
+                continue
             }
-            return windowBounds.width >= smallestWindowSideInPoints && windowBounds.height >= smallestWindowSideInPoints
+            if ownerProcessIdentifier == frontProcessIdentifier {
+                frontApplicationWindowFrames.append(windowBounds)
+            } else {
+                otherApplicationWindowFrames.append(windowBounds)
+            }
         }
+        guard !frontApplicationWindowFrames.isEmpty else { return false }
+
+        // While macOS slides from one full-screen Space to another, the
+        // windows of both Spaces count as on screen. A full-screen window
+        // (its frame is the whole display, menu bar strip included, unlike
+        // a merely large window) only shows on its own once no other app's
+        // window shares that display. Behind a large normal window other
+        // apps' windows stay "on screen", so those are not checked.
+        for frontWindowFrame in frontApplicationWindowFrames {
+            var displayIdentifier: CGDirectDisplayID = 0
+            var displayCount: UInt32 = 0
+            let frontWindowCenter = CGPoint(x: frontWindowFrame.midX, y: frontWindowFrame.midY)
+            guard CGGetDisplaysWithPoint(frontWindowCenter, 1, &displayIdentifier, &displayCount) == .success, displayCount > 0 else {
+                continue
+            }
+            let displayFrame = CGDisplayBounds(displayIdentifier)
+            let fullScreenFrameSlackInPoints = 2.0
+            let isFullScreenWindow = abs(frontWindowFrame.minX - displayFrame.minX) <= fullScreenFrameSlackInPoints
+                && abs(frontWindowFrame.minY - displayFrame.minY) <= fullScreenFrameSlackInPoints
+                && abs(frontWindowFrame.width - displayFrame.width) <= fullScreenFrameSlackInPoints
+                && abs(frontWindowFrame.height - displayFrame.height) <= fullScreenFrameSlackInPoints
+            guard isFullScreenWindow else { continue }
+            let anotherAppSharesTheDisplay = otherApplicationWindowFrames.contains { otherWindowFrame in
+                otherWindowFrame.intersects(displayFrame)
+            }
+            if anotherAppSharesTheDisplay { return false }
+        }
+        return true
     }
 
     /// Whether a click at this spot lands on a link (or on something inside
