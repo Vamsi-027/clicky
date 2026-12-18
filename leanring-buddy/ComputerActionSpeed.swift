@@ -272,9 +272,15 @@ nonisolated struct ComputerActionTimingLog: Sendable {
         var captureMilliseconds: Int = 0
         var firstActionLineMilliseconds: Int?
         var performedActions: [PerformedAction] = []
+        /// The pace this turn's actions really used. The pill's pace
+        /// button can switch it while the model is still answering, so it
+        /// is taken again when each action is noted, not only at the start.
+        var paceUsed: ComputerActionPace = .fast
     }
 
-    let pace: ComputerActionPace
+    /// The run's current pace; `ComputerActionRun.pace` keeps it in step
+    /// when the user switches pace mid-run.
+    var pace: ComputerActionPace
     private(set) var turns: [Turn] = []
 
     init(pace: ComputerActionPace) {
@@ -282,7 +288,9 @@ nonisolated struct ComputerActionTimingLog: Sendable {
     }
 
     mutating func startTurn(turnNumber: Int) {
-        turns.append(Turn(turnNumber: turnNumber))
+        var startedTurn = Turn(turnNumber: turnNumber)
+        startedTurn.paceUsed = pace
+        turns.append(startedTurn)
     }
 
     mutating func noteLooking(readWindowMilliseconds: Int, captureMilliseconds: Int) {
@@ -299,6 +307,7 @@ nonisolated struct ComputerActionTimingLog: Sendable {
     mutating func notePerformedAction(_ performedAction: PerformedAction) {
         guard !turns.isEmpty else { return }
         turns[turns.count - 1].performedActions.append(performedAction)
+        turns[turns.count - 1].paceUsed = pace
     }
 
     var allPerformedActions: [PerformedAction] {
@@ -337,17 +346,27 @@ nonisolated struct ComputerActionTimingLog: Sendable {
         } else {
             lineParts.append("no action line")
         }
-        var line = "⏱️ Do it turn \(turn.turnNumber) (\(pace.nameForLogs)): " + lineParts.joined(separator: ", ")
+        var line = "⏱️ Do it turn \(turn.turnNumber) (\(turn.paceUsed.nameForLogs)): " + lineParts.joined(separator: ", ")
         for performedAction in turn.performedActions {
             line += "; \(performedAction.actionName) flight \(performedAction.flightMilliseconds) act \(performedAction.actingMilliseconds) settle \(performedAction.settleMilliseconds) (\(performedAction.settleNote))"
         }
         return line
     }
 
+    /// "fast", "watch", or "fast and watch" when the pace was switched
+    /// during the run (its numbers then mix both paces).
+    var paceNameForRunSummary: String {
+        let pacesUsed = Set(turns.map(\.paceUsed))
+        if pacesUsed.count > 1 {
+            return "\(ComputerActionPace.fast.nameForLogs) and \(ComputerActionPace.watch.nameForLogs)"
+        }
+        return (pacesUsed.first ?? pace).nameForLogs
+    }
+
     /// `⏱️ Do it run (fast): 14.2 s, 4 model turns, 6 actions, median 1820 ms between actions, first action at 3100 ms`
     func runSummaryLine(totalMilliseconds: Int) -> String {
         let performedActions = allPerformedActions
-        var line = "⏱️ Do it run (\(pace.nameForLogs)): \(String(format: "%.1f", Double(totalMilliseconds) / 1000)) s, \(turns.count) model turn\(turns.count == 1 ? "" : "s"), \(performedActions.count) action\(performedActions.count == 1 ? "" : "s")"
+        var line = "⏱️ Do it run (\(paceNameForRunSummary)): \(String(format: "%.1f", Double(totalMilliseconds) / 1000)) s, \(turns.count) model turn\(turns.count == 1 ? "" : "s"), \(performedActions.count) action\(performedActions.count == 1 ? "" : "s")"
         if let medianGap = Self.median(of: gapsBetweenActionsInMilliseconds) {
             line += ", median \(medianGap) ms between actions"
         }

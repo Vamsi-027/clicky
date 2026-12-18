@@ -150,6 +150,26 @@ struct ComputerActionSpeedTests {
         #expect(runLine == "⏱️ Do it run (fast): 5.2 s, 2 model turns, 3 actions, median 1100 ms between actions, first action at 2200 ms, flights 330 ms, waits 930 ms")
     }
 
+    @Test func timingLogLabelsTurnsWithThePaceTheirActionsReallyUsed() {
+        // Pace switched on the pill while turn 1's model reply was still
+        // coming: that turn's click already ran in Watch.
+        var timingLog = ComputerActionTimingLog(pace: .fast)
+        timingLog.startTurn(turnNumber: 1)
+        timingLog.pace = .watch
+        timingLog.notePerformedAction(.init(actionName: "click", flightMilliseconds: 760, actingMilliseconds: 90, settleMilliseconds: 1005, settleNote: "fixed", actedAtMillisecondsSinceRunStart: 2500))
+        timingLog.startTurn(turnNumber: 2)
+
+        #expect(timingLog.summaryLine(forTurnNumber: 1)?.hasPrefix("⏱️ Do it turn 1 (watch)") == true)
+        #expect(timingLog.summaryLine(forTurnNumber: 2)?.hasPrefix("⏱️ Do it turn 2 (watch)") == true)
+        #expect(timingLog.runSummaryLine(totalMilliseconds: 3000).hasPrefix("⏱️ Do it run (watch):") == true)
+
+        var switchedRunTimingLog = ComputerActionTimingLog(pace: .fast)
+        switchedRunTimingLog.startTurn(turnNumber: 1)
+        switchedRunTimingLog.pace = .watch
+        switchedRunTimingLog.startTurn(turnNumber: 2)
+        #expect(switchedRunTimingLog.runSummaryLine(totalMilliseconds: 0).hasPrefix("⏱️ Do it run (fast and watch):") == true)
+    }
+
     @Test func timingLogIgnoresNotesBeforeTheFirstTurn() {
         var timingLog = ComputerActionTimingLog(pace: .watch)
         timingLog.noteLooking(readWindowMilliseconds: 1, captureMilliseconds: 1)

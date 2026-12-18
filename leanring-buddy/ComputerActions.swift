@@ -666,7 +666,9 @@ final class ComputerActionRun {
 
     /// Fast or Watch, read when the run starts; the pill's pace button
     /// changes it for the rest of the run too. See ComputerActionSpeed.swift.
-    var pace: ComputerActionPace
+    var pace: ComputerActionPace {
+        didSet { timingLog.pace = pace }
+    }
     /// Per-turn and per-run timing, printed as ⏱️ lines.
     var timingLog: ComputerActionTimingLog
     /// Where the blue cursor last flew to (AppKit global coordinates), so
