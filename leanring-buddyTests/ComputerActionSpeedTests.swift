@@ -1,0 +1,160 @@
+//
+//  ComputerActionSpeedTests.swift
+//  leanring-buddyTests
+//
+//  Clicky Drive phases 0 and 1: when a settle wait ends, how two screen
+//  samples are compared, how long cursor flights take, the saved pace,
+//  and the ⏱️ timing lines. No screen is sampled and nothing is clicked.
+//
+
+import Foundation
+import Testing
+@testable import leanring_buddy
+
+struct ComputerActionSpeedTests {
+
+    // MARK: Settling
+
+    @Test func stillScreenSettlesAfterTheQuietPeriod() {
+        var settleProgress = ScreenSettleProgress(timing: ComputerActionSettleKind.click.timing)
+        #expect(settleProgress.addSample(secondsSinceAction: 0.04, didScreenChange: false) == .keepWaiting)
+        #expect(settleProgress.addSample(secondsSinceAction: 0.08, didScreenChange: false) == .keepWaiting)
+        // 0.12 s of stillness since the click.
+        #expect(settleProgress.addSample(secondsSinceAction: 0.12, didScreenChange: false) == .settled)
+    }
+
+    @Test func movingScreenRestartsTheQuietPeriod() {
+        var settleProgress = ScreenSettleProgress(timing: ComputerActionSettleKind.click.timing)
+        #expect(settleProgress.addSample(secondsSinceAction: 0.04, didScreenChange: true) == .keepWaiting)
+        #expect(settleProgress.addSample(secondsSinceAction: 0.20, didScreenChange: true) == .keepWaiting)
+        #expect(settleProgress.addSample(secondsSinceAction: 0.28, didScreenChange: false) == .keepWaiting)
+        #expect(settleProgress.addSample(secondsSinceAction: 0.32, didScreenChange: false) == .settled)
+        #expect(settleProgress.changedSampleCount == 2)
+    }
+
+    @Test func busyScreenStopsAtTheLimit() {
+        var settleProgress = ScreenSettleProgress(timing: ComputerActionSettleKind.scroll.timing)
+        var lastDecision = ScreenSettleProgress.Decision.keepWaiting
+        var sampleTime = 0.0
+        while lastDecision == .keepWaiting {
+            sampleTime += 0.04
+            lastDecision = settleProgress.addSample(secondsSinceAction: sampleTime, didScreenChange: true)
+        }
+        #expect(lastDecision == .reachedTheLimit)
+        #expect(sampleTime >= 0.7 && sampleTime < 0.75)
+    }
+
+    @Test func minimumWaitHoldsEvenWhenStill() {
+        var settleProgress = ScreenSettleProgress(timing: ComputerActionSettleKind.openPage.timing)
+        #expect(settleProgress.addSample(secondsSinceAction: 0.32, didScreenChange: false) == .keepWaiting)
+        #expect(settleProgress.addSample(secondsSinceAction: 0.4, didScreenChange: false) == .settled)
+    }
+
+    @Test func everyKindIsCappedAtItsOldFixedWait() {
+        let settleKinds: [ComputerActionSettleKind] = [.click, .keyPress, .scroll, .focusField, .afterTyping, .openPage, .modelRequestedWait(seconds: 2)]
+        for settleKind in settleKinds {
+            #expect(settleKind.timing.maximumWaitInSeconds <= settleKind.oldFixedWaitInSeconds)
+            #expect(settleKind.timing.minimumWaitInSeconds <= settleKind.timing.maximumWaitInSeconds)
+        }
+        // Opening an app may wait longer than the old 1.5 s, but only while
+        // its window is still flying in.
+        #expect(ComputerActionSettleKind.openApp.timing.maximumWaitInSeconds == 2.5)
+    }
+
+    @Test func modelRequestedWaitNeverGoesPastWhatTheModelAsked() {
+        let shortWait = ComputerActionSettleKind.modelRequestedWait(seconds: 0.2).timing
+        #expect(shortWait.maximumWaitInSeconds == 0.2)
+        #expect(shortWait.minimumWaitInSeconds == 0.2)
+        let negativeWait = ComputerActionSettleKind.modelRequestedWait(seconds: -1).timing
+        #expect(negativeWait.maximumWaitInSeconds == 0)
+    }
+
+    // MARK: Comparing samples
+
+    @Test func smallChangesDoNotCountAsMoving() {
+        let earlierSample = [UInt8](repeating: 200, count: 10_000)
+        var caretBlinkSample = earlierSample
+        // A blinking caret: a few pixels.
+        for pixelIndex in 0..<20 { caretBlinkSample[pixelIndex] = 20 }
+        #expect(!ScreenFingerprintComparison.isMoving(between: earlierSample, and: caretBlinkSample))
+
+        // Compression noise: every pixel off by a little.
+        let noisySample = earlierSample.map { $0 &+ 5 }
+        #expect(ScreenFingerprintComparison.changedFraction(between: earlierSample, and: noisySample) == 0)
+    }
+
+    @Test func aMenuOpeningCountsAsMoving() {
+        let earlierSample = [UInt8](repeating: 230, count: 10_000)
+        var menuSample = earlierSample
+        for pixelIndex in 0..<400 { menuSample[pixelIndex] = 40 }
+        #expect(ScreenFingerprintComparison.isMoving(between: earlierSample, and: menuSample))
+        #expect(abs(ScreenFingerprintComparison.changedFraction(between: earlierSample, and: menuSample) - 0.04) < 0.0001)
+    }
+
+    @Test func samplesOfDifferentSizesCountAsFullyChanged() {
+        #expect(ScreenFingerprintComparison.changedFraction(between: [1, 2, 3], and: [1, 2]) == 1)
+        #expect(ScreenFingerprintComparison.changedFraction(between: [], and: []) == 1)
+    }
+
+    // MARK: Cursor flight
+
+    @Test func fastFlightsAreShortHops() {
+        #expect(CursorFlightTiming.fastFlightDurationInSeconds(distanceInPoints: 0) == 0.12)
+        #expect(CursorFlightTiming.fastFlightDurationInSeconds(distanceInPoints: 600) == 0.2)
+        #expect(CursorFlightTiming.fastFlightDurationInSeconds(distanceInPoints: 5000) == 0.25)
+    }
+
+    @Test func normalFlightsStayAsBefore() {
+        #expect(CursorFlightTiming.normalFlightDurationInSeconds(distanceInPoints: 100) == 0.6)
+        #expect(CursorFlightTiming.normalFlightDurationInSeconds(distanceInPoints: 800) == 1.0)
+        #expect(CursorFlightTiming.normalFlightDurationInSeconds(distanceInPoints: 3000) == 1.4)
+    }
+
+    // MARK: Pace
+
+    @Test func paceDefaultsToFastAndRemembersWatch() throws {
+        let testDefaults = try #require(UserDefaults(suiteName: "ComputerActionSpeedTests-\(UUID().uuidString)"))
+        #expect(ComputerActionPace.savedPace(in: testDefaults) == .fast)
+        testDefaults.set("watch", forKey: ComputerActionPace.userDefaultsKey)
+        #expect(ComputerActionPace.savedPace(in: testDefaults) == .watch)
+        testDefaults.set("something else", forKey: ComputerActionPace.userDefaultsKey)
+        #expect(ComputerActionPace.savedPace(in: testDefaults) == .fast)
+        #expect(ComputerActionPace.fast.switchButtonTitle == "Slow down")
+        #expect(ComputerActionPace.watch.switchButtonTitle == "Speed up")
+    }
+
+    // MARK: Timing log
+
+    @Test func timingLogMeasuresGapsBetweenActions() {
+        var timingLog = ComputerActionTimingLog(pace: .fast)
+        timingLog.startTurn(turnNumber: 1)
+        timingLog.noteLooking(readWindowMilliseconds: 240, captureMilliseconds: 380)
+        timingLog.noteFirstActionLine(millisecondsAfterRequest: 1350)
+        timingLog.noteFirstActionLine(millisecondsAfterRequest: 9999)
+        timingLog.notePerformedAction(.init(actionName: "click \u{201C}Search\u{201D}", flightMilliseconds: 180, actingMilliseconds: 30, settleMilliseconds: 210, settleNote: "settled", actedAtMillisecondsSinceRunStart: 2200))
+        timingLog.startTurn(turnNumber: 2)
+        timingLog.notePerformedAction(.init(actionName: "type 4 characters", flightMilliseconds: 150, actingMilliseconds: 40, settleMilliseconds: 120, settleNote: "settled", actedAtMillisecondsSinceRunStart: 4000))
+        timingLog.notePerformedAction(.init(actionName: "press return", flightMilliseconds: 0, actingMilliseconds: 5, settleMilliseconds: 600, settleNote: "limit", actedAtMillisecondsSinceRunStart: 4400))
+
+        #expect(timingLog.gapsBetweenActionsInMilliseconds == [1800, 400])
+        #expect(ComputerActionTimingLog.median(of: [1800, 400]) == 1100)
+        #expect(ComputerActionTimingLog.median(of: [5, 1, 3]) == 3)
+        #expect(ComputerActionTimingLog.median(of: []) == nil)
+
+        let firstTurnLine = timingLog.summaryLine(forTurnNumber: 1)
+        #expect(firstTurnLine == "⏱️ Do it turn 1 (fast): read 240, capture 380, first action line 1350; click \u{201C}Search\u{201D} flight 180 act 30 settle 210 (settled)")
+        #expect(timingLog.summaryLine(forTurnNumber: 2)?.contains("no action line") == true)
+        #expect(timingLog.summaryLine(forTurnNumber: 3) == nil)
+
+        let runLine = timingLog.runSummaryLine(totalMilliseconds: 5200)
+        #expect(runLine == "⏱️ Do it run (fast): 5.2 s, 2 model turns, 3 actions, median 1100 ms between actions, first action at 2200 ms, flights 330 ms, waits 930 ms")
+    }
+
+    @Test func timingLogIgnoresNotesBeforeTheFirstTurn() {
+        var timingLog = ComputerActionTimingLog(pace: .watch)
+        timingLog.noteLooking(readWindowMilliseconds: 1, captureMilliseconds: 1)
+        timingLog.noteFirstActionLine(millisecondsAfterRequest: 1)
+        #expect(timingLog.turns.isEmpty)
+        #expect(timingLog.runSummaryLine(totalMilliseconds: 0) == "⏱️ Do it run (watch): 0.0 s, 0 model turns, 0 actions, flights 0 ms, waits 0 ms")
+    }
+}

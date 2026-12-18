@@ -497,6 +497,23 @@ final class CompanionManager: ObservableObject {
         }
     }
 
+    /// Fast (the default) or Watch, switched with the pill's pace button
+    /// while Clicky works and kept for later runs. See ComputerActionSpeed.swift.
+    private(set) var computerActionPace: ComputerActionPace = ComputerActionPace.savedPace()
+
+    /// Read by the overlay when a flight starts: Do it for me in the Fast
+    /// pace flies the cursor in about 0.2 s instead of 0.6 to 1.4 s.
+    private(set) var isComputerActionCursorFlightFast = false
+
+    func switchComputerActionPace() {
+        let switchedPace: ComputerActionPace = computerActionPace == .fast ? .watch : .fast
+        computerActionPace = switchedPace
+        UserDefaults.standard.set(switchedPace.rawValue, forKey: ComputerActionPace.userDefaultsKey)
+        activeComputerActionRun?.pace = switchedPace
+        computerActionPanelManager.panelState.paceButtonTitle = switchedPace.switchButtonTitle
+        print("🤖 Do it: pace is now \(switchedPace.nameForLogs)")
+    }
+
     /// The request Clicky is carrying out in the user's apps, if any.
     private var activeComputerActionRun: ComputerActionRun?
     /// The pill at the top of the screen with Stop / Do it.
@@ -1753,9 +1770,9 @@ final class CompanionManager: ObservableObject {
             isOverlayVisible = true
         }
 
-        let computerActionRun = ComputerActionRun(goal: goal)
+        let computerActionRun = ComputerActionRun(goal: goal, pace: computerActionPace)
         activeComputerActionRun = computerActionRun
-        print("🤖 Do it: starting \"\(goal)\"")
+        print("🤖 Do it: starting \"\(goal)\" (\(computerActionPace.nameForLogs) pace)")
 
         computerActionPanelManager.panelState.onStopPressed = { [weak self, weak computerActionRun] in
             guard let self, let computerActionRun else { return }
@@ -1769,6 +1786,10 @@ final class CompanionManager: ObservableObject {
             guard let self, let computerActionRun else { return }
             self.finishComputerActionRun(computerActionRun, spokenLine: "okay, i left it for you.", reasonForLogs: "Don't pressed")
         }
+        computerActionPanelManager.panelState.onPaceButtonPressed = { [weak self] in
+            self?.switchComputerActionPace()
+        }
+        computerActionPanelManager.panelState.paceButtonTitle = computerActionPace.switchButtonTitle
         computerActionPanelManager.show(goalText: goal)
         startWatchingForEscapeDuringComputerAction()
         continueComputerActionRun(computerActionRun)
@@ -1802,26 +1823,44 @@ final class CompanionManager: ObservableObject {
                 return
             }
             computerActionRun.modelTurnCount += 1
+            computerActionRun.timingLog.startTurn(turnNumber: computerActionRun.modelTurnCount)
             voiceState = .processing
             computerActionPanelManager.updateStatus("Looking at the screen", stepCount: computerActionRun.modelTurnCount)
 
+            // The screen is captured while the window's Accessibility outline
+            // is read, instead of after it (Clicky Drive, phase 1). The
+            // capture already leaves never-send windows out; nothing is sent
+            // if the front window turns out to be one.
+            let lookStartDate = Date()
+            let neverSendEntriesForCapture = neverSendListEntries
+            let screenSnapshotTask = Task { @MainActor in
+                try await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendEntriesForCapture)
+            }
             guard let windowReading = await readFrontWindowForComputerAction(),
                   isStillRunning(computerActionRun) else {
+                screenSnapshotTask.cancel()
                 if isStillRunning(computerActionRun) {
                     finishComputerActionRun(computerActionRun, spokenLine: "i couldn't read that window. is accessibility still on for me?", reasonForLogs: "no window reading")
                 }
                 return
             }
+            let readWindowMilliseconds = Int((Date().timeIntervalSince(lookStartDate) * 1000).rounded())
             if let leftOutReason = windowReading.leftOutReason {
+                screenSnapshotTask.cancel()
                 finishComputerActionRun(computerActionRun, spokenLine: "i won't touch that window. \(leftOutReason).", reasonForLogs: "never-send window")
                 return
             }
             let screenCaptures = await captureScreenForComputerAction(
+                screenSnapshotTask: screenSnapshotTask,
                 windowReading: windowReading,
                 goal: computerActionRun.goal,
                 turnNumber: computerActionRun.modelTurnCount
             )
             guard isStillRunning(computerActionRun) else { return }
+            computerActionRun.timingLog.noteLooking(
+                readWindowMilliseconds: readWindowMilliseconds,
+                captureMilliseconds: Int((Date().timeIntervalSince(lookStartDate) * 1000).rounded()) - readWindowMilliseconds
+            )
             computerActionRun.latestWindowReading = windowReading
             computerActionRun.latestScreenCaptures = screenCaptures
 
@@ -1842,6 +1881,7 @@ final class CompanionManager: ObservableObject {
             // is still writing the next ones (an idea from Freefall). When
             // an action changes the screen, the rest of the reply is
             // dropped and the stream stopped, as before.
+            let modelRequestStartDate = Date()
             let streamingComputerActions = startStreamingComputerActions(
                 chatProvider: chatProvider,
                 screenCaptures: screenCaptures,
@@ -1852,6 +1892,11 @@ final class CompanionManager: ObservableObject {
             do {
                 actionLoop: for try await computerAction in streamingComputerActions.actions {
                     guard isStillRunning(computerActionRun) else { break actionLoop }
+                    if performedActionCount == 0 {
+                        computerActionRun.timingLog.noteFirstActionLine(
+                            millisecondsAfterRequest: Int((Date().timeIntervalSince(modelRequestStartDate) * 1000).rounded())
+                        )
+                    }
                     if computerActionRun.modelTurnCount == 1 && performedActionCount == 0 {
                         currentQuestionTimingLog?.markStageFinished("first action")
                         currentQuestionTimingLog?.printSummaryOnce()
@@ -1881,6 +1926,11 @@ final class CompanionManager: ObservableObject {
             }
             streamingComputerActions.stop()
             print("🤖 Do it: turn \(computerActionRun.modelTurnCount) reply (\(performedActionCount) action(s) done):\n\(streamingComputerActions.replyTextSoFar())")
+            // A finished run prints its last turn with the run summary.
+            if activeComputerActionRun === computerActionRun,
+               let turnTimingLine = computerActionRun.timingLog.summaryLine(forTurnNumber: computerActionRun.modelTurnCount) {
+                print(turnTimingLine)
+            }
             if replyEndedTheRun { return }
             guard isStillRunning(computerActionRun) else { return }
 
@@ -1907,12 +1957,13 @@ final class CompanionManager: ObservableObject {
     /// The display with the front window (else the one under the mouse),
     /// never-send windows left out and secrets covered, like a question.
     private func captureScreenForComputerAction(
+        screenSnapshotTask: Task<ScreenContextSnapshot, Error>,
         windowReading: ComputerActionWindowReading,
         goal: String,
         turnNumber: Int
     ) async -> [CompanionScreenCapture] {
         do {
-            let screenContextSnapshot = try await ScreenContextSnapshotCapture.captureSnapshot(neverSendEntries: neverSendListEntries)
+            let screenContextSnapshot = try await screenSnapshotTask.value
             let frontWindowDisplayIndex = screenContextSnapshot.visibleWindows
                 .first(where: { $0.owningProcessIdentifier == windowReading.processIdentifier })?
                 .displayIndex
@@ -2056,16 +2107,34 @@ final class CompanionManager: ObservableObject {
 
         case .wait(let seconds):
             computerActionPanelManager.updateStatus("Waiting for the page")
-            try? await Task.sleep(for: .seconds(seconds))
+            await settleAfterComputerAction(
+                .modelRequestedWait(seconds: seconds),
+                actionNameForLogs: nil,
+                actingStartDate: Date(),
+                nearCoreGraphicsPoint: nil,
+                in: computerActionRun
+            )
             computerActionRun.stepsSoFar.append("waited \(String(format: "%.1f", seconds)) s")
             return .keepGoing
 
         case .openApp(let applicationName):
             computerActionPanelManager.updateStatus("Opening \(applicationName)")
+            let openingStartDate = Date()
             let openedApplicationName = await ComputerActionAppOpener.openApplication(named: applicationName)
             if let openedApplicationName {
                 computerActionRun.stepsSoFar.append("opened the app \(openedApplicationName)")
-                try? await Task.sleep(for: .seconds(1.5))
+                // Go on once the app is in front and its window has stopped
+                // moving, not after a fixed 1.5 s.
+                await settleAfterComputerAction(
+                    .openApp,
+                    actionNameForLogs: "open \(openedApplicationName)",
+                    actingStartDate: openingStartDate,
+                    nearCoreGraphicsPoint: nil,
+                    in: computerActionRun,
+                    extraConditionToGoOn: {
+                        NSWorkspace.shared.frontmostApplication?.localizedName?.localizedCaseInsensitiveCompare(openedApplicationName) == .orderedSame
+                    }
+                )
             } else {
                 computerActionRun.stepsSoFar.append("couldn't find an app called \"\(applicationName)\" on this Mac")
             }
@@ -2084,9 +2153,16 @@ final class CompanionManager: ObservableObject {
                 return .lookAgain
             }
             computerActionPanelManager.updateStatus("Opening \(webAddress.host ?? "the page")")
+            let openingStartDate = Date()
             let didOpen = await ComputerActionAppOpener.openWebAddress(webAddress)
             computerActionRun.stepsSoFar.append(didOpen ? "opened \(webAddress.absoluteString.prefix(200))" : "couldn't open \(webAddress.absoluteString.prefix(200))")
-            try? await Task.sleep(for: .seconds(2.5))
+            await settleAfterComputerAction(
+                .openPage,
+                actionNameForLogs: "open \(webAddress.host ?? "page")",
+                actingStartDate: openingStartDate,
+                nearCoreGraphicsPoint: nil,
+                in: computerActionRun
+            )
             return .lookAgain
 
         case .click(let actionTarget, let clickCount):
@@ -2106,9 +2182,10 @@ final class CompanionManager: ObservableObject {
                     ComputerActionPerformer.scrollIntoViewIfNeeded(numberedElement)
                 }.value
             }
-            await flyCursorForComputerAction(toCoreGraphicsPoint: CGPoint(x: clickFrame.midX, y: clickFrame.midY), label: shortLabel)
+            await flyCursorForComputerAction(toCoreGraphicsPoint: CGPoint(x: clickFrame.midX, y: clickFrame.midY), label: shortLabel, in: computerActionRun)
             guard isStillRunning(computerActionRun) else { return .finished }
 
+            let clickingStartDate = Date()
             computerActionPanelManager.setLettingClicksThrough(true)
             let isInWebBrowser = windowReading?.isWebBrowser ?? false
             let finalClickFrame = clickFrame
@@ -2126,7 +2203,13 @@ final class CompanionManager: ObservableObject {
             computerActionPanelManager.setLettingClicksThrough(false)
             let clickWord = clickCount > 1 ? "double-clicked" : "clicked"
             computerActionRun.stepsSoFar.append(didClick ? "\(clickWord) \(resolvedTarget.descriptionForModel)" : "tried to click \(resolvedTarget.descriptionForModel), but it didn't respond")
-            try? await Task.sleep(for: .seconds(1.0))
+            await settleAfterComputerAction(
+                .click,
+                actionNameForLogs: "click \u{201C}\(shortLabel)\u{201D}",
+                actingStartDate: clickingStartDate,
+                nearCoreGraphicsPoint: CGPoint(x: finalClickFrame.midX, y: finalClickFrame.midY),
+                in: computerActionRun
+            )
             return .lookAgain
 
         case .type(let actionTarget, let typedText):
@@ -2134,6 +2217,8 @@ final class CompanionManager: ObservableObject {
                 return askToConfirmComputerAction(computerAction, reason: confirmationReason, in: computerActionRun)
             }
             var typedIntoDescription = "the focused field"
+            var typingStartDate = Date()
+            var typedFieldCenter: CGPoint?
             if let actionTarget {
                 guard let resolvedTarget = resolveComputerActionTarget(actionTarget, in: computerActionRun) else {
                     computerActionRun.stepsSoFar.append("tried to type into \(describe(actionTarget)), but it isn't on this screen any more")
@@ -2151,7 +2236,9 @@ final class CompanionManager: ObservableObject {
                         ComputerActionPerformer.scrollIntoViewIfNeeded(numberedElement)
                     }.value
                 }
-                await flyCursorForComputerAction(toCoreGraphicsPoint: CGPoint(x: fieldFrame.midX, y: fieldFrame.midY), label: "typing")
+                await flyCursorForComputerAction(toCoreGraphicsPoint: CGPoint(x: fieldFrame.midX, y: fieldFrame.midY), label: "typing", in: computerActionRun)
+                typingStartDate = Date()
+                typedFieldCenter = CGPoint(x: fieldFrame.midX, y: fieldFrame.midY)
                 computerActionPanelManager.setLettingClicksThrough(true)
                 let isInWebBrowser = windowReading?.isWebBrowser ?? false
                 if let numberedElement = resolvedTarget.numberedElement {
@@ -2166,7 +2253,14 @@ final class CompanionManager: ObservableObject {
                     }.value
                 }
                 computerActionPanelManager.setLettingClicksThrough(false)
-                try? await Task.sleep(for: .seconds(0.3))
+                // The field takes focus (a search box may open wider).
+                await settleAfterComputerAction(
+                    .focusField,
+                    actionNameForLogs: nil,
+                    actingStartDate: Date(),
+                    nearCoreGraphicsPoint: typedFieldCenter,
+                    in: computerActionRun
+                )
                 // A one-line field (a search box) is cleared first, like a
                 // person selecting the old query; a message box is not.
                 if resolvedTarget.numberedElement?.isMultiLineTextInput == false,
@@ -2186,7 +2280,13 @@ final class CompanionManager: ObservableObject {
                 return .lookAgain
             }
             DictationTextInserter.pasteIntoFocusedField(typedText)
-            try? await Task.sleep(for: .seconds(0.5))
+            await settleAfterComputerAction(
+                .afterTyping,
+                actionNameForLogs: "type \(typedText.count) characters",
+                actingStartDate: typingStartDate,
+                nearCoreGraphicsPoint: typedFieldCenter,
+                in: computerActionRun
+            )
             computerActionRun.stepsSoFar.append("typed \(typedText.count) characters into \(typedIntoDescription): \u{201C}\(typedText.prefix(80))\(typedText.count > 80 ? "…" : "")\u{201D}")
             return .keepGoing
 
@@ -2210,9 +2310,16 @@ final class CompanionManager: ObservableObject {
                 }
             }
             computerActionPanelManager.updateStatus("Pressing \(ComputerActionSafety.spokenKeyName(keyCombination.normalizedName))")
+            let pressingStartDate = Date()
             ComputerActionPerformer.pressKeys(keyCombination)
             computerActionRun.stepsSoFar.append("pressed \(keyCombination.normalizedName)")
-            try? await Task.sleep(for: .seconds(1.0))
+            await settleAfterComputerAction(
+                .keyPress,
+                actionNameForLogs: "press \(keyCombination.normalizedName)",
+                actingStartDate: pressingStartDate,
+                nearCoreGraphicsPoint: windowReading?.windowFrameInCoreGraphicsCoordinates.map { CGPoint(x: $0.midX, y: $0.midY) },
+                in: computerActionRun
+            )
             return .lookAgain
 
         case .scroll(let actionTarget, let direction):
@@ -2227,14 +2334,21 @@ final class CompanionManager: ObservableObject {
                 return .lookAgain
             }
             computerActionPanelManager.updateStatus("Scrolling \(direction.rawValue)")
-            await flyCursorForComputerAction(toCoreGraphicsPoint: scrollPoint, label: "scrolling")
+            await flyCursorForComputerAction(toCoreGraphicsPoint: scrollPoint, label: "scrolling", in: computerActionRun)
+            let scrollingStartDate = Date()
             computerActionPanelManager.setLettingClicksThrough(true)
             await Task.detached(priority: .userInitiated) {
                 ComputerActionPerformer.scroll(atCoreGraphicsPoint: scrollPoint, direction: direction)
             }.value
             computerActionPanelManager.setLettingClicksThrough(false)
             computerActionRun.stepsSoFar.append("scrolled \(direction.rawValue)")
-            try? await Task.sleep(for: .seconds(0.7))
+            await settleAfterComputerAction(
+                .scroll,
+                actionNameForLogs: "scroll \(direction.rawValue)",
+                actingStartDate: scrollingStartDate,
+                nearCoreGraphicsPoint: scrollPoint,
+                in: computerActionRun
+            )
             return .lookAgain
         }
     }
@@ -2296,7 +2410,14 @@ final class CompanionManager: ObservableObject {
 
     /// The blue cursor flies to where Clicky is about to click or type, so
     /// the user can see what's happening, like a person reaching over.
-    private func flyCursorForComputerAction(toCoreGraphicsPoint coreGraphicsPoint: CGPoint, label: String) async {
+    /// Fast pace: a short hop of 0.12 to 0.25 s and the action follows as
+    /// it lands. Watch pace: the usual arcing flight and the old 0.75 s.
+    private func flyCursorForComputerAction(
+        toCoreGraphicsPoint coreGraphicsPoint: CGPoint,
+        label: String,
+        in computerActionRun: ComputerActionRun
+    ) async {
+        let flightStartDate = Date()
         if !isOverlayVisible {
             overlayWindowManager.hasShownOverlayBefore = true
             overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
@@ -2305,11 +2426,65 @@ final class CompanionManager: ObservableObject {
         let primaryDisplayHeight = NSScreen.screens.first?.frame.height ?? 0
         let appKitPoint = CGPoint(x: coreGraphicsPoint.x, y: primaryDisplayHeight - coreGraphicsPoint.y)
         let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(appKitPoint) }) ?? Self.screenUnderMouse()
+        let flightStartPoint = computerActionRun.lastCursorTargetAppKitPoint ?? NSEvent.mouseLocation
+        let flightDistanceInPoints = hypot(appKitPoint.x - flightStartPoint.x, appKitPoint.y - flightStartPoint.y)
+        computerActionRun.lastCursorTargetAppKitPoint = appKitPoint
+
+        // Read by the overlay when this flight starts.
+        isComputerActionCursorFlightFast = computerActionRun.pace == .fast
         voiceState = .idle
         detectedElementBubbleText = label
         detectedElementDisplayFrame = targetScreen.frame
         detectedElementScreenLocation = appKitPoint
-        try? await Task.sleep(for: .seconds(0.75))
+
+        switch computerActionRun.pace {
+        case .fast:
+            let flightSeconds = CursorFlightTiming.fastFlightDurationInSeconds(distanceInPoints: Double(flightDistanceInPoints))
+            try? await Task.sleep(for: .seconds(flightSeconds))
+        case .watch:
+            try? await Task.sleep(for: .seconds(CursorFlightTiming.watchPaceWaitBeforeActingInSeconds))
+        }
+        computerActionRun.pendingFlightMilliseconds = Int((Date().timeIntervalSince(flightStartDate) * 1000).rounded())
+    }
+
+    /// After an action, waits for its result to show: in the Fast pace
+    /// until the screen stops moving (ScreenSettleWatcher), in the Watch
+    /// pace the old fixed wait. Then notes the action in the timing log.
+    private func settleAfterComputerAction(
+        _ settleKind: ComputerActionSettleKind,
+        actionNameForLogs: String?,
+        actingStartDate: Date,
+        nearCoreGraphicsPoint: CGPoint?,
+        in computerActionRun: ComputerActionRun,
+        extraConditionToGoOn: (() -> Bool)? = nil
+    ) async {
+        let actingMilliseconds = Int((Date().timeIntervalSince(actingStartDate) * 1000).rounded())
+        let actedAtMillisecondsSinceRunStart = Int((actingStartDate.timeIntervalSince(computerActionRun.startDate) * 1000).rounded())
+
+        let settleOutcome: ScreenSettleOutcome
+        switch computerActionRun.pace {
+        case .watch:
+            settleOutcome = await ScreenSettleWatcher.waitTheOldFixedTime(for: settleKind)
+        case .fast:
+            settleOutcome = await ScreenSettleWatcher.waitUntilScreenSettles(
+                after: settleKind,
+                nearCoreGraphicsPoint: nearCoreGraphicsPoint,
+                frontApplicationProcessIdentifier: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                extraConditionToGoOn: extraConditionToGoOn
+            )
+        }
+
+        if let actionNameForLogs {
+            computerActionRun.timingLog.notePerformedAction(ComputerActionTimingLog.PerformedAction(
+                actionName: actionNameForLogs,
+                flightMilliseconds: computerActionRun.pendingFlightMilliseconds,
+                actingMilliseconds: actingMilliseconds,
+                settleMilliseconds: settleOutcome.waitedMilliseconds,
+                settleNote: settleOutcome.note,
+                actedAtMillisecondsSinceRunStart: actedAtMillisecondsSinceRunStart
+            ))
+            computerActionRun.pendingFlightMilliseconds = 0
+        }
     }
 
     private func askToConfirmComputerAction(
@@ -2402,8 +2577,13 @@ final class CompanionManager: ObservableObject {
         stopWatchingForEscapeDuringComputerAction()
         computerActionPanelManager.hide()
         computerActionPanelManager.setLettingClicksThrough(false)
+        isComputerActionCursorFlightFast = false
         if voiceState == .processing { voiceState = .idle }
         print("🤖 Do it: finished (\(reasonForLogs)) after \(computerActionRun.modelTurnCount) turn(s): \(computerActionRun.stepsSoFar.joined(separator: " | "))")
+        if let lastTurnTimingLine = computerActionRun.timingLog.summaryLine(forTurnNumber: computerActionRun.modelTurnCount) {
+            print(lastTurnTimingLine)
+        }
+        print(computerActionRun.timingLog.runSummaryLine(totalMilliseconds: computerActionRun.millisecondsSinceStart))
         if let spokenLine, !spokenLine.isEmpty {
             speakWalkthroughLine(spokenLine)
         }

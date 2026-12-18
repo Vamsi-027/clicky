@@ -664,8 +664,25 @@ final class ComputerActionRun {
     var latestWindowReading: ComputerActionWindowReading?
     var latestScreenCaptures: [CompanionScreenCapture] = []
 
-    init(goal: String) {
+    /// Fast or Watch, read when the run starts; the pill's pace button
+    /// changes it for the rest of the run too. See ComputerActionSpeed.swift.
+    var pace: ComputerActionPace
+    /// Per-turn and per-run timing, printed as ⏱️ lines.
+    var timingLog: ComputerActionTimingLog
+    /// Where the blue cursor last flew to (AppKit global coordinates), so
+    /// the next flight's length is known.
+    var lastCursorTargetAppKitPoint: CGPoint?
+    /// The flight before the action now being done, for the timing log.
+    var pendingFlightMilliseconds = 0
+
+    init(goal: String, pace: ComputerActionPace = .defaultPace) {
         self.goal = goal
+        self.pace = pace
+        self.timingLog = ComputerActionTimingLog(pace: pace)
+    }
+
+    var millisecondsSinceStart: Int {
+        Int((Date().timeIntervalSince(startDate) * 1000).rounded())
     }
 
     var isWaitingForUser: Bool {

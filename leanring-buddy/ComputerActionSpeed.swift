@@ -1,0 +1,362 @@
+//
+//  ComputerActionSpeed.swift
+//  leanring-buddy
+//
+//  Clicky Drive, phases 0 and 1 (plan: docs/architecture/clicky-drive-speed-plan.md):
+//  the plain rules that make "Do it for me" faster, kept apart from the
+//  Mac parts so they can be tested.
+//
+//  - `ComputerActionPace`: Fast (the default) waits only until the screen
+//    stops moving and flies the cursor in about 0.2 s; Watch keeps the old
+//    fixed waits and the slow flight, easy to follow and the "before" of a
+//    speed test.
+//  - `ComputerActionSettleKind` / `ScreenSettleTiming` / `ScreenSettleProgress`:
+//    how long to wait after each kind of action. Instead of a fixed sleep,
+//    Clicky watches the screen (and the app's Accessibility changes) and
+//    goes on once nothing has moved for a short quiet period, with a cap.
+//  - `ScreenFingerprintComparison`: how much of a tiny grayscale picture
+//    changed between two samples.
+//  - `CursorFlightTiming`: how long the blue cursor's flight takes.
+//  - `ComputerActionTimingLog`: one ⏱️ line per model turn and a summary per
+//    run, so a speed change is checked with numbers.
+//
+
+import Foundation
+
+// MARK: - Pace
+
+/// How fast Clicky works when it uses an app for you.
+nonisolated enum ComputerActionPace: String, CaseIterable, Sendable {
+    /// Waits until the screen settles, short cursor flights.
+    case fast
+    /// The old pace: fixed waits after each action and the slow, arcing
+    /// flight, so a person can follow every step.
+    case watch
+
+    static let userDefaultsKey = "computerActionPace"
+    static let defaultPace: ComputerActionPace = .fast
+
+    static func savedPace(in userDefaults: UserDefaults = .standard) -> ComputerActionPace {
+        guard let savedRawValue = userDefaults.string(forKey: userDefaultsKey),
+              let savedPace = ComputerActionPace(rawValue: savedRawValue) else {
+            return defaultPace
+        }
+        return savedPace
+    }
+
+    /// What the pill's pace button says (it switches to the other pace).
+    var switchButtonTitle: String {
+        switch self {
+        case .fast: return "Slow down"
+        case .watch: return "Speed up"
+        }
+    }
+
+    var nameForLogs: String { rawValue }
+}
+
+// MARK: - Settling After An Action
+
+/// What Clicky just did, which decides how long the screen may take to
+/// show the result.
+nonisolated enum ComputerActionSettleKind: Equatable, Sendable {
+    /// A click or double click on a control or a spot.
+    case click
+    /// A key or shortcut.
+    case keyPress
+    case scroll
+    /// The click into a field just before typing (the field takes focus).
+    case focusField
+    /// Pasting typed text.
+    case afterTyping
+    /// `open_app`: the app launches or comes to the front.
+    case openApp
+    /// `open_url`: a page starts loading.
+    case openPage
+    /// The model wrote `wait(seconds)`: wait at most that long, less if the
+    /// screen is already still.
+    case modelRequestedWait(seconds: Double)
+
+    /// The waits used before settle watching, kept for the Watch pace and
+    /// as the fallback when the screen can't be sampled.
+    var oldFixedWaitInSeconds: Double {
+        switch self {
+        case .click, .keyPress: return 1.0
+        case .scroll: return 0.7
+        case .focusField: return 0.3
+        case .afterTyping: return 0.5
+        case .openApp: return 1.5
+        case .openPage: return 2.5
+        case .modelRequestedWait(let seconds): return seconds
+        }
+    }
+
+    var timing: ScreenSettleTiming {
+        switch self {
+        case .click, .keyPress:
+            // A menu or sheet starts moving within a frame or two of the
+            // click; 120 ms of stillness is what Open Voice Cursor waits
+            // after an app switch. The cap is the old fixed wait.
+            return ScreenSettleTiming(minimumWaitInSeconds: 0.05, quietPeriodInSeconds: 0.12, maximumWaitInSeconds: 1.0)
+        case .scroll:
+            // Smooth scrolling keeps the page moving for a few hundred ms;
+            // the quiet period starts once it stops.
+            return ScreenSettleTiming(minimumWaitInSeconds: 0.05, quietPeriodInSeconds: 0.12, maximumWaitInSeconds: 0.7)
+        case .focusField:
+            return ScreenSettleTiming(minimumWaitInSeconds: 0.03, quietPeriodInSeconds: 0.06, maximumWaitInSeconds: 0.3)
+        case .afterTyping:
+            // Suggestions under a search box pop in after typing.
+            return ScreenSettleTiming(minimumWaitInSeconds: 0.05, quietPeriodInSeconds: 0.1, maximumWaitInSeconds: 0.5)
+        case .openApp:
+            // A launching app's Dock icon bounces and its window flies in,
+            // so the screen keeps moving until the app is ready.
+            return ScreenSettleTiming(minimumWaitInSeconds: 0.3, quietPeriodInSeconds: 0.15, maximumWaitInSeconds: 2.5)
+        case .openPage:
+            // Pages load in bursts with short pauses between them, so the
+            // quiet period is longer. The cap is the old fixed wait.
+            return ScreenSettleTiming(minimumWaitInSeconds: 0.4, quietPeriodInSeconds: 0.3, maximumWaitInSeconds: 2.5)
+        case .modelRequestedWait(let seconds):
+            let cappedSeconds = max(0, seconds)
+            return ScreenSettleTiming(
+                minimumWaitInSeconds: min(cappedSeconds, 0.3),
+                quietPeriodInSeconds: 0.3,
+                maximumWaitInSeconds: cappedSeconds
+            )
+        }
+    }
+
+    var nameForLogs: String {
+        switch self {
+        case .click: return "click"
+        case .keyPress: return "key"
+        case .scroll: return "scroll"
+        case .focusField: return "focus"
+        case .afterTyping: return "typing"
+        case .openApp: return "open app"
+        case .openPage: return "open page"
+        case .modelRequestedWait: return "wait"
+        }
+    }
+}
+
+nonisolated struct ScreenSettleTiming: Equatable, Sendable {
+    /// Never go on sooner than this, so the action has started to show.
+    let minimumWaitInSeconds: Double
+    /// Nothing may move for this long.
+    let quietPeriodInSeconds: Double
+    /// Go on after this however busy the screen is (a video, a spinner).
+    let maximumWaitInSeconds: Double
+
+    /// How often the screen is sampled. A tiny capture takes a few ms.
+    static let sampleIntervalInSeconds: Double = 0.04
+}
+
+/// One wait's decisions, fed a sample at a time. Pure, so it is tested
+/// without a screen.
+nonisolated struct ScreenSettleProgress: Sendable {
+
+    enum Decision: Equatable, Sendable {
+        case keepWaiting
+        /// Nothing moved for the quiet period.
+        case settled
+        /// The cap was reached while the screen was still moving.
+        case reachedTheLimit
+    }
+
+    let timing: ScreenSettleTiming
+    private(set) var secondsOfLastChange: Double = 0
+    private(set) var sampleCount: Int = 0
+    private(set) var changedSampleCount: Int = 0
+
+    init(timing: ScreenSettleTiming) {
+        self.timing = timing
+    }
+
+    /// `secondsSinceAction` is when this sample was taken. `didScreenChange`
+    /// says whether this sample differs from the one before it (or the app
+    /// reported an Accessibility change since).
+    mutating func addSample(secondsSinceAction: Double, didScreenChange: Bool) -> Decision {
+        sampleCount += 1
+        if didScreenChange {
+            changedSampleCount += 1
+            secondsOfLastChange = secondsSinceAction
+        }
+        if secondsSinceAction >= timing.maximumWaitInSeconds {
+            return isQuiet(atSecondsSinceAction: secondsSinceAction) ? .settled : .reachedTheLimit
+        }
+        if secondsSinceAction >= timing.minimumWaitInSeconds && isQuiet(atSecondsSinceAction: secondsSinceAction) {
+            return .settled
+        }
+        return .keepWaiting
+    }
+
+    private func isQuiet(atSecondsSinceAction secondsSinceAction: Double) -> Bool {
+        secondsSinceAction - secondsOfLastChange >= timing.quietPeriodInSeconds
+    }
+}
+
+// MARK: - Comparing Two Screen Samples
+
+nonisolated enum ScreenFingerprintComparison {
+
+    /// Brightness steps a pixel must move to count as changed, so video
+    /// compression noise and font smoothing don't.
+    static let changedBrightnessThreshold = 12
+    /// Share of pixels that must change to call the screen moving. On a
+    /// 240 px wide sample that is about 170 pixels, so a blinking text
+    /// caret (a few pixels) is still.
+    static let movingFractionThreshold = 0.003
+
+    /// Share of pixels (0 to 1) whose brightness moved by more than the
+    /// threshold. Samples of different sizes count as fully changed.
+    static func changedFraction(between earlierSample: [UInt8], and laterSample: [UInt8]) -> Double {
+        guard earlierSample.count == laterSample.count, !earlierSample.isEmpty else { return 1 }
+        var changedPixelCount = 0
+        for pixelIndex in earlierSample.indices {
+            let brightnessDifference = abs(Int(earlierSample[pixelIndex]) - Int(laterSample[pixelIndex]))
+            if brightnessDifference > changedBrightnessThreshold {
+                changedPixelCount += 1
+            }
+        }
+        return Double(changedPixelCount) / Double(earlierSample.count)
+    }
+
+    static func isMoving(between earlierSample: [UInt8], and laterSample: [UInt8]) -> Bool {
+        changedFraction(between: earlierSample, and: laterSample) > movingFractionThreshold
+    }
+}
+
+// MARK: - Cursor Flight
+
+nonisolated enum CursorFlightTiming {
+
+    /// The overlay's usual flight (pointing at answers, Watch pace):
+    /// scales with distance, 0.6 to 1.4 s.
+    static func normalFlightDurationInSeconds(distanceInPoints: Double) -> Double {
+        min(max(distanceInPoints / 800.0, 0.6), 1.4)
+    }
+
+    /// Fast pace: still a visible hop so the user sees where Clicky is
+    /// about to click, 0.12 to 0.25 s.
+    static func fastFlightDurationInSeconds(distanceInPoints: Double) -> Double {
+        min(max(distanceInPoints / 3000.0, 0.12), 0.25)
+    }
+
+    /// Watch pace keeps the old 0.75 s wait before acting.
+    static let watchPaceWaitBeforeActingInSeconds: Double = 0.75
+}
+
+// MARK: - Timing Log
+
+/// Per-turn and per-run timing of a Do it for me run, in ms since the run
+/// started. Printed as `⏱️ Do it …` lines.
+nonisolated struct ComputerActionTimingLog: Sendable {
+
+    /// One action Clicky performed, with where its time went.
+    struct PerformedAction: Equatable, Sendable {
+        let actionName: String
+        let flightMilliseconds: Int
+        let actingMilliseconds: Int
+        let settleMilliseconds: Int
+        let settleNote: String
+        /// When the action itself happened (after the flight), in ms
+        /// since the run started. Gaps between these are "time per action",
+        /// like the Speed Grid's time between hits.
+        let actedAtMillisecondsSinceRunStart: Int
+    }
+
+    /// One model turn: look, ask, act.
+    struct Turn: Equatable, Sendable {
+        let turnNumber: Int
+        var readWindowMilliseconds: Int = 0
+        var captureMilliseconds: Int = 0
+        var firstActionLineMilliseconds: Int?
+        var performedActions: [PerformedAction] = []
+    }
+
+    let pace: ComputerActionPace
+    private(set) var turns: [Turn] = []
+
+    init(pace: ComputerActionPace) {
+        self.pace = pace
+    }
+
+    mutating func startTurn(turnNumber: Int) {
+        turns.append(Turn(turnNumber: turnNumber))
+    }
+
+    mutating func noteLooking(readWindowMilliseconds: Int, captureMilliseconds: Int) {
+        guard !turns.isEmpty else { return }
+        turns[turns.count - 1].readWindowMilliseconds = readWindowMilliseconds
+        turns[turns.count - 1].captureMilliseconds = captureMilliseconds
+    }
+
+    mutating func noteFirstActionLine(millisecondsAfterRequest: Int) {
+        guard !turns.isEmpty, turns[turns.count - 1].firstActionLineMilliseconds == nil else { return }
+        turns[turns.count - 1].firstActionLineMilliseconds = millisecondsAfterRequest
+    }
+
+    mutating func notePerformedAction(_ performedAction: PerformedAction) {
+        guard !turns.isEmpty else { return }
+        turns[turns.count - 1].performedActions.append(performedAction)
+    }
+
+    var allPerformedActions: [PerformedAction] {
+        turns.flatMap(\.performedActions)
+    }
+
+    /// Gaps between consecutive actions, in ms.
+    var gapsBetweenActionsInMilliseconds: [Int] {
+        let actedMoments = allPerformedActions.map(\.actedAtMillisecondsSinceRunStart)
+        guard actedMoments.count >= 2 else { return [] }
+        return zip(actedMoments.dropFirst(), actedMoments).map { laterMoment, earlierMoment in
+            laterMoment - earlierMoment
+        }
+    }
+
+    /// The middle value (the mean of the two middle ones for an even count).
+    static func median(of values: [Int]) -> Int? {
+        guard !values.isEmpty else { return nil }
+        let sortedValues = values.sorted()
+        let middleIndex = sortedValues.count / 2
+        if sortedValues.count % 2 == 1 {
+            return sortedValues[middleIndex]
+        }
+        return (sortedValues[middleIndex - 1] + sortedValues[middleIndex]) / 2
+    }
+
+    /// `⏱️ Do it turn 2 (fast): read 240, capture 380, first action line 1350; click "Search" flight 180 act 30 settle 210 (settled)`
+    func summaryLine(forTurnNumber turnNumber: Int) -> String? {
+        guard let turn = turns.last(where: { $0.turnNumber == turnNumber }) else { return nil }
+        var lineParts = [
+            "read \(turn.readWindowMilliseconds)",
+            "capture \(turn.captureMilliseconds)",
+        ]
+        if let firstActionLineMilliseconds = turn.firstActionLineMilliseconds {
+            lineParts.append("first action line \(firstActionLineMilliseconds)")
+        } else {
+            lineParts.append("no action line")
+        }
+        var line = "⏱️ Do it turn \(turn.turnNumber) (\(pace.nameForLogs)): " + lineParts.joined(separator: ", ")
+        for performedAction in turn.performedActions {
+            line += "; \(performedAction.actionName) flight \(performedAction.flightMilliseconds) act \(performedAction.actingMilliseconds) settle \(performedAction.settleMilliseconds) (\(performedAction.settleNote))"
+        }
+        return line
+    }
+
+    /// `⏱️ Do it run (fast): 14.2 s, 4 model turns, 6 actions, median 1820 ms between actions, first action at 3100 ms`
+    func runSummaryLine(totalMilliseconds: Int) -> String {
+        let performedActions = allPerformedActions
+        var line = "⏱️ Do it run (\(pace.nameForLogs)): \(String(format: "%.1f", Double(totalMilliseconds) / 1000)) s, \(turns.count) model turn\(turns.count == 1 ? "" : "s"), \(performedActions.count) action\(performedActions.count == 1 ? "" : "s")"
+        if let medianGap = Self.median(of: gapsBetweenActionsInMilliseconds) {
+            line += ", median \(medianGap) ms between actions"
+        }
+        if let firstAction = performedActions.first {
+            line += ", first action at \(firstAction.actedAtMillisecondsSinceRunStart) ms"
+        }
+        let totalSettleMilliseconds = performedActions.reduce(0) { $0 + $1.settleMilliseconds }
+        let totalFlightMilliseconds = performedActions.reduce(0) { $0 + $1.flightMilliseconds }
+        line += ", flights \(totalFlightMilliseconds) ms, waits \(totalSettleMilliseconds) ms"
+        return line
+    }
+}

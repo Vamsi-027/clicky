@@ -1,0 +1,251 @@
+//
+//  ScreenSettleWatcher.swift
+//  leanring-buddy
+//
+//  Clicky Drive, phase 1: wait for the screen to settle instead of a fixed
+//  sleep after each "Do it for me" action. Clicky samples a tiny grayscale
+//  picture of the display it just acted on (Clicky's own windows and the
+//  mouse pointer left out) every 40 ms and listens for the front app's
+//  Accessibility changes (a menu opened, a value changed, a window
+//  appeared). Once nothing has moved for the action's quiet period, the
+//  next look happens. The samples are compared in memory and dropped; no
+//  picture is kept or sent. The rules are in ComputerActionSpeed.swift.
+//
+
+import AppKit
+import ApplicationServices
+import ScreenCaptureKit
+
+/// How one wait ended, for the timing log.
+nonisolated struct ScreenSettleOutcome: Equatable, Sendable {
+    let waitedMilliseconds: Int
+    /// "settled", "limit", "fixed" (no screen samples, so the old wait).
+    let note: String
+}
+
+@MainActor
+enum ScreenSettleWatcher {
+
+    /// Width of the sampled picture. Big enough to see a menu or a page
+    /// change, small enough to compare in well under a millisecond.
+    private static let samplePictureWidthInPixels = 240
+
+    /// The display filter (Clicky's own windows left out) is reused for a
+    /// few seconds, since asking ScreenCaptureKit for it takes tens of ms.
+    private static var cachedDisplayFilter: (displayID: CGDirectDisplayID, contentFilter: SCContentFilter, displaySizeInPoints: CGSize, madeDate: Date)?
+    private static let displayFilterReuseInSeconds: TimeInterval = 5
+
+    /// Waits until the screen around `nearCoreGraphicsPoint` (else under
+    /// the mouse) stops changing, or the action kind's cap. With
+    /// `extraConditionToGoOn`, a settled screen only counts once it is true
+    /// (an opened app is in front), up to the cap.
+    static func waitUntilScreenSettles(
+        after settleKind: ComputerActionSettleKind,
+        nearCoreGraphicsPoint: CGPoint?,
+        frontApplicationProcessIdentifier: pid_t?,
+        extraConditionToGoOn: (() -> Bool)? = nil
+    ) async -> ScreenSettleOutcome {
+        let waitStartDate = Date()
+        let timing = settleKind.timing
+        guard timing.maximumWaitInSeconds > 0 else {
+            return ScreenSettleOutcome(waitedMilliseconds: 0, note: "settled")
+        }
+
+        guard let displayFilter = await displayFilter(nearCoreGraphicsPoint: nearCoreGraphicsPoint) else {
+            return await waitTheOldFixedTime(for: settleKind, since: waitStartDate)
+        }
+
+        let accessibilityChangeCounter = AccessibilityChangeCounter()
+        if let frontApplicationProcessIdentifier {
+            accessibilityChangeCounter.start(processIdentifier: frontApplicationProcessIdentifier)
+        }
+        defer { accessibilityChangeCounter.stop() }
+
+        let sampleConfiguration = SCStreamConfiguration()
+        let sampleHeight = max(1, Int((Double(samplePictureWidthInPixels) * displayFilter.displaySizeInPoints.height / max(1, displayFilter.displaySizeInPoints.width)).rounded()))
+        sampleConfiguration.width = samplePictureWidthInPixels
+        sampleConfiguration.height = sampleHeight
+        sampleConfiguration.showsCursor = false
+
+        var settleProgress = ScreenSettleProgress(timing: timing)
+        var previousSample: [UInt8]?
+        var accessibilityChangeCountAlreadySeen = 0
+
+        while true {
+            guard !Task.isCancelled else {
+                return ScreenSettleOutcome(waitedMilliseconds: millisecondsSince(waitStartDate), note: "stopped")
+            }
+            let sampleImage: CGImage
+            do {
+                sampleImage = try await SCScreenshotManager.captureImage(
+                    contentFilter: displayFilter.contentFilter,
+                    configuration: sampleConfiguration
+                )
+            } catch {
+                print("⚠️ Settle: couldn't sample the screen (\(error.localizedDescription)), using the fixed wait")
+                cachedDisplayFilter = nil
+                return await waitTheOldFixedTime(for: settleKind, since: waitStartDate)
+            }
+            guard let currentSample = grayscaleBytes(of: sampleImage, width: samplePictureWidthInPixels, height: sampleHeight) else {
+                return await waitTheOldFixedTime(for: settleKind, since: waitStartDate)
+            }
+
+            let secondsSinceAction = Date().timeIntervalSince(waitStartDate)
+            let didAccessibilityChange = accessibilityChangeCounter.changeCount != accessibilityChangeCountAlreadySeen
+            accessibilityChangeCountAlreadySeen = accessibilityChangeCounter.changeCount
+            let didPixelsChange = previousSample.map { ScreenFingerprintComparison.isMoving(between: $0, and: currentSample) } ?? false
+            previousSample = currentSample
+
+            var decision = settleProgress.addSample(
+                secondsSinceAction: secondsSinceAction,
+                didScreenChange: didPixelsChange || didAccessibilityChange
+            )
+            if decision == .settled,
+               let extraConditionToGoOn,
+               !extraConditionToGoOn(),
+               secondsSinceAction < timing.maximumWaitInSeconds {
+                decision = .keepWaiting
+            }
+            switch decision {
+            case .settled:
+                return ScreenSettleOutcome(waitedMilliseconds: millisecondsSince(waitStartDate), note: "settled")
+            case .reachedTheLimit:
+                return ScreenSettleOutcome(waitedMilliseconds: millisecondsSince(waitStartDate), note: "limit")
+            case .keepWaiting:
+                try? await Task.sleep(for: .seconds(ScreenSettleTiming.sampleIntervalInSeconds))
+            }
+        }
+    }
+
+    /// The old fixed sleep, used for the Watch pace and when the screen
+    /// can't be sampled (no Screen Recording permission, no display).
+    static func waitTheOldFixedTime(for settleKind: ComputerActionSettleKind, since waitStartDate: Date = Date()) async -> ScreenSettleOutcome {
+        let remainingSeconds = settleKind.oldFixedWaitInSeconds - Date().timeIntervalSince(waitStartDate)
+        if remainingSeconds > 0 {
+            try? await Task.sleep(for: .seconds(remainingSeconds))
+        }
+        return ScreenSettleOutcome(waitedMilliseconds: millisecondsSince(waitStartDate), note: "fixed")
+    }
+
+    private static func millisecondsSince(_ startDate: Date) -> Int {
+        Int((Date().timeIntervalSince(startDate) * 1000).rounded())
+    }
+
+    /// The display containing the point (else the one under the mouse),
+    /// with Clicky's own windows (cursor overlay, the pill) left out.
+    private static func displayFilter(nearCoreGraphicsPoint: CGPoint?) async -> (contentFilter: SCContentFilter, displaySizeInPoints: CGSize)? {
+        let primaryDisplayHeight = NSScreen.screens.first?.frame.height ?? 0
+        let mouseLocationInAppKit = NSEvent.mouseLocation
+        let pointInCoreGraphics = nearCoreGraphicsPoint
+            ?? CGPoint(x: mouseLocationInAppKit.x, y: primaryDisplayHeight - mouseLocationInAppKit.y)
+
+        var matchingDisplayID: CGDirectDisplayID = 0
+        var matchingDisplayCount: UInt32 = 0
+        let displayLookupResult = CGGetDisplaysWithPoint(pointInCoreGraphics, 1, &matchingDisplayID, &matchingDisplayCount)
+        let displayID = (displayLookupResult == .success && matchingDisplayCount > 0) ? matchingDisplayID : CGMainDisplayID()
+
+        if let cachedDisplayFilter,
+           cachedDisplayFilter.displayID == displayID,
+           Date().timeIntervalSince(cachedDisplayFilter.madeDate) < displayFilterReuseInSeconds {
+            return (cachedDisplayFilter.contentFilter, cachedDisplayFilter.displaySizeInPoints)
+        }
+
+        guard let shareableContent = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+              let display = shareableContent.displays.first(where: { $0.displayID == displayID }) else {
+            return nil
+        }
+        let ownBundleIdentifier = Bundle.main.bundleIdentifier
+        let ownAppWindows = shareableContent.windows.filter { window in
+            window.owningApplication?.bundleIdentifier == ownBundleIdentifier
+        }
+        let contentFilter = SCContentFilter(display: display, excludingWindows: ownAppWindows)
+        let displaySizeInPoints = CGDisplayBounds(displayID).size
+        cachedDisplayFilter = (displayID, contentFilter, displaySizeInPoints, Date())
+        return (contentFilter, displaySizeInPoints)
+    }
+
+    /// The picture redrawn as one brightness byte per pixel.
+    private static func grayscaleBytes(of image: CGImage, width: Int, height: Int) -> [UInt8]? {
+        var grayBytes = [UInt8](repeating: 0, count: width * height)
+        let didDraw = grayBytes.withUnsafeMutableBytes { grayBuffer -> Bool in
+            guard let grayContext = CGContext(
+                data: grayBuffer.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width,
+                space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ) else { return false }
+            grayContext.interpolationQuality = .low
+            grayContext.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        return didDraw ? grayBytes : nil
+    }
+}
+
+// MARK: - Accessibility Changes
+
+/// Counts the front app's Accessibility notifications while a wait runs:
+/// a menu opening or a field's value changing can happen in a part of the
+/// screen too small for the pixel sample to notice.
+@MainActor
+final class AccessibilityChangeCounter {
+
+    private(set) var changeCount = 0
+    private var accessibilityObserver: AXObserver?
+    private var observedApplicationElement: AXUIElement?
+
+    /// Value and layout changes are left out on purpose: a playing video or
+    /// a ticking clock posts them many times a second, which would keep
+    /// every wait at its cap. Changes the user can see are caught by the
+    /// pixel samples anyway.
+    private static let watchedNotificationNames: [String] = [
+        kAXFocusedUIElementChangedNotification,
+        kAXFocusedWindowChangedNotification,
+        kAXWindowCreatedNotification,
+        kAXWindowMovedNotification,
+        kAXWindowResizedNotification,
+        kAXMenuOpenedNotification,
+        kAXMenuClosedNotification,
+        kAXTitleChangedNotification,
+        kAXSelectedChildrenChangedNotification,
+        kAXSelectedTextChangedNotification,
+        "AXLoadComplete",
+    ]
+
+    func start(processIdentifier: pid_t) {
+        stop()
+        var createdObserver: AXObserver?
+        let observerCallback: AXObserverCallback = { _, _, _, changeCounterPointer in
+            guard let changeCounterPointer else { return }
+            let changeCounter = Unmanaged<AccessibilityChangeCounter>.fromOpaque(changeCounterPointer).takeUnretainedValue()
+            // The observer's run loop source is on the main run loop.
+            MainActor.assumeIsolated {
+                changeCounter.changeCount += 1
+            }
+        }
+        guard AXObserverCreate(processIdentifier, observerCallback, &createdObserver) == .success,
+              let createdObserver else { return }
+        let applicationElement = AXUIElementCreateApplication(processIdentifier)
+        let changeCounterPointer = Unmanaged.passUnretained(self).toOpaque()
+        for notificationName in Self.watchedNotificationNames {
+            // Apps that don't post a notification refuse it; that's fine.
+            _ = AXObserverAddNotification(createdObserver, applicationElement, notificationName as CFString, changeCounterPointer)
+        }
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(createdObserver), .defaultMode)
+        accessibilityObserver = createdObserver
+        observedApplicationElement = applicationElement
+    }
+
+    func stop() {
+        guard let accessibilityObserver, let observedApplicationElement else { return }
+        for notificationName in Self.watchedNotificationNames {
+            _ = AXObserverRemoveNotification(accessibilityObserver, observedApplicationElement, notificationName as CFString)
+        }
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(accessibilityObserver), .defaultMode)
+        self.accessibilityObserver = nil
+        self.observedApplicationElement = nil
+    }
+}

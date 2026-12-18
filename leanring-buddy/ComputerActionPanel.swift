@@ -26,8 +26,12 @@ final class ComputerActionPanelState: ObservableObject {
     @Published var goalText: String = ""
     @Published var statusText: String = ""
     @Published var stepCount: Int = 0
+    /// "Slow down" in the Fast pace, "Speed up" in the Watch pace
+    /// (ComputerActionSpeed.swift). The choice is kept for later runs.
+    @Published var paceButtonTitle: String = ComputerActionPace.defaultPace.switchButtonTitle
 
     var onStopPressed: (() -> Void)?
+    var onPaceButtonPressed: (() -> Void)?
     var onConfirmPressed: (() -> Void)?
     var onDeclinePressed: (() -> Void)?
 }
@@ -206,6 +210,12 @@ struct ComputerActionPanelView: View {
                     }
                 default:
                     HStack(spacing: 6) {
+                        if isWorking {
+                            ClickyQuietButton(title: panelState.paceButtonTitle) {
+                                panelState.onPaceButtonPressed?()
+                            }
+                            .help("Slow down waits after each step and flies the cursor slowly so you can follow. Speed up goes on as soon as the screen settles")
+                        }
                         ShortcutKeycap(keyText: "esc")
                             .accessibilityHidden(true)
                         ClickyQuietButton(title: "Stop") {
