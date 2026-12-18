@@ -8,6 +8,7 @@
 //
 
 import Foundation
+import CoreGraphics
 import Testing
 @testable import leanring_buddy
 
