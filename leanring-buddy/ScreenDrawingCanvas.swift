@@ -447,6 +447,9 @@ nonisolated struct ScreenDrawingMark: Identifiable, Sendable {
     /// Any color beyond the six inks (`color: "#0FA3A3"`); drawn instead of
     /// `inkColor` when set.
     var customInkColor: ScreenDrawingRGBColor? = nil
+    /// Set when a later storyboard beat starts: this note, point or ring
+    /// eases down to 40% so the new beat stands out.
+    var dimmingStartDate: Date? = nil
 
     var revealEndDate: Date {
         drawStartDate.addingTimeInterval(revealDurationInSeconds)
@@ -612,6 +615,78 @@ final class ScreenDrawingCanvas: ObservableObject {
                 mark.individualErasingStartDate == eraseStartDate
             }
         }
+    }
+
+    /// The board pictures that can be clicked to ask about them: fully
+    /// drawn, not fading, on a board whose camera isn't pushed in (the
+    /// pictures are elsewhere on screen then), with words under them.
+    func boardClickTargets(at date: Date) -> [ScreenDrawingBoardClickTarget] {
+        var boardTitlesByContentRect: [(rect: CGRect, title: String?)] = []
+        for mark in marks {
+            if case .board(let boardRect, let boardTitle, _) = mark.shape, mark.individualErasingStartDate == nil {
+                boardTitlesByContentRect.append((boardRect, boardTitle))
+            }
+        }
+        var clickTargets: [ScreenDrawingBoardClickTarget] = []
+        for mark in marks {
+            guard case .node(let nodeRect, let nodeText, _, let iconSymbolName, _) = mark.shape,
+                  iconSymbolName != nil,
+                  let boardContentRect = mark.boardContentRect,
+                  mark.individualErasingStartDate == nil,
+                  mark.revealProgress(at: date) >= 1,
+                  !nodeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let cameraMovesOnThisBoard = boardCameraMoves.filter { $0.boardContentRect == boardContentRect }
+            if let latestCameraMove = cameraMovesOnThisBoard.last, latestCameraMove.targetRect != nil {
+                continue
+            }
+            let nodeCenter = CGPoint(x: nodeRect.midX, y: nodeRect.midY)
+            let boardTitle = boardTitlesByContentRect.last { $0.rect.contains(nodeCenter) }?.title
+            clickTargets.append(ScreenDrawingBoardClickTarget(frame: nodeRect, thingText: nodeText, boardTitle: boardTitle))
+        }
+        return clickTargets
+    }
+
+    /// How far earlier storyboard notes dim, and how long that takes.
+    nonisolated static let dimmedNoteOpacity: Double = 0.4
+    nonisolated static let noteDimmingDurationInSeconds: TimeInterval = 0.45
+
+    /// Dims the board's notes, points, rings and hand-drawn ticks that
+    /// started before `date` (an earlier beat's), leaving the pictures and
+    /// links bright. Marks on the real screen are left alone.
+    func dimBoardNoteMarks(startedBefore date: Date) {
+        let dimmingStartDate = Date()
+        var didDimMark = false
+        for markIndex in marks.indices {
+            let mark = marks[markIndex]
+            guard mark.boardContentRect != nil,
+                  mark.drawStartDate < date,
+                  mark.individualErasingStartDate == nil,
+                  mark.dimmingStartDate == nil,
+                  Self.isNoteLikeMark(mark.shape) else { continue }
+            marks[markIndex].dimmingStartDate = dimmingStartDate
+            didDimMark = true
+        }
+        if didDimMark {
+            animateUntil(dimmingStartDate.addingTimeInterval(Self.noteDimmingDurationInSeconds))
+        }
+    }
+
+    /// Notes and call-outs, not the diagram itself.
+    nonisolated static func isNoteLikeMark(_ markShape: ScreenDrawingMarkShape) -> Bool {
+        switch markShape {
+        case .pointRing, .ring, .styledText, .label, .write, .underline, .check, .cross:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// 1 until a mark is dimmed, then eases (smoothstep) down to 40%.
+    nonisolated static func dimmedOpacity(dimmingStartDate: Date?, at drawingDate: Date) -> Double {
+        guard let dimmingStartDate else { return 1 }
+        let linearProgress = min(1, max(0, drawingDate.timeIntervalSince(dimmingStartDate) / noteDimmingDurationInSeconds))
+        let easedProgress = linearProgress * linearProgress * (3 - 2 * linearProgress)
+        return 1 - (1 - dimmedNoteOpacity) * easedProgress
     }
 
     /// Fades out the marks the model named `markIdentifier`. Returns false
@@ -1434,6 +1509,7 @@ struct ScreenDrawingMarksView: View {
                     let revealProgress = mark.revealProgress(at: drawingDate)
                     guard revealProgress > 0 else { continue }
                     let markOpacity = Self.fadeOpacity(erasingStartDate: mark.individualErasingStartDate, at: drawingDate)
+                        * ScreenDrawingCanvas.dimmedOpacity(dimmingStartDate: mark.dimmingStartDate, at: drawingDate)
                     guard markOpacity > 0 else { continue }
                     let viewShape = mark.shape.convertedToView(ofScreenFrame: screenFrame)
                     guard viewShape.approximateBounds.intersects(visibleArea) else { continue }

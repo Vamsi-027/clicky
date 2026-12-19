@@ -870,4 +870,13 @@ class OverlayWindowManager {
     func isShowingOverlay() -> Bool {
         return !overlayWindows.isEmpty
     }
+
+    /// The overlay lets clicks through to the apps below, except while the
+    /// pointer is over a whiteboard picture that can be clicked to ask
+    /// about it (ScreenDrawingBoardClickWatcher).
+    func setTakesClicks(_ takesClicks: Bool) {
+        for window in overlayWindows where window.ignoresMouseEvents == takesClicks {
+            window.ignoresMouseEvents = !takesClicks
+        }
+    }
 }

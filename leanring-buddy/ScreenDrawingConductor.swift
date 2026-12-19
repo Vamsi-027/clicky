@@ -115,6 +115,8 @@ final class ScreenDrawingConductor {
         /// Every mark of this line in order (also ones drawn late), for
         /// working out how long its drawing takes.
         var allPlacedMarks: [PlacedMark] = []
+        /// A storyboard beat: earlier notes dim when this line starts.
+        var dimsEarlierNotesAtStart = false
     }
 
     /// A mark mapped to the screen, ready to draw, or a change to marks
@@ -186,6 +188,11 @@ final class ScreenDrawingConductor {
     let streamedReplySpeechFeeder: StreamedReplySpeechFeeder
 
     private var replySplitter = ScreenDrawingReplySplitter()
+    /// Seconds added before the next spoken line (pause(...)).
+    private var extraPauseBeforeNextSpokenLineInSeconds: TimeInterval = 0
+    /// Turns story(...) and beat(...) lines into board lines
+    /// (ScreenDrawingStoryboard.swift).
+    private let storyboardCompiler = ScreenDrawingStoryboardCompiler()
     private let scriptLineContinuation: AsyncStream<String>.Continuation
     private var scriptLineProcessingTask: Task<Void, Never>?
     /// Cursor flights, sounds and erase/recolor changes waiting for their
@@ -242,6 +249,10 @@ final class ScreenDrawingConductor {
     var drawPictureWithModel: ((String) async -> ScreenDrawingDrawnPicture?)?
     private var pictureDrawingRequestsStarted = 0
     private var pictureWordsBeingDrawn: Set<String> = []
+    /// Picture words drawn ahead of their box (a storyboard named them
+    /// first), and the boxes waiting for each.
+    private var pictureWordsBeingPrefetched: Set<String> = []
+    private var boxesWaitingForPrefetchedPicture: [String: [(name: String, shape: ScreenDrawingMarkShape)]] = [:]
     static let maximumPictureDrawingRequestsPerReply = 4
     static let pictureDrawingTimeoutInSeconds: TimeInterval = 25
     /// ask("...") written before board(...): shown when the board opens.
@@ -407,6 +418,28 @@ final class ScreenDrawingConductor {
     // MARK: - Script Lines
 
     private func handleScriptLine(_ scriptLine: String) async {
+        // A storyboard line becomes the board lines it stands for, played
+        // one by one like lines the model wrote itself.
+        let fixNoteCountBefore = storyboardCompiler.fixNotes.count
+        if let storyboardLines = storyboardCompiler.expandedScriptLines(forScriptLine: scriptLine) {
+            print("✏️ Screen drawing: storyboard line → \(storyboardLines.count) board lines")
+            for fixNote in storyboardCompiler.fixNotes.dropFirst(fixNoteCountBefore) {
+                print("✏️ Screen drawing: storyboard fix: \(fixNote)")
+            }
+            // Pictures ready early: every thing the story names gets its
+            // picture found, or drawn on the side, before its beat.
+            for iconWord in storyboardCompiler.takeIconWordsOfNewThings() {
+                prefetchPictureIfMissing(forIconWord: iconWord)
+            }
+            for storyboardLine in storyboardLines {
+                await handleParsedScriptLine(storyboardLine)
+            }
+            return
+        }
+        await handleParsedScriptLine(scriptLine)
+    }
+
+    private func handleParsedScriptLine(_ scriptLine: String) async {
         switch ScreenDrawingLineParser.parse(scriptLine) {
         case .ignored(let reason):
             if reason != "blank" {
@@ -517,6 +550,17 @@ final class ScreenDrawingConductor {
                     }
                 }
             ))
+        case .thinkingPause(let seconds):
+            extraPauseBeforeNextSpokenLineInSeconds += seconds
+        case .dimEarlierNotes:
+            // Dims when the current line starts speaking, so the new beat's
+            // marks are the only bright ones (no wait added to the drawing).
+            guard activeBoardLayout != nil, let currentSpokenLineBeat = spokenLineBeats.last else { return }
+            if currentSpokenLineBeat.playbackStartDate == nil {
+                currentSpokenLineBeat.dimsEarlierNotesAtStart = true
+            } else {
+                screenDrawingCanvas.dimBoardNoteMarks(startedBefore: Date())
+            }
         case .recolorMark(let markIdentifier, let inkColor, let customColor):
             addPlacedMark(PlacedMark(
                 shape: nil, displayFrame: .zero, cursorTarget: nil, cursorLabel: nil,
@@ -773,6 +817,52 @@ final class ScreenDrawingConductor {
         scheduledStepTasks.append(pictureDrawingTask)
     }
 
+    /// Starts drawing a storyboard thing's picture before its box exists,
+    /// when it has no detailed picture yet. Boxes placed meanwhile show an
+    /// empty picture spot and get the picture when it comes back.
+    private func prefetchPictureIfMissing(forIconWord iconWord: String) {
+        guard shouldAskModelToDrawPicture(forIconWord: iconWord, currentStoredName: pictureStoredName(forIconWord: iconWord)),
+              let drawPictureWithModel else { return }
+        let normalizedWord = ScreenDrawingDrawnPictureRules.normalizedName(iconWord)
+        pictureDrawingRequestsStarted += 1
+        pictureWordsBeingDrawn.insert(normalizedWord)
+        pictureWordsBeingPrefetched.insert(normalizedWord)
+        screenDrawingCanvas.holdAutomaticErase(forReason: "picture-\(normalizedWord)", atMostSeconds: Self.pictureDrawingTimeoutInSeconds)
+        print("✏️ Screen drawing: asking the model to draw \"\(iconWord)\" ahead of its beat")
+        let pictureDrawingTask = Task { [weak self] in
+            let drawnPicture = await drawPictureWithModel(iconWord)
+            guard let self else { return }
+            self.pictureWordsBeingDrawn.remove(normalizedWord)
+            self.pictureWordsBeingPrefetched.remove(normalizedWord)
+            let waitingBoxes = self.boxesWaitingForPrefetchedPicture.removeValue(forKey: normalizedWord) ?? []
+            defer { self.screenDrawingCanvas.releaseAutomaticEraseHold(forReason: "picture-\(normalizedWord)") }
+            guard !Task.isCancelled, let drawnPicture else {
+                print("✏️ Screen drawing: no usable picture came back for \"\(iconWord)\"")
+                return
+            }
+            ScreenDrawingDrawnPictureStore.shared.save(drawnPicture)
+            self.drawnPictureNamesThisReply.insert(drawnPicture.name)
+            print("✏️ Screen drawing: drew a picture \"\(drawnPicture.name)\" ahead of its beat (\(drawnPicture.layers.count) layers)")
+            for waitingBox in waitingBoxes {
+                guard case .node(let boxRect, let boxText, let boxStyle, _, let boxLook) = waitingBox.shape else { continue }
+                if case .node(let currentBoxRect, _, _, _, _)? = self.boardBoxShapesByName[waitingBox.name], currentBoxRect == boxRect {
+                    self.changeBoardBox(named: waitingBox.name, newText: nil, newIconWord: drawnPicture.name, newLookWord: nil)
+                    continue
+                }
+                guard let drawnPictureStoredName = self.pictureStoredName(forIconWord: drawnPicture.name, boxStyle: boxStyle) else { continue }
+                let boxShapeWithDrawnPicture = ScreenDrawingMarkShape.node(
+                    rect: boxRect,
+                    text: boxText,
+                    style: boxStyle,
+                    iconSymbolName: drawnPictureStoredName,
+                    look: boxLook
+                )
+                _ = self.screenDrawingCanvas.changeBoardBoxMark(at: boxRect, to: boxShapeWithDrawnPicture)
+            }
+        }
+        scheduledStepTasks.append(pictureDrawingTask)
+    }
+
     /// Check marks are green and crosses red unless the model picks a
     /// color; everything else uses the cursor's blue.
     nonisolated static func defaultInkColor(for markShape: ScreenDrawingMarkShape) -> ScreenDrawingInkColor {
@@ -797,6 +887,9 @@ final class ScreenDrawingConductor {
                 previousLineSpeakingSeconds: SentenceBySentenceSpeechStream.estimatedSpeakingDuration(of: previousSpokenLineBeat.spokenText)
             )
         }
+        // A predict beat asked a question: time to think before the answer.
+        pauseBeforeInSeconds += extraPauseBeforeNextSpokenLineInSeconds
+        extraPauseBeforeNextSpokenLineInSeconds = 0
         let spokenLineBeat = SpokenLineBeat()
         spokenLineBeat.spokenText = spokenText
         if spokenLineBeats.isEmpty {
@@ -853,6 +946,18 @@ final class ScreenDrawingConductor {
         guard !Task.isCancelled, scriptLineProcessingTask?.isCancelled != true else { return }
         spokenLineBeat.playbackStartDate = playbackStartDate
         spokenLineBeat.playbackDurationInSeconds = playbackDurationInSeconds
+
+        if spokenLineBeat.dimsEarlierNotesAtStart {
+            let dimmingTask = Task { [weak self] in
+                let secondsUntilLineStarts = playbackStartDate.timeIntervalSinceNow
+                if secondsUntilLineStarts > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(secondsUntilLineStarts * 1_000_000_000))
+                }
+                guard !Task.isCancelled, let self else { return }
+                self.screenDrawingCanvas.dimBoardNoteMarks(startedBefore: playbackStartDate)
+            }
+            scheduledStepTasks.append(dimmingTask)
+        }
 
         let waitingMarks = spokenLineBeat.marksWaitingForPlayback
         spokenLineBeat.marksWaitingForPlayback.removeAll()
@@ -1405,7 +1510,7 @@ final class ScreenDrawingConductor {
             }
             return await placeCallout(calloutRect: calloutRect, text: text, screenCapture: screenCapture)
 
-        case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
+        case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen, .dimEarlierNotes, .thinkingPause,
              .waitForUser, .finishWalkthrough, .board, .boardNode, .endBoard,
              .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardChange, .boardTie,
              .boardNote, .boardPoint, .boardRing,
@@ -1839,6 +1944,14 @@ final class ScreenDrawingConductor {
             // swaps it in when it arrives. Meanwhile the symbol shows, or an
             // empty picture spot so the box already has its picture layout.
             var pictureWordToDraw: String?
+            // Its picture is already being drawn ahead (a storyboard named
+            // it): an empty picture spot now, the picture when it arrives.
+            let prefetchedPictureWord = iconWord
+                .map { ScreenDrawingDrawnPictureRules.normalizedName($0) }
+                .flatMap { pictureWordsBeingPrefetched.contains($0) ? $0 : nil }
+            if let prefetchedPictureWord, boxStyle != .diamond, iconSymbolName == nil {
+                iconSymbolName = ScreenDrawingPictureReference.pendingDrawnPrefix + prefetchedPictureWord
+            }
             if let iconWord, boxStyle != .diamond, shouldAskModelToDrawPicture(forIconWord: iconWord, currentStoredName: iconSymbolName) {
                 pictureWordToDraw = iconWord
                 if iconSymbolName == nil {
@@ -1875,6 +1988,9 @@ final class ScreenDrawingConductor {
                 look: ScreenDrawingBoardPictureLook.named(lookWord) ?? .normal
             )
             boardBoxShapesByName[name] = boxShape
+            if let prefetchedPictureWord, boxStyle != .diamond {
+                boxesWaitingForPrefetchedPicture[prefetchedPictureWord, default: []].append((name, boxShape))
+            }
             if let pictureWordToDraw {
                 askModelToDrawPicture(forIconWord: pictureWordToDraw, boxName: name, boxShape: boxShape)
             }
@@ -1957,7 +2073,7 @@ final class ScreenDrawingConductor {
             // They are about the real screen; the board is Clicky's own.
             print("✏️ Screen drawing: zoom or callout on a board was skipped (use endBoard() first)")
             return nil
-        case .board, .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
+        case .board, .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen, .dimEarlierNotes, .thinkingPause,
              .waitForUser, .finishWalkthrough, .endBoard, .boardTie, .boardPage, .boardChange,
              .boardQuestion, .boardCameraPush, .boardCameraPullBack, .pictureStart, .pictureLayer, .pictureEnd:
             return nil

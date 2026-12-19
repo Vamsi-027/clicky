@@ -185,10 +185,17 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
     /// Words at x, y (their top-left, or top center/right with align:) in
     /// any font and size.
     case styledText(x: CGFloat, y: CGFloat, text: String, style: ScreenDrawingTextStyle)
+    /// Storyboard beats: as the next line starts, the notes, points and
+    /// rings of earlier beats on the board dim to 40%, so the new beat's
+    /// marks stand out (one lit thing at a time).
+    case dimEarlierNotes
+    /// A moment to think (a storyboard's predict beat): the next spoken
+    /// line waits this many extra seconds, 1 to 6.
+    case thinkingPause(seconds: Double)
 
     var isMark: Bool {
         switch self {
-        case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
+        case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen, .dimEarlierNotes, .thinkingPause,
              .waitForUser, .finishWalkthrough, .endBoard, .boardQuestion, .boardCameraPush, .boardCameraPullBack,
              .pictureStart, .pictureLayer, .pictureEnd:
             return false
@@ -895,6 +902,14 @@ nonisolated enum ScreenDrawingLineParser {
             }
             guard let inkColor = ScreenDrawingInkColor.named(textArguments[1]) else { return nil }
             return .recolorMark(markIdentifier: textArguments[0], inkColor: inkColor)
+
+        case "dimearliernotes", "dimearlier", "dimnotes", "settle":
+            return .dimEarlierNotes
+
+        case "pause", "thinkpause", "thinkingpause", "think":
+            // pause(3): a few seconds to think before the next line.
+            let pauseSeconds = arguments.first?.numberValue ?? 3
+            return .thinkingPause(seconds: min(6, max(1, pauseSeconds)))
 
         case "erase", "remove", "undraw":
             // erase("save") erases one mark; erase() erases everything.
