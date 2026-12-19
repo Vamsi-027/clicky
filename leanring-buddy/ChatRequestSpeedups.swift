@@ -19,14 +19,41 @@ import Foundation
 
 // MARK: - Thinking settings
 
+/// How much thinking a request asks for.
+nonisolated enum ChatRequestThinking: Sendable {
+    /// The lowest setting every current model takes (OpenAI "low").
+    case usual
+    /// The least the model takes (OpenAI "none"), for Do it for me in the
+    /// Fast pace: each step is a small choice ("click the next target"),
+    /// and reasoning tokens are paid in waiting on every click. Open Voice
+    /// Cursor's Quick mode drives with effort none on gpt-6.1-terra.
+    case least
+}
+
 /// Which thinking setting to send for a model, and which models turned it
 /// down (so the next question doesn't fail and retry again).
 nonisolated enum ChatModelThinkingSettings {
 
     /// OpenAI's lowest reasoning effort that every current reasoning model
-    /// accepts. GPT-6.x rejects "none" and "minimal" and OpenAI's own
-    /// migration guide says to send "low" instead; their default is higher.
+    /// accepts. Some GPT-6.x models (Sol) reject "none" and "minimal" and
+    /// OpenAI's own migration guide says to send "low" instead; their
+    /// default is higher. Terra takes "none" (see `openAILeastReasoningEffort`).
     static let openAIReasoningEffort = "low"
+
+    /// OpenAI's "no reasoning" effort, sent for `ChatRequestThinking.least`.
+    /// Not every model takes it; one that answers 400 gets "low" instead
+    /// for the rest of this launch.
+    static let openAILeastReasoningEffort = "none"
+
+    /// The effort to send for a request.
+    static func openAIReasoningEffort(for thinking: ChatRequestThinking, model modelIdentifier: String) -> String {
+        switch thinking {
+        case .usual:
+            return openAIReasoningEffort
+        case .least:
+            return modelRejectsLeastReasoningEffort(modelIdentifier) ? openAIReasoningEffort : openAILeastReasoningEffort
+        }
+    }
 
     /// Gemini's fastest thinking setting for a model, or nil to leave the
     /// model's default alone. Ported from Freefall's
@@ -92,6 +119,22 @@ nonisolated enum ChatModelThinkingSettings {
     static func rememberModelRejectsThinkingSetting(_ modelIdentifier: String) {
         modelsThatRejectThinkingSettingLock.lock()
         modelsThatRejectThinkingSetting.insert(modelIdentifier)
+        modelsThatRejectThinkingSettingLock.unlock()
+    }
+
+    // Models that answered 400 to effort "none" during this launch (they
+    // still take "low").
+    nonisolated(unsafe) private static var modelsThatRejectLeastReasoningEffort: Set<String> = []
+
+    static func modelRejectsLeastReasoningEffort(_ modelIdentifier: String) -> Bool {
+        modelsThatRejectThinkingSettingLock.lock()
+        defer { modelsThatRejectThinkingSettingLock.unlock() }
+        return modelsThatRejectLeastReasoningEffort.contains(modelIdentifier)
+    }
+
+    static func rememberModelRejectsLeastReasoningEffort(_ modelIdentifier: String) {
+        modelsThatRejectThinkingSettingLock.lock()
+        modelsThatRejectLeastReasoningEffort.insert(modelIdentifier)
         modelsThatRejectThinkingSettingLock.unlock()
     }
 }

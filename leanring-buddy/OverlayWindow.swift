@@ -464,8 +464,12 @@ struct BlueCursorView: View {
         let distance = hypot(deltaX, deltaY)
 
         // Flight duration scales with distance: short hops are quick, long
-        // flights are more dramatic. Clamped to 0.6s–1.4s.
-        let flightDurationSeconds = min(max(distance / 800.0, 0.6), 1.4)
+        // flights are more dramatic. Clamped to 0.6s–1.4s. While Clicky
+        // does a task for the user in the Fast pace, flights are short hops
+        // (0.12s–0.25s) so the click isn't kept waiting.
+        let flightDurationSeconds = companionManager.isComputerActionCursorFlightFast
+            ? CursorFlightTiming.fastFlightDurationInSeconds(distanceInPoints: Double(distance))
+            : CursorFlightTiming.normalFlightDurationInSeconds(distanceInPoints: Double(distance))
         let frameInterval: Double = 1.0 / 60.0
         let totalFrames = Int(flightDurationSeconds / frameInterval)
         var currentFrame = 0

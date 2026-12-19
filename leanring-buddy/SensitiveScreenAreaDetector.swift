@@ -94,6 +94,53 @@ nonisolated enum SensitiveScreenAreaDetector {
     private static func findSensitiveTextAreas(
         onOneDisplay recognitionInput: SensitiveTextRecognitionInput
     ) -> [SensitiveScreenArea] {
+        let wholeDisplayInPoints = CGRect(origin: .zero, size: recognitionInput.displaySizeInPoints)
+        let textReading = readText(onOneDisplay: recognitionInput, insideRegionInDisplayPoints: wholeDisplayInPoints)
+        return textReading.patternMatchAreas + valueNextToSecretLabelAreas(
+            in: textReading.recognizedTextLines,
+            displayIndex: recognitionInput.displayIndex
+        )
+    }
+
+    /// Reads the text inside one region of a display (the whole display,
+    /// or a band that changed since the last look, see SensitiveTextReuse.swift)
+    /// and finds the pieces matching the secret patterns. Frames are in
+    /// whole-display points either way. Call from a background task.
+    static func readText(
+        onOneDisplay recognitionInput: SensitiveTextRecognitionInput,
+        insideRegionInDisplayPoints regionInDisplayPoints: CGRect
+    ) -> SensitiveTextReading {
+        let displaySize = recognitionInput.displaySizeInPoints
+        let displayImage = recognitionInput.displayImage
+        guard displaySize.width > 0, displaySize.height > 0 else {
+            return SensitiveTextReading(patternMatchAreas: [], recognizedTextLines: [])
+        }
+
+        // Crop the screenshot to the region (in its own pixels). The whole
+        // display is read without cropping.
+        let pixelsPerPointHorizontally = CGFloat(displayImage.width) / displaySize.width
+        let pixelsPerPointVertically = CGFloat(displayImage.height) / displaySize.height
+        let regionInPixels = CGRect(
+            x: regionInDisplayPoints.minX * pixelsPerPointHorizontally,
+            y: regionInDisplayPoints.minY * pixelsPerPointVertically,
+            width: regionInDisplayPoints.width * pixelsPerPointHorizontally,
+            height: regionInDisplayPoints.height * pixelsPerPointVertically
+        ).integral.intersection(CGRect(x: 0, y: 0, width: displayImage.width, height: displayImage.height))
+        guard !regionInPixels.isEmpty else {
+            return SensitiveTextReading(patternMatchAreas: [], recognizedTextLines: [])
+        }
+        let isWholeImage = regionInPixels.width >= CGFloat(displayImage.width) && regionInPixels.height >= CGFloat(displayImage.height)
+        guard let imageToRead = isWholeImage ? displayImage : displayImage.cropping(to: regionInPixels) else {
+            return SensitiveTextReading(patternMatchAreas: [], recognizedTextLines: [])
+        }
+        // Where the read picture sits on the display, in points.
+        let readRegionInDisplayPoints = CGRect(
+            x: regionInPixels.minX / pixelsPerPointHorizontally,
+            y: regionInPixels.minY / pixelsPerPointVertically,
+            width: regionInPixels.width / pixelsPerPointHorizontally,
+            height: regionInPixels.height / pixelsPerPointVertically
+        )
+
         let textRecognitionRequest = VNRecognizeTextRequest()
         // Accurate mode reads long keys and card numbers character by
         // character far better than fast mode. Language correction is off:
@@ -101,25 +148,24 @@ nonisolated enum SensitiveScreenAreaDetector {
         textRecognitionRequest.recognitionLevel = .accurate
         textRecognitionRequest.usesLanguageCorrection = false
 
-        let imageRequestHandler = VNImageRequestHandler(cgImage: recognitionInput.displayImage, options: [:])
+        let imageRequestHandler = VNImageRequestHandler(cgImage: imageToRead, options: [:])
         do {
             try imageRequestHandler.perform([textRecognitionRequest])
         } catch {
             print("⚠️ Auto-hide: text recognition failed on display \(recognitionInput.displayIndex + 1): \(error)")
-            return []
+            return SensitiveTextReading(patternMatchAreas: [], recognizedTextLines: [])
         }
 
-        let displaySize = recognitionInput.displaySizeInPoints
         func frameInDisplayPoints(fromNormalizedBoxBottomLeftOrigin normalizedBoxBottomLeftOrigin: CGRect) -> CGRect {
             CGRect(
-                x: normalizedBoxBottomLeftOrigin.minX * displaySize.width,
-                y: (1 - normalizedBoxBottomLeftOrigin.maxY) * displaySize.height,
-                width: normalizedBoxBottomLeftOrigin.width * displaySize.width,
-                height: normalizedBoxBottomLeftOrigin.height * displaySize.height
+                x: readRegionInDisplayPoints.minX + normalizedBoxBottomLeftOrigin.minX * readRegionInDisplayPoints.width,
+                y: readRegionInDisplayPoints.minY + (1 - normalizedBoxBottomLeftOrigin.maxY) * readRegionInDisplayPoints.height,
+                width: normalizedBoxBottomLeftOrigin.width * readRegionInDisplayPoints.width,
+                height: normalizedBoxBottomLeftOrigin.height * readRegionInDisplayPoints.height
             ).insetBy(dx: -paddingAroundHiddenTextInPoints, dy: -paddingAroundHiddenTextInPoints)
         }
 
-        var sensitiveTextAreas: [SensitiveScreenArea] = []
+        var patternMatchAreas: [SensitiveScreenArea] = []
         var recognizedTextLines: [RecognizedTextLine] = []
         for textObservation in textRecognitionRequest.results ?? [] {
             guard let recognizedText = textObservation.topCandidates(1).first else { continue }
@@ -135,30 +181,43 @@ nonisolated enum SensitiveScreenAreaDetector {
                 let normalizedBoxBottomLeftOrigin = (try? recognizedText.boundingBox(for: sensitiveTextMatch.matchedRange))?.boundingBox
                     ?? textObservation.boundingBox
 
-                sensitiveTextAreas.append(SensitiveScreenArea(
+                patternMatchAreas.append(SensitiveScreenArea(
                     kind: sensitiveTextMatch.kind,
                     displayIndex: recognitionInput.displayIndex,
                     frameInDisplayPointsTopLeftOrigin: frameInDisplayPoints(fromNormalizedBoxBottomLeftOrigin: normalizedBoxBottomLeftOrigin)
                 ))
             }
         }
+        return SensitiveTextReading(patternMatchAreas: patternMatchAreas, recognizedTextLines: recognizedTextLines)
+    }
 
-        // Password managers and settings pages show a revealed password as
-        // its own piece of text beside or under a "Password" label, with no
-        // "password:" on the same line, so the line patterns miss it.
-        for valueLineIndex in SecretLabelLayoutFinder.indicesOfValuesNextToSecretLabels(in: recognizedTextLines) {
-            sensitiveTextAreas.append(SensitiveScreenArea(
+    /// Password managers and settings pages show a revealed password as
+    /// its own piece of text beside or under a "Password" label, with no
+    /// "password:" on the same line, so the line patterns miss it.
+    static func valueNextToSecretLabelAreas(
+        in recognizedTextLines: [RecognizedTextLine],
+        displayIndex: Int
+    ) -> [SensitiveScreenArea] {
+        SecretLabelLayoutFinder.indicesOfValuesNextToSecretLabels(in: recognizedTextLines).map { valueLineIndex in
+            SensitiveScreenArea(
                 kind: .valueNextToSecretLabel,
-                displayIndex: recognitionInput.displayIndex,
+                displayIndex: displayIndex,
                 frameInDisplayPointsTopLeftOrigin: recognizedTextLines[valueLineIndex].frameInDisplayPointsTopLeftOrigin
-            ))
+            )
         }
-        return sensitiveTextAreas
     }
 }
 
+/// What text recognition found in one region: the pieces matching the
+/// secret patterns, and every line read (for the label layout rule and
+/// for reusing the reading on the next look).
+nonisolated struct SensitiveTextReading: Sendable {
+    let patternMatchAreas: [SensitiveScreenArea]
+    let recognizedTextLines: [RecognizedTextLine]
+}
+
 /// One piece of text Vision read, with where it is on the display.
-nonisolated struct RecognizedTextLine {
+nonisolated struct RecognizedTextLine: Equatable, Sendable {
     let text: String
     let frameInDisplayPointsTopLeftOrigin: CGRect
 }
