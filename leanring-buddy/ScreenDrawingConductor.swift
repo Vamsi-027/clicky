@@ -374,14 +374,35 @@ final class ScreenDrawingConductor {
             scheduleMarks(marksBeforeFirstSpokenLine, startingAt: Date(), spacingInSeconds: 0.45)
             marksBeforeFirstSpokenLine.removeAll()
         }
-        // A last scrollTo(n) with no words after it: play it after the voice.
+        // A last scrollTo(n), page() or recap(...) with no words after it:
+        // play it once the last line has been spoken and its drawing is
+        // done. The last line's voice is often still queued behind earlier
+        // lines here, so this waits for it to be scheduled first; turning
+        // the page right away would erase only what is already drawn, and
+        // the pictures of the lines still to come would land on the new page.
         if !marksWaitingForNewPageSectionLine.isEmpty {
-            let lastSpokenLineEndDate = spokenLineBeats.last.flatMap { spokenLineBeat in
-                spokenLineBeat.playbackStartDate?.addingTimeInterval(spokenLineBeat.playbackDurationInSeconds)
-            } ?? Date()
-            scheduleMarks(marksWaitingForNewPageSectionLine, startingAt: max(Date(), lastSpokenLineEndDate), spacingInSeconds: 0.45)
+            let trailingPageSectionMarks = marksWaitingForNewPageSectionLine
             marksWaitingForNewPageSectionLine.removeAll()
             isNewPageSectionWaitingForSpokenLine = false
+            let lastSpokenLineBeat = spokenLineBeats.last
+            let trailingPageSectionTask = Task { [weak self] in
+                let waitingStartDate = Date()
+                while let lastSpokenLineBeat, lastSpokenLineBeat.playbackStartDate == nil {
+                    guard !Task.isCancelled else { return }
+                    // Speech that never starts (it failed) shouldn't hold the page forever.
+                    if Date().timeIntervalSince(waitingStartDate) > Self.trailingPageSectionLongestWaitInSeconds { break }
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                guard !Task.isCancelled, let self else { return }
+                let trailingPageSectionStartDate = Self.trailingPageSectionStartDate(
+                    lastLinePlaybackStartDate: lastSpokenLineBeat?.playbackStartDate,
+                    lastLinePlaybackDurationInSeconds: lastSpokenLineBeat?.playbackDurationInSeconds ?? 0,
+                    lastLineDrawingEndDate: lastSpokenLineBeat?.nextLateMarkStartDate ?? .distantPast,
+                    now: Date()
+                )
+                self.scheduleMarks(trailingPageSectionMarks, startingAt: trailingPageSectionStartDate, spacingInSeconds: 0.45)
+            }
+            scheduledStepTasks.append(trailingPageSectionTask)
         }
 
         // Anything said before the block was already pushed; this speaks
@@ -1011,6 +1032,29 @@ final class ScreenDrawingConductor {
     /// Silence before a whiteboard line: whatever the previous line's
     /// drawing still needs once its words end, plus a short breath so the
     /// picture can land, at most 3 s.
+    /// How long a trailing page turn waits for the last line's voice to be
+    /// scheduled before it goes ahead anyway.
+    nonisolated static let trailingPageSectionLongestWaitInSeconds: TimeInterval = 60
+
+    /// When a page turn with no words after it (a last `recap(...)`,
+    /// `page()` or `scrollTo(n)`) starts: after the last line has been
+    /// spoken and its drawing is done, plus a short breath, and never in
+    /// the past.
+    nonisolated static func trailingPageSectionStartDate(
+        lastLinePlaybackStartDate: Date?,
+        lastLinePlaybackDurationInSeconds: TimeInterval,
+        lastLineDrawingEndDate: Date,
+        now: Date
+    ) -> Date {
+        guard let lastLinePlaybackStartDate else { return now }
+        let lastLineSpeakingEndDate = lastLinePlaybackStartDate.addingTimeInterval(lastLinePlaybackDurationInSeconds)
+        let lastLineFinishedDate = max(lastLineSpeakingEndDate, lastLineDrawingEndDate)
+        return max(now, lastLineFinishedDate.addingTimeInterval(trailingPageSectionBreathInSeconds))
+    }
+
+    /// The breath between the last line and a trailing page turn.
+    nonisolated static let trailingPageSectionBreathInSeconds: TimeInterval = 0.45
+
     nonisolated static func pauseBeforeNextBoardLine(previousLineDrawingSeconds: TimeInterval, previousLineSpeakingSeconds: TimeInterval) -> TimeInterval {
         let breathInSeconds: TimeInterval = 0.45
         let drawingStillNeededInSeconds = max(0, previousLineDrawingSeconds - previousLineSpeakingSeconds)

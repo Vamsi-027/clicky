@@ -102,4 +102,47 @@ struct ScreenDrawingExplainerPacingTests {
         // Kept inside the board side to side.
         #expect(noteTopCenter.x == 100)
     }
+
+    // MARK: - A last page turn with no words after it
+
+    @Test func trailingRecapWaitsForTheLastLineAndItsDrawing() {
+        let now = Date(timeIntervalSinceReferenceDate: 1_000)
+        // The last line starts in 10 s and takes 4 s; its drawing ends at 16 s.
+        let startDate = ScreenDrawingConductor.trailingPageSectionStartDate(
+            lastLinePlaybackStartDate: now.addingTimeInterval(10),
+            lastLinePlaybackDurationInSeconds: 4,
+            lastLineDrawingEndDate: now.addingTimeInterval(16),
+            now: now
+        )
+        #expect(abs(startDate.timeIntervalSince(now) - (16 + ScreenDrawingConductor.trailingPageSectionBreathInSeconds)) < 0.001)
+    }
+
+    @Test func trailingRecapAfterTheVoiceWhenTheDrawingEndedFirst() {
+        let now = Date(timeIntervalSinceReferenceDate: 1_000)
+        let startDate = ScreenDrawingConductor.trailingPageSectionStartDate(
+            lastLinePlaybackStartDate: now.addingTimeInterval(2),
+            lastLinePlaybackDurationInSeconds: 5,
+            lastLineDrawingEndDate: now.addingTimeInterval(3),
+            now: now
+        )
+        #expect(abs(startDate.timeIntervalSince(now) - (7 + ScreenDrawingConductor.trailingPageSectionBreathInSeconds)) < 0.001)
+    }
+
+    @Test func trailingRecapNeverStartsInThePast() {
+        let now = Date(timeIntervalSinceReferenceDate: 1_000)
+        let longAgo = ScreenDrawingConductor.trailingPageSectionStartDate(
+            lastLinePlaybackStartDate: now.addingTimeInterval(-30),
+            lastLinePlaybackDurationInSeconds: 3,
+            lastLineDrawingEndDate: .distantPast,
+            now: now
+        )
+        #expect(longAgo == now)
+        let noLine = ScreenDrawingConductor.trailingPageSectionStartDate(
+            lastLinePlaybackStartDate: nil,
+            lastLinePlaybackDurationInSeconds: 0,
+            lastLineDrawingEndDate: .distantPast,
+            now: now
+        )
+        #expect(noLine == now)
+    }
 }
