@@ -617,6 +617,9 @@ final class ScreenDrawingConductor {
             placedMark.customInkColor = .navy
         }
         placedMark.markIdentifier = markOptions.markIdentifier
+        if case .boardNote = command {
+            placedMark.markIdentifier = ScreenDrawingBoardCaptionStrip.markIdentifier
+        }
         if let activeBoardLayout, Self.movesWithBoardCamera(placedShape) {
             placedMark.boardContentFrame = activeBoardLayout.drawingAreaFrame
             placedMark.slidesInWithPageTurn = boardPageNumber > 1
@@ -2021,16 +2024,21 @@ final class ScreenDrawingConductor {
             return boardMarkWithCursorBeside(.boxGlow(rect: focusedBox.frame), boxFrame: focusedBox.frame)
         case .boardNote(let name, let text):
             guard let annotatedBox = boardBoxFrame(named: name) else { return nil }
-            var noteStyle = ScreenDrawingTextStyle()
-            noteStyle.alignment = .center
-            noteStyle.size = Self.boardNoteFontSizeInPoints(pointsPerUnit: boardLayout.pointsPerUnit)
-            let noteSize = ScreenDrawingStyledTextLayout.estimatedSize(of: text, style: noteStyle)
-            let noteTopCenter = Self.boardNoteTopCenter(
-                besideBoxFrame: annotatedBox.frame,
-                noteSize: noteSize,
-                drawingAreaFrame: boardLayout.drawingAreaFrame
+            // A caption in the strip under the drawing, not words squeezed
+            // under the picture (they ran into links and other pictures);
+            // the cursor still goes to the picture it's about, and the
+            // next caption fades this one (see `placeAndAddMark`).
+            var captionStyle = ScreenDrawingTextStyle()
+            captionStyle.alignment = .center
+            captionStyle.fontName = ScreenDrawingBoardTheme.captionFontName
+            captionStyle.size = ScreenDrawingBoardCaptionStrip.fontSizeInPoints(pointsPerUnit: boardLayout.pointsPerUnit)
+            let captionText = ScreenDrawingStoryboardText.limitedToWordCount(text, maximumWordCount: ScreenDrawingBoardCaptionStrip.maximumWordCount)
+            let captionSize = ScreenDrawingStyledTextLayout.estimatedSize(of: captionText, style: captionStyle)
+            let captionTopCenter = ScreenDrawingBoardCaptionStrip.captionTopCenter(
+                captionStripFrame: boardLayout.captionStripFrame,
+                captionHeightInPoints: captionSize.height
             )
-            return boardMarkWithCursorBeside(.styledText(origin: noteTopCenter, text: text, style: noteStyle), boxFrame: annotatedBox.frame)
+            return boardMarkWithCursorBeside(.styledText(origin: captionTopCenter, text: captionText, style: captionStyle), boxFrame: annotatedBox.frame)
         case .boardPoint(let name, let label):
             guard let pointedBox = boardBoxFrame(named: name) else { return nil }
             // Not riding along: the cursor flies there first, with its
