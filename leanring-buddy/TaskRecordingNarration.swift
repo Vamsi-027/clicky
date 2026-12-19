@@ -95,7 +95,10 @@ final class TaskRecordingNarrationListener {
     var onNoteHeard: ((String) -> Void)?
 
     private let transcriptionProvider: any BuddyTranscriptionProvider
-    private let audioEngine = AVAudioEngine()
+    /// Made fresh each time listening starts, for the same reason as
+    /// `BuddyDictationManager.audioEngine`: an old engine's microphone
+    /// format goes stale when the input changes, and the tap then crashes.
+    private var audioEngine = AVAudioEngine()
     private let audioRouting = TaskRecordingNarrationAudioRouting()
     private var currentSentence: HeardSentence?
     private var pauseCheckTask: Task<Void, Never>?
@@ -111,9 +114,15 @@ final class TaskRecordingNarrationListener {
         isListening = true
         try await startNextSentence()
 
+        audioEngine.stop()
+        audioEngine.inputNode.removeTap(onBus: 0)
+        audioEngine = AVAudioEngine()
         let inputNode = audioEngine.inputNode
-        let inputFormat = inputNode.outputFormat(forBus: 0)
-        inputNode.removeTap(onBus: 0)
+        let inputFormat = inputNode.inputFormat(forBus: 0)
+        guard MicrophoneInputFormatCheck.isUsable(sampleRate: inputFormat.sampleRate, channelCount: inputFormat.channelCount) else {
+            stopListening()
+            throw MicrophoneInputFormatCheck.NoUsableMicrophoneError()
+        }
         let audioRouting = self.audioRouting
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { audioBuffer, _ in
             audioRouting.appendAudioBuffer(audioBuffer)

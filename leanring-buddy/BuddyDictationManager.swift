@@ -92,7 +92,12 @@ final class BuddyDictationManager: NSObject, ObservableObject {
 
     // Shared with the always-on listener while teaching a task.
     let transcriptionProvider: any BuddyTranscriptionProvider
-    private let audioEngine = AVAudioEngine()
+    /// Made fresh for every session (`makeFreshAudioEngineForCurrentMicrophone`):
+    /// an engine kept from before remembers the microphone format it first
+    /// saw, and when the input changes (AirPods connect and record at
+    /// 24 kHz, or disconnect) installing a tap with that old format throws
+    /// "Failed to create tap due to format mismatch" and crashes the app.
+    private var audioEngine = AVAudioEngine()
     private var activeTranscriptionSession: (any BuddyStreamingTranscriptionSession)?
     private var activeStartSource: BuddyDictationStartSource?
     private var draftCallbacks: BuddyDictationDraftCallbacks?
@@ -319,10 +324,17 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         self.activeTranscriptionSession = activeTranscriptionSession
         print("🎙️ BuddyDictationManager: provider ready, starting audio engine")
 
+        audioEngine.stop()
+        audioEngine.inputNode.removeTap(onBus: 0)
+        audioEngine = AVAudioEngine()
         let inputNode = audioEngine.inputNode
-        let inputFormat = inputNode.outputFormat(forBus: 0)
+        // The microphone's current hardware format, read from a fresh engine.
+        let inputFormat = inputNode.inputFormat(forBus: 0)
+        guard MicrophoneInputFormatCheck.isUsable(sampleRate: inputFormat.sampleRate, channelCount: inputFormat.channelCount) else {
+            throw MicrophoneInputFormatCheck.NoUsableMicrophoneError()
+        }
+        print("🎙️ BuddyDictationManager: microphone \(Int(inputFormat.sampleRate)) Hz, \(inputFormat.channelCount) channel(s)")
 
-        inputNode.removeTap(onBus: 0)
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
             self?.activeTranscriptionSession?.appendAudioBuffer(buffer)
             self?.updateAudioPowerLevel(from: buffer)
@@ -591,5 +603,18 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         }
 
         return fallback
+    }
+}
+
+/// Whether a microphone format can take a tap. With no microphone (or one
+/// that just disappeared) AVAudioEngine reports 0 Hz or 0 channels, and a
+/// tap with that format crashes instead of failing.
+nonisolated enum MicrophoneInputFormatCheck {
+    static func isUsable(sampleRate: Double, channelCount: AVAudioChannelCount) -> Bool {
+        sampleRate > 0 && channelCount > 0
+    }
+
+    struct NoUsableMicrophoneError: LocalizedError {
+        var errorDescription: String? { "no microphone is available right now. check your sound input and try again." }
     }
 }
