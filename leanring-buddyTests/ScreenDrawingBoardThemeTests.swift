@@ -2,9 +2,10 @@
 //  ScreenDrawingBoardThemeTests.swift
 //  leanring-buddyTests
 //
-//  Checks the math-video look of whiteboard explainers: the dark theme is
-//  the default, ink names use the board's palette, board lines are crisp
-//  shapes, and notes become captions in a strip under the drawing.
+//  Checks the looks of whiteboard explainers: storybook watercolor is the
+//  default, ink names use the board's palette, the dark look's lines are
+//  crisp shapes, pictures get a stable color bloom in storybook, and notes
+//  become captions in a strip under the drawing.
 //
 
 import CoreGraphics
@@ -18,20 +19,49 @@ struct ScreenDrawingBoardThemeTests {
 
     // MARK: - Theme
 
-    @Test func darkIsTheDefaultLook() {
+    @Test func storybookIsTheDefaultLook() {
         let savedValue = UserDefaults.standard.string(forKey: ScreenDrawingBoardStyle.userDefaultsKey)
         defer { UserDefaults.standard.set(savedValue, forKey: ScreenDrawingBoardStyle.userDefaultsKey) }
 
         UserDefaults.standard.removeObject(forKey: ScreenDrawingBoardStyle.userDefaultsKey)
-        #expect(ScreenDrawingBoardStyle.current == .dark)
+        #expect(ScreenDrawingBoardStyle.current == .storybook)
         UserDefaults.standard.set("light", forKey: ScreenDrawingBoardStyle.userDefaultsKey)
         #expect(ScreenDrawingBoardStyle.current == .light)
-        UserDefaults.standard.set("something else", forKey: ScreenDrawingBoardStyle.userDefaultsKey)
+        UserDefaults.standard.set("dark", forKey: ScreenDrawingBoardStyle.userDefaultsKey)
         #expect(ScreenDrawingBoardStyle.current == .dark)
+        UserDefaults.standard.set("something else", forKey: ScreenDrawingBoardStyle.userDefaultsKey)
+        #expect(ScreenDrawingBoardStyle.current == .storybook)
     }
 
-    @Test func everyInkHasAColorInBothLooks() {
+    @Test func storybookIsSoftWatercolorAndDarkIsCrisp() {
+        #expect(ScreenDrawingBoardTheme.storybook.usesCrispLines == false)
+        #expect(ScreenDrawingBoardTheme.storybook.paintsWatercolorWashUnderLines)
+        #expect(ScreenDrawingBoardTheme.storybook.fontDesign == .rounded)
+        #expect(ScreenDrawingBoardTheme.dark.usesCrispLines)
+        #expect(ScreenDrawingBoardTheme.dark.paintsWatercolorWashUnderLines == false)
+    }
+
+    @Test func pictureBloomsAreStablePerNameAndOnlyInStorybook() {
+        let sunBloom = ScreenDrawingBoardTheme.storybook.pictureBloomHex(forPictureNamed: "sun")
+        #expect(sunBloom != nil)
+        #expect(ScreenDrawingBoardTheme.storybook.pictureBloomHex(forPictureNamed: "Sun") == sunBloom)
+        #expect(ScreenDrawingBoardTheme.storybook.pictureBloomHexes.contains(sunBloom ?? ""))
+        #expect(ScreenDrawingBoardTheme.dark.pictureBloomHex(forPictureNamed: "sun") == nil)
+        #expect(ScreenDrawingBoardTheme.light.pictureBloomHex(forPictureNamed: "sun") == nil)
+    }
+
+    @Test func captionsUseTheLooksFace() {
+        let savedValue = UserDefaults.standard.string(forKey: ScreenDrawingBoardStyle.userDefaultsKey)
+        defer { UserDefaults.standard.set(savedValue, forKey: ScreenDrawingBoardStyle.userDefaultsKey) }
+        UserDefaults.standard.removeObject(forKey: ScreenDrawingBoardStyle.userDefaultsKey)
+        #expect(ScreenDrawingBoardTheme.captionFontName == "rounded")
+        UserDefaults.standard.set("dark", forKey: ScreenDrawingBoardStyle.userDefaultsKey)
+        #expect(ScreenDrawingBoardTheme.captionFontName == "serif")
+    }
+
+    @Test func everyInkHasAColorInEveryLook() {
         for inkColor in ScreenDrawingInkColor.allCases {
+            #expect(ScreenDrawingBoardTheme.storybook.inkHexByInkColor[inkColor] != nil)
             #expect(ScreenDrawingBoardTheme.dark.inkHexByInkColor[inkColor] != nil)
             #expect(ScreenDrawingBoardTheme.light.inkHexByInkColor[inkColor] != nil)
         }

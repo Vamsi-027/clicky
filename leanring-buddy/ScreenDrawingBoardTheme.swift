@@ -2,36 +2,49 @@
 //  ScreenDrawingBoardTheme.swift
 //  leanring-buddy
 //
-//  How whiteboard explainers look. The default is the "math video" look
-//  (like 3Blue1Brown's Manim videos): a near-black card, crisp serif words
-//  instead of handwriting, clean geometric lines with no hand-drawn
-//  wobble, Manim's calm palette for the inks, and one caption at a time in
-//  a strip at the bottom of the board instead of notes squeezed under
-//  pictures. The older white card stays available as `light` (also crisp).
+//  How whiteboard explainers look. The default is the storybook
+//  watercolor look Vamsi picked from the preview of eight styles: warm
+//  white paper, soft watercolor pictures and lines with a blurred wash
+//  under every stroke, a pale color bloom behind each picture, and gentle
+//  rounded words (the system rounded face) instead of handwriting. Notes
+//  are one caption at a time in a strip at the bottom of the card instead
+//  of words squeezed under pictures. Two other looks stay available
+//  through UserDefaults: `light` (the clean white card) and `dark` (a
+//  math-video look with crisp geometric lines).
 //
 
 import Foundation
 import SwiftUI
 
 /// Which look boards use. Stored in UserDefaults under
-/// `explainerBoardStyle` ("dark" or "light"); anything else is dark.
+/// `explainerBoardStyle` ("storybook", "light" or "dark"); anything else
+/// is storybook.
 nonisolated enum ScreenDrawingBoardStyle: String, Sendable {
-    case dark
+    case storybook
     case light
+    case dark
 
     static let userDefaultsKey = "explainerBoardStyle"
 
     static var current: ScreenDrawingBoardStyle {
         let storedValue = UserDefaults.standard.string(forKey: userDefaultsKey) ?? ""
-        return ScreenDrawingBoardStyle(rawValue: storedValue) ?? .dark
+        return ScreenDrawingBoardStyle(rawValue: storedValue) ?? .storybook
     }
+}
+
+/// The face every word on a board is set in.
+nonisolated enum ScreenDrawingBoardFontDesign: Sendable {
+    /// The system rounded face (SF Pro Rounded): soft and friendly.
+    case rounded
+    /// The system serif (New York), close to a math video's text.
+    case serif
 }
 
 nonisolated struct ScreenDrawingBoardTheme: Sendable {
     /// The card itself.
     let cardFillHex: String
-    /// A hairline around the card, so a dark card still has an edge on a
-    /// dark screen and a white one on a white screen.
+    /// A hairline around the card, so it still has an edge on a screen of
+    /// the same color.
     let cardEdgeHex: String
     let cardEdgeOpacity: Double
     let cardShadowOpacity: Double
@@ -47,9 +60,69 @@ nonisolated struct ScreenDrawingBoardTheme: Sendable {
     let linkLineHex: String
     /// The six ink names on a board, in this look's palette.
     let inkHexByInkColor: [ScreenDrawingInkColor: String]
+    let fontDesign: ScreenDrawingBoardFontDesign
+    /// Geometric lines (rounded rectangles instead of loops, straight
+    /// underlines, links with an arrow head) instead of the hand-drawn pen.
+    let usesCrispLines: Bool
+    /// Watercolor: a wide, blurred, see-through stroke of the same color
+    /// under every board line, so edges look soaked into the paper.
+    let paintsWatercolorWashUnderLines: Bool
+    /// Soft colors bloomed behind pictures (none = no bloom), picked per
+    /// picture by its name so neighbours differ but never change.
+    let pictureBloomHexes: [String]
 
-    /// Manim's palette (BLUE_C, RED_C, GREEN_C, YELLOW_C, PURPLE_C and an
-    /// orange) on a near-black card, with off-white words.
+    /// Storybook watercolor (the default): warm white paper, soft inks.
+    static let storybook = ScreenDrawingBoardTheme(
+        cardFillHex: "#FDFCF8",
+        cardEdgeHex: "#3B3A4A",
+        cardEdgeOpacity: 0.08,
+        cardShadowOpacity: 0.18,
+        primaryTextHex: "#3B3A4A",
+        secondaryTextHex: "#6B6A7A",
+        ruleHex: "#E4E1D8",
+        pictureInkHex: "#6F9BCB",
+        linkLineHex: "#F2B84B",
+        inkHexByInkColor: [
+            .blue: "#6F9BCB",
+            .red: "#E07A7A",
+            .green: "#7DB870",
+            .orange: "#F2A65A",
+            .purple: "#A98BD4",
+            .yellow: "#F2B84B"
+        ],
+        fontDesign: .rounded,
+        usesCrispLines: false,
+        paintsWatercolorWashUnderLines: true,
+        pictureBloomHexes: ["#CFE8FF", "#FFE7B8", "#D8F0CF", "#F6D5E0", "#E6DDF7"]
+    )
+
+    /// The clean white card.
+    static let light = ScreenDrawingBoardTheme(
+        cardFillHex: "#FFFFFF",
+        cardEdgeHex: "#0E1C36",
+        cardEdgeOpacity: 0.08,
+        cardShadowOpacity: 0.22,
+        primaryTextHex: "#0E1C36",
+        secondaryTextHex: "#56647A",
+        ruleHex: "#C9CED8",
+        pictureInkHex: "#22385E",
+        linkLineHex: "#F2A93B",
+        inkHexByInkColor: [
+            .blue: "#1F6FE0",
+            .red: "#D93025",
+            .green: "#1E8E3E",
+            .orange: "#C25B00",
+            .purple: "#7B3FD6",
+            .yellow: "#B88A00"
+        ],
+        fontDesign: .rounded,
+        usesCrispLines: false,
+        paintsWatercolorWashUnderLines: false,
+        pictureBloomHexes: []
+    )
+
+    /// Math video: Manim's palette (BLUE_C, RED_C, GREEN_C, YELLOW_C,
+    /// PURPLE_C and an orange) on a near-black card, serif words.
     static let dark = ScreenDrawingBoardTheme(
         cardFillHex: "#101317",
         cardEdgeHex: "#FFFFFF",
@@ -67,36 +140,21 @@ nonisolated struct ScreenDrawingBoardTheme: Sendable {
             .orange: "#FF862F",
             .purple: "#9A72AC",
             .yellow: "#F7D96F"
-        ]
-    )
-
-    /// The white card, with the same crisp words and lines.
-    static let light = ScreenDrawingBoardTheme(
-        cardFillHex: "#FFFFFF",
-        cardEdgeHex: "#0E1C36",
-        cardEdgeOpacity: 0.08,
-        cardShadowOpacity: 0.22,
-        primaryTextHex: "#0E1C36",
-        secondaryTextHex: "#56647A",
-        ruleHex: "#C9CED8",
-        pictureInkHex: "#22385E",
-        linkLineHex: "#6B778A",
-        inkHexByInkColor: [
-            .blue: "#1F6FE0",
-            .red: "#D93025",
-            .green: "#1E8E3E",
-            .orange: "#C25B00",
-            .purple: "#7B3FD6",
-            .yellow: "#B88A00"
-        ]
+        ],
+        fontDesign: .serif,
+        usesCrispLines: true,
+        paintsWatercolorWashUnderLines: false,
+        pictureBloomHexes: []
     )
 
     static var current: ScreenDrawingBoardTheme {
         switch ScreenDrawingBoardStyle.current {
-        case .dark:
-            return .dark
+        case .storybook:
+            return .storybook
         case .light:
             return .light
+        case .dark:
+            return .dark
         }
     }
 
@@ -104,15 +162,35 @@ nonisolated struct ScreenDrawingBoardTheme: Sendable {
         inkHexByInkColor[inkColor] ?? primaryTextHex
     }
 
-    /// Every word on a board: the system serif (New York), close to the
-    /// Computer Modern text of math videos, never the handwriting face.
+    /// The bloom color behind a picture named `pictureName`, or nil when
+    /// this look has none. The same name always gets the same color.
+    func pictureBloomHex(forPictureNamed pictureName: String) -> String? {
+        guard !pictureBloomHexes.isEmpty else { return nil }
+        let letterSum = pictureName.lowercased().unicodeScalars.reduce(0) { sum, scalar in sum + Int(scalar.value) }
+        return pictureBloomHexes[letterSum % pictureBloomHexes.count]
+    }
+
+    /// Every word on a board, in the current look's face; never the
+    /// handwriting face.
     static func font(size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        .system(size: size, weight: weight, design: .serif)
+        switch current.fontDesign {
+        case .rounded:
+            return .system(size: size, weight: weight, design: .rounded)
+        case .serif:
+            return .system(size: size, weight: weight, design: .serif)
+        }
     }
 
     /// The `font:` name board captions are set in (see
     /// `ScreenDrawingFontFamily`), so they match the rest of the board.
-    static let captionFontName = "serif"
+    static var captionFontName: String {
+        switch current.fontDesign {
+        case .rounded:
+            return "rounded"
+        case .serif:
+            return "serif"
+        }
+    }
 }
 
 // MARK: - Caption Strip

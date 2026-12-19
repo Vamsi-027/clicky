@@ -1745,9 +1745,32 @@ struct ScreenDrawingMarksView: View {
         // real screen, the card's own color, which leaves a neat gap
         // where lines cross.
         let casingColor: Color = isOnBoard ? Self.boardCardColor : .white.opacity(0.85)
-        let boardStrokePath = isOnBoard ? ScreenDrawingMarkPathBuilder.crispBoardStrokePath(for: viewShape) : nil
+        let boardTheme = ScreenDrawingBoardTheme.current
+        let boardStrokePath = (isOnBoard && boardTheme.usesCrispLines)
+            ? ScreenDrawingMarkPathBuilder.crispBoardStrokePath(for: viewShape)
+            : nil
         if let strokePath = boardStrokePath ?? ScreenDrawingMarkPathBuilder.strokePath(for: viewShape, wobbleSeed: wobbleSeed) {
             let revealedPath = strokePath.trimmedPath(from: 0, to: revealProgress)
+            let isHighlighterBand: Bool
+            if case .highlight = viewShape { isHighlighterBand = true } else { isHighlighterBand = false }
+            if isOnBoard, boardTheme.paintsWatercolorWashUnderLines, !isHighlighterBand {
+                // Storybook watercolor: a wide, blurred, see-through stroke
+                // of the same color under the line, so it looks soaked into
+                // the paper instead of printed on it.
+                var watercolorWashContext = graphicsContext
+                watercolorWashContext.addFilter(.blur(radius: 2.5))
+                let washColor: Color
+                if case .link = viewShape {
+                    washColor = Self.boardFlowLineColor
+                } else {
+                    washColor = penColor
+                }
+                watercolorWashContext.stroke(
+                    revealedPath,
+                    with: .color(washColor.opacity(0.28)),
+                    style: StrokeStyle(lineWidth: 9, lineCap: .round, lineJoin: .round)
+                )
+            }
             switch viewShape {
             case .highlight(let rect):
                 // A highlighter: a wide translucent band, no glow.
@@ -1757,12 +1780,10 @@ struct ScreenDrawingMarksView: View {
                     style: StrokeStyle(lineWidth: max(8, rect.height + 4), lineCap: .butt, lineJoin: .round)
                 )
             case .link:
-                // The explainer look: a line of short warm dashes, like
-                // light travelling, that keep flowing from the first box to
-                // the second while the drawing is up.
-                // In the math-video look the line is one calm solid stroke
-                // with a small arrow head (`crispBoardStrokePath`); motion
-                // comes from the flowing dots, not the line itself.
+                // One calm solid stroke in the look's link color (the dark
+                // math-video look adds a small arrow head through
+                // `crispBoardStrokePath`); motion comes from the flowing
+                // dots, not the line itself.
                 graphicsContext.stroke(
                     revealedPath,
                     with: .color(Self.boardFlowLineColor),
@@ -2539,6 +2560,22 @@ struct ScreenDrawingMarksView: View {
         let pictureProgress = pictureMorph == nil ? min(1, revealProgress / ScreenDrawingPictureBuild.pictureShareOfReveal) : 1
         let easedPictureProgress = ScreenDrawingSceneEasing.easeOut(pictureProgress)
         let popScale = CGFloat(0.7 + 0.3 * easedPictureProgress)
+
+        // Storybook watercolor: a pale, soft-edged color bloom behind the
+        // picture, painted in as the picture builds.
+        if pictureProgress > 0, let bloomHex = ScreenDrawingBoardTheme.current.pictureBloomHex(forPictureNamed: text) {
+            var bloomContext = graphicsContext
+            bloomContext.addFilter(.blur(radius: 6))
+            bloomContext.opacity *= 0.65 * min(1, pictureProgress * 1.4)
+            let bloomSize = pictureNodeParts.picture.width * 1.12 * popScale
+            let bloomRect = CGRect(
+                x: pictureNodeParts.picture.midX - bloomSize / 2,
+                y: pictureNodeParts.picture.midY - bloomSize * 0.46,
+                width: bloomSize,
+                height: bloomSize * 0.92
+            )
+            bloomContext.fill(Path(ellipseIn: bloomRect), with: .color(Color(hex: bloomHex)))
+        }
         var heroIllustrationName: String?
         if case .symbol(let pictureSymbolName) = ScreenDrawingPictureReference(storedName: symbolName) {
             heroIllustrationName = ScreenDrawingIllustrations.illustrationName(forSymbolName: pictureSymbolName)
