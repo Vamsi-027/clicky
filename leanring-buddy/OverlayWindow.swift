@@ -164,6 +164,21 @@ struct BlueCursorView: View {
     /// Only during the return flight can cursor movement cancel the animation.
     @State private var isReturningToCursor: Bool = false
 
+    /// The mood the cursor shows: pointing (sharp, eyes on the tip) while
+    /// it flies to or points at something, else what Clicky is doing.
+    private var cursorMoodToShow: ClickyCursorMood {
+        // A reaction (happy, unsure, startled, sorry) answers something
+        // that just happened, so it plays at once, even while the cursor
+        // is still out pointing; waiting for the fly-back made it late.
+        if let cursorReactionMood = companionManager.cursorReactionMood {
+            return cursorReactionMood
+        }
+        if buddyNavigationMode != .followingCursor {
+            return .pointing
+        }
+        return companionManager.cursorMood
+    }
+
     private let navigationPointerPhrases = [
         "right here",
         "this one",
@@ -229,25 +244,26 @@ struct BlueCursorView: View {
                     }
             }
 
-            // Blue triangle cursor — shown when idle or while TTS is playing (responding).
-            // All three states (triangle, waveform, pen loop) stay in the view tree
-            // permanently and cross-fade via opacity so SwiftUI doesn't remove/re-insert
-            // them (which caused a visible cursor "pop").
+            // Clicky's cursor: the blue triangle with eyes, showing how it
+            // feels (ClickyCursorMoods.swift). It stays on screen in every
+            // state: it turns an ear while listening and looks up curious
+            // while thinking, instead of swapping to a waveform or loader.
             //
             // During cursor following: a fast, critically damped spring, so it
             // tracks snappily without overshooting the mouse.
             // During navigation: NO implicit animation — the frame-by-frame bezier
             // timer controls position directly at 60fps for a smooth arc flight.
-            // A thin white edge and a small soft shadow keep it visible on
-            // blue, dark or busy screens, instead of a blue glow.
-            Triangle()
-                .fill(DS.Colors.overlayCursorBlue)
-                .overlay(Triangle().stroke(Color.white, lineWidth: 1.5))
-                .frame(width: 16, height: 16)
-                .rotationEffect(.degrees(triangleRotationDegrees))
-                .shadow(color: Color.black.opacity(0.3), radius: 2, x: 0, y: 1)
+            // The mood draws its own -35° tilt; while flying, the triangle
+            // turns to face the direction of travel, so the difference from
+            // rest is added here (and eases back over 0.3 s after landing).
+            ClickyCursorMoodView(
+                mood: cursorMoodToShow,
+                audioPowerLevel: companionManager.currentAudioPowerLevel,
+                isAnimating: buddyIsVisibleOnThisScreen && cursorOpacity > 0
+            )
+                .rotationEffect(.degrees(triangleRotationDegrees - ClickyCursorMoodPose.restingRotationDegrees))
                 .scaleEffect(buddyFlightScale)
-                .opacity(buddyIsVisibleOnThisScreen && (companionManager.voiceState == .idle || companionManager.voiceState == .responding) ? cursorOpacity : 0)
+                .opacity(buddyIsVisibleOnThisScreen ? cursorOpacity : 0)
                 .position(cursorPosition)
                 .animation(
                     buddyNavigationMode == .followingCursor
@@ -255,30 +271,10 @@ struct BlueCursorView: View {
                         : nil,
                     value: cursorPosition
                 )
-                .animation(.easeIn(duration: 0.25), value: companionManager.voiceState)
                 .animation(
                     buddyNavigationMode == .navigatingToTarget ? nil : .easeInOut(duration: 0.3),
                     value: triangleRotationDegrees
                 )
-
-            // Blue waveform — replaces the triangle while listening
-            BlueCursorWaveformView(audioPowerLevel: companionManager.currentAudioPowerLevel)
-                .opacity(buddyIsVisibleOnThisScreen && companionManager.voiceState == .listening ? cursorOpacity : 0)
-                .position(cursorPosition)
-                .animation(.spring(response: 0.2, dampingFraction: 1.0, blendDuration: 0), value: cursorPosition)
-                .animation(.easeIn(duration: 0.15), value: companionManager.voiceState)
-
-            // Pen loop — shown while the AI is processing (transcription + model + waiting for TTS).
-            // Stays in the tree like the other two states; its animation pauses while hidden.
-            ClickyPenLoopLoader(
-                loaderDiameter: 22,
-                drawsOnScreenWithCasing: true,
-                isThinking: buddyIsVisibleOnThisScreen && companionManager.voiceState == .processing
-            )
-                .opacity(buddyIsVisibleOnThisScreen && companionManager.voiceState == .processing ? cursorOpacity : 0)
-                .position(cursorPosition)
-                .animation(.spring(response: 0.2, dampingFraction: 1.0, blendDuration: 0), value: cursorPosition)
-                .animation(.easeIn(duration: 0.15), value: companionManager.voiceState)
 
         }
         .frame(width: screenFrame.width, height: screenFrame.height)
@@ -689,42 +685,6 @@ private struct ScreenHighlightTrailView: View {
             x: appKitPoint.x - screenFrame.minX,
             y: screenFrame.maxY - appKitPoint.y
         )
-    }
-}
-
-private struct BlueCursorWaveformView: View {
-    let audioPowerLevel: CGFloat
-
-    private let barCount = 5
-    private let listeningBarProfile: [CGFloat] = [0.4, 0.7, 1.0, 0.7, 0.4]
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 36.0)) { timelineContext in
-            HStack(alignment: .center, spacing: 2) {
-                ForEach(0..<barCount, id: \.self) { barIndex in
-                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(DS.Colors.overlayCursorBlue)
-                        .frame(
-                            width: 2,
-                            height: barHeight(
-                                for: barIndex,
-                                timelineDate: timelineContext.date
-                            )
-                        )
-                }
-            }
-            .shadow(color: Color.black.opacity(0.3), radius: 2, x: 0, y: 1)
-            .animation(.linear(duration: 0.08), value: audioPowerLevel)
-        }
-    }
-
-    private func barHeight(for barIndex: Int, timelineDate: Date) -> CGFloat {
-        let animationPhase = CGFloat(timelineDate.timeIntervalSinceReferenceDate * 3.6) + CGFloat(barIndex) * 0.35
-        let normalizedAudioPowerLevel = max(audioPowerLevel - 0.008, 0)
-        let easedAudioPowerLevel = pow(min(normalizedAudioPowerLevel * 2.85, 1), 0.76)
-        let reactiveHeight = easedAudioPowerLevel * 10 * listeningBarProfile[barIndex]
-        let idlePulse = (sin(animationPhase) + 1) / 2 * 1.5
-        return 3 + reactiveHeight + idlePulse
     }
 }
 

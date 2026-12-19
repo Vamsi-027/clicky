@@ -24,7 +24,34 @@ enum CompanionVoiceState {
 
 @MainActor
 final class CompanionManager: ObservableObject {
-    @Published private(set) var voiceState: CompanionVoiceState = .idle
+    @Published private(set) var voiceState: CompanionVoiceState = .idle {
+        didSet {
+            // A new press starts a new turn: drop a reaction still playing.
+            if voiceState == .listening {
+                cursorReactionMood = nil
+            }
+        }
+    }
+    /// A short reaction the cursor plays once (happy, unsure, startled,
+    /// sorry), then cleared; see `showCursorReaction`.
+    @Published private(set) var cursorReactionMood: ClickyCursorMood?
+    /// Do it for me is running, or a page is being read ahead for a tour.
+    @Published private(set) var isCursorWorkingInApps = false
+    private var isReadingPageAheadForCursorMood = false {
+        didSet { refreshCursorWorkingInApps() }
+    }
+    private var cursorReactionNumber = 0
+
+    /// The mood Clicky's cursor shows (ClickyCursorMoods.swift). The
+    /// overlay shows pointing on its own while the cursor flies.
+    var cursorMood: ClickyCursorMood {
+        ClickyCursorMoodRules.moodToShow(
+            isListening: voiceState == .listening,
+            isWaitingForAnswer: voiceState == .processing,
+            isWorkingInApps: isCursorWorkingInApps,
+            reactionMood: cursorReactionMood
+        )
+    }
     @Published private(set) var lastTranscript: String?
     @Published private(set) var currentAudioPowerLevel: CGFloat = 0
     @Published private(set) var hasAccessibilityPermission = false
@@ -517,7 +544,9 @@ final class CompanionManager: ObservableObject {
     }
 
     /// The request Clicky is carrying out in the user's apps, if any.
-    private var activeComputerActionRun: ComputerActionRun?
+    private var activeComputerActionRun: ComputerActionRun? {
+        didSet { refreshCursorWorkingInApps() }
+    }
     /// The pill at the top of the screen with Stop / Do it.
     private let computerActionPanelManager = ComputerActionPanelManager()
     /// Escape stops a run.
@@ -1779,7 +1808,7 @@ final class CompanionManager: ObservableObject {
 
         computerActionPanelManager.panelState.onStopPressed = { [weak self, weak computerActionRun] in
             guard let self, let computerActionRun else { return }
-            self.finishComputerActionRun(computerActionRun, spokenLine: "okay, stopped.", reasonForLogs: "Stop pressed")
+            self.finishComputerActionRun(computerActionRun, spokenLine: "okay, stopped.", reasonForLogs: "Stop pressed", cursorReactionAfterwards: .startled)
         }
         computerActionPanelManager.panelState.onConfirmPressed = { [weak self, weak computerActionRun] in
             guard let self, let computerActionRun else { return }
@@ -2025,7 +2054,7 @@ final class CompanionManager: ObservableObject {
                 guard isStillRunning(computerActionRun) else { return }
                 print("⚠️ Do it: the model request failed: \(error)")
                 if performedActionCount == 0 {
-                    finishComputerActionRun(computerActionRun, spokenLine: "sorry, i couldn't reach the model just now.", reasonForLogs: "model request failed")
+                    finishComputerActionRun(computerActionRun, spokenLine: "sorry, i couldn't reach the model just now.", reasonForLogs: "model request failed", cursorReactionAfterwards: .sorry)
                     return
                 }
                 // Some of the reply was already done: look again and go on.
@@ -2045,7 +2074,7 @@ final class CompanionManager: ObservableObject {
             if performedActionCount == 0 {
                 computerActionRun.unusableReplyCount += 1
                 if computerActionRun.unusableReplyCount >= 2 {
-                    finishComputerActionRun(computerActionRun, spokenLine: "i'm not sure how to do that one here.", reasonForLogs: "no usable actions twice")
+                    finishComputerActionRun(computerActionRun, spokenLine: "i'm not sure how to do that one here.", reasonForLogs: "no usable actions twice", cursorReactionAfterwards: .unsure)
                     return
                 }
                 computerActionRun.stepsSoFar.append("(your last reply had no action lines; answer with a ```act block)")
@@ -2423,7 +2452,7 @@ final class CompanionManager: ObservableObject {
 
         case .done(let summary):
             computerActionRun.stepsSoFar.append("finished: \(summary)")
-            finishComputerActionRun(computerActionRun, spokenLine: summary, reasonForLogs: "the model said done")
+            finishComputerActionRun(computerActionRun, spokenLine: summary, reasonForLogs: "the model said done", cursorReactionAfterwards: .happy)
             return .finished
 
         case .ask(let question):
@@ -2886,14 +2915,14 @@ final class CompanionManager: ObservableObject {
             }
         case .answer:
             if voiceReply == .stop {
-                finishComputerActionRun(computerActionRun, spokenLine: "okay, stopping here.", reasonForLogs: "the user said stop")
+                finishComputerActionRun(computerActionRun, spokenLine: "okay, stopping here.", reasonForLogs: "the user said stop", cursorReactionAfterwards: .startled)
                 return
             }
             computerActionRun.userNotes.append("answered: \(transcript)")
             continueComputerActionRun(computerActionRun)
         case .notWaiting:
             if voiceReply == .stop || voiceReply == .no {
-                finishComputerActionRun(computerActionRun, spokenLine: "okay, stopped.", reasonForLogs: "the user said stop")
+                finishComputerActionRun(computerActionRun, spokenLine: "okay, stopped.", reasonForLogs: "the user said stop", cursorReactionAfterwards: .startled)
                 return
             }
             computerActionRun.userNotes.append(transcript)
@@ -2914,14 +2943,22 @@ final class CompanionManager: ObservableObject {
         }
     }
 
-    private func stopComputerActionRun(reason: String, spokenGoodbye: String?) {
+    private func stopComputerActionRun(reason: String, spokenGoodbye: String?, cursorReactionAfterwards: ClickyCursorMood? = nil) {
         guard let activeComputerActionRun else { return }
-        finishComputerActionRun(activeComputerActionRun, spokenLine: spokenGoodbye, reasonForLogs: reason)
+        finishComputerActionRun(activeComputerActionRun, spokenLine: spokenGoodbye, reasonForLogs: reason, cursorReactionAfterwards: cursorReactionAfterwards)
     }
 
-    private func finishComputerActionRun(_ computerActionRun: ComputerActionRun, spokenLine: String?, reasonForLogs: String) {
+    private func finishComputerActionRun(
+        _ computerActionRun: ComputerActionRun,
+        spokenLine: String?,
+        reasonForLogs: String,
+        cursorReactionAfterwards: ClickyCursorMood? = nil
+    ) {
         guard activeComputerActionRun === computerActionRun else { return }
         activeComputerActionRun = nil
+        if let cursorReactionAfterwards {
+            showCursorReaction(cursorReactionAfterwards)
+        }
         computerActionRun.loopTask?.cancel()
         computerActionRun.linkedModelConversation?.close()
         computerActionRun.linkedModelConversation = nil
@@ -2958,7 +2995,7 @@ final class CompanionManager: ObservableObject {
             guard keyDownEvent.keyCode == escapeKeyCode,
                   keyDownEvent.cgEvent?.getIntegerValueField(.eventSourceUserData) != ComputerActionPerformer.syntheticEventTag else { return }
             Task { @MainActor [weak self] in
-                self?.stopComputerActionRun(reason: "Escape pressed", spokenGoodbye: "okay, stopped.")
+                self?.stopComputerActionRun(reason: "Escape pressed", spokenGoodbye: "okay, stopped.", cursorReactionAfterwards: .startled)
             }
         }
     }
@@ -3213,7 +3250,7 @@ final class CompanionManager: ObservableObject {
         if walkthroughStepQuestion == nil, let activeClickAlongWalkthrough {
             switch WalkthroughVoiceCommand.classify(transcript) {
             case .stop:
-                stopWalkthroughNow(reason: "the user said \"\(transcript)\"", spokenGoodbye: "okay, stopping here.")
+                stopWalkthroughNow(reason: "the user said \"\(transcript)\"", spokenGoodbye: "okay, stopping here.", isStoppedByTheUser: true)
             case .continueToNextStep:
                 var manualStepHint: String?
                 if case .waitingForUser(let hint) = activeClickAlongWalkthrough.waitingState {
@@ -3297,6 +3334,9 @@ final class CompanionManager: ObservableObject {
                     let pageAreaSizeInPoints = foundPageTour.pageAreaInDisplayPointsTopLeftOrigin.size
                     let isHidingSensitiveInfo = isHidingSensitiveInfoBeforeSending
                     var sensitiveTextAreaTasksByScreenIndex: [Int: Task<[SensitiveScreenArea], Never>] = [:]
+                    // The cursor types away while the page is read ahead.
+                    isReadingPageAheadForCursorMood = true
+                    defer { isReadingPageAheadForCursorMood = false }
                     let capturedPageScreens = try await foundPageTour.readAheadThroughPage(onScreenCaptured: { screenIndex, pageAreaImage in
                         guard isHidingSensitiveInfo else { return }
                         let recognitionInput = SensitiveTextRecognitionInput(
@@ -3506,6 +3546,7 @@ final class CompanionManager: ObservableObject {
             stopScreenDrawingAndEraseMarks()
             // A walkthrough can't go on without its next step.
             endWalkthrough(reason: "the request failed")
+            showCursorReaction(.sorry)
             if let setupError = error as? BuddyChatProviderSetupError {
                 // Something the user can fix, like signing in or adding
                 // a key, so tell them what to do.
@@ -3673,6 +3714,7 @@ final class CompanionManager: ObservableObject {
             && preparedCompanionQuestion.sendsLessThanEveryFullDisplay
             && !preparedCompanionQuestion.wereScreenImagesChosenByUser {
             print("🖼️ Screen decision: the reply asked for the full screen, resending with every display")
+            showCursorReaction(.unsure)
             speechSynthesisProvider.stopPlayback()
             spokenReplyAttempt.screenDrawingConductor.cancel()
 
@@ -4079,6 +4121,7 @@ final class CompanionManager: ObservableObject {
         switch walkthroughStepEnding {
         case .finished:
             endWalkthrough(reason: "finished")
+            showCursorReaction(.happy)
         case .waitForClick, .waitForUser:
             let clickAlongWalkthrough = activeClickAlongWalkthrough
                 ?? startClickAlongWalkthrough(goal: preparedCompanionQuestion.transcript)
@@ -4106,7 +4149,7 @@ final class CompanionManager: ObservableObject {
             self?.continueWalkthrough(after: .userContinued(manualStepHint: manualStepHint))
         }
         clickAlongWalkthrough.onEscapePressed = { [weak self] in
-            self?.stopWalkthroughNow(reason: "the user pressed Escape", spokenGoodbye: nil)
+            self?.stopWalkthroughNow(reason: "the user pressed Escape", spokenGoodbye: nil, isStoppedByTheUser: true)
         }
         clickAlongWalkthrough.onWaitedLong = { [weak self] waitingState in
             switch waitingState {
@@ -4161,7 +4204,7 @@ final class CompanionManager: ObservableObject {
 
     /// Ends the walkthrough right away (Escape, "stop"): the step being
     /// spoken or prepared stops too.
-    private func stopWalkthroughNow(reason: String, spokenGoodbye: String?) {
+    private func stopWalkthroughNow(reason: String, spokenGoodbye: String?, isStoppedByTheUser: Bool = false) {
         guard activeClickAlongWalkthrough != nil else { return }
         currentResponseTask?.cancel()
         speechSynthesisProvider.stopPlayback()
@@ -4169,6 +4212,9 @@ final class CompanionManager: ObservableObject {
         stopScreenDrawingAndEraseMarks()
         endWalkthrough(reason: reason)
         voiceState = .idle
+        if isStoppedByTheUser {
+            showCursorReaction(.startled)
+        }
         if let spokenGoodbye {
             speakWalkthroughLine(spokenGoodbye)
         }
@@ -4790,6 +4836,7 @@ final class CompanionManager: ObservableObject {
         screenDrawingCanvas.keepsMarksUntilErased = false
         screenDrawingCanvas.eraseAllMarks()
         endWalkthrough(reason: "finished the saved task")
+        showCursorReaction(.happy)
         speakWalkthroughLine(TaskReplaySpeech.closingLine(taskName: taskReplay.savedTask.name))
         scheduleTransientHideIfNeeded()
     }
@@ -6485,6 +6532,30 @@ final class CompanionManager: ObservableObject {
             guard !Task.isCancelled else { return }
             overlayWindowManager.fadeOutAndHideOverlay()
             isOverlayVisible = false
+        }
+    }
+
+    // MARK: - Cursor Moods
+
+    /// Plays a reaction on the cursor once (happy, unsure, startled,
+    /// sorry), then it goes back to the mood of what Clicky is doing.
+    private func showCursorReaction(_ reactionMood: ClickyCursorMood) {
+        guard let reactionLengthInSeconds = reactionMood.reactionLengthInSeconds else { return }
+        cursorReactionNumber += 1
+        let thisReactionNumber = cursorReactionNumber
+        cursorReactionMood = reactionMood
+        print("🙂 Cursor mood: \(reactionMood.rawValue)")
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(reactionLengthInSeconds * 1_000_000_000))
+            guard let self, self.cursorReactionNumber == thisReactionNumber else { return }
+            self.cursorReactionMood = nil
+        }
+    }
+
+    private func refreshCursorWorkingInApps() {
+        let isWorkingNow = activeComputerActionRun != nil || isReadingPageAheadForCursorMood
+        if isCursorWorkingInApps != isWorkingNow {
+            isCursorWorkingInApps = isWorkingNow
         }
     }
 
