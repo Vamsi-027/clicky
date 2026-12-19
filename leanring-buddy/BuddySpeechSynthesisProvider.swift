@@ -25,8 +25,13 @@ protocol BuddySpeechStream: AnyObject {
     /// lasts, so marks can be drawn in step with it. If the line can't be
     /// synthesized it is still called, right away, with an estimated length,
     /// so the marks are drawn anyway.
+    /// `pauseBeforeInSeconds` is silence played before the line (after
+    /// whatever was queued before it), so a whiteboard explainer can let
+    /// the previous line's drawing finish before it talks on. The playback
+    /// start date passed back is when the words start, after the pause.
     func pushSpokenLine(
         _ spokenLineText: String,
+        pauseBeforeInSeconds: TimeInterval,
         onLinePlaybackScheduled: @escaping (_ playbackStartDate: Date, _ playbackDurationInSeconds: TimeInterval) -> Void
     )
 
@@ -37,6 +42,16 @@ protocol BuddySpeechStream: AnyObject {
     /// reply had nothing to speak. Throws the synthesis error if every
     /// sentence failed to synthesize, so the caller can report it.
     func waitUntilFirstAudioStarts() async throws
+}
+
+extension BuddySpeechStream {
+    /// A spoken line with no pause before it.
+    func pushSpokenLine(
+        _ spokenLineText: String,
+        onLinePlaybackScheduled: @escaping (_ playbackStartDate: Date, _ playbackDurationInSeconds: TimeInterval) -> Void
+    ) {
+        pushSpokenLine(spokenLineText, pauseBeforeInSeconds: 0, onLinePlaybackScheduled: onLinePlaybackScheduled)
+    }
 }
 
 @MainActor
@@ -234,9 +249,10 @@ final class SilentTimedSpeechStream: BuddySpeechStream {
 
     func pushSpokenLine(
         _ spokenLineText: String,
+        pauseBeforeInSeconds: TimeInterval,
         onLinePlaybackScheduled: @escaping (_ playbackStartDate: Date, _ playbackDurationInSeconds: TimeInterval) -> Void
     ) {
-        let lineStartDate = max(Date(), silentTimelineEndDate)
+        let lineStartDate = max(Date(), silentTimelineEndDate).addingTimeInterval(max(0, pauseBeforeInSeconds))
         let lineDurationInSeconds = SentenceBySentenceSpeechStream.estimatedSpeakingDuration(of: spokenLineText)
         silentTimelineEndDate = lineStartDate.addingTimeInterval(lineDurationInSeconds)
         onLinePlaybackScheduled(lineStartDate, lineDurationInSeconds)

@@ -232,6 +232,16 @@ struct ScreenDrawingScriptTests {
         #expect(!ScreenDrawingRingSnapping.shouldSnapRing(modelRect: modelRing, toControlFrame: CGRect(x: 400, y: 100, width: 100, height: 24)))
     }
 
+    @Test func ringFollowsAControlFoundByNameEvenOffCenter() {
+        let modelRing = CGRect(x: 100, y: 100, width: 100, height: 24)
+        // The model's box missed, but the control's name matches: ring it.
+        #expect(ScreenDrawingRingSnapping.shouldSnapRing(modelRect: modelRing, toControlFrame: CGRect(x: 300, y: 160, width: 90, height: 26), labelMatchScore: 1))
+        // Still never a whole panel far bigger than the box.
+        #expect(!ScreenDrawingRingSnapping.shouldSnapRing(modelRect: modelRing, toControlFrame: CGRect(x: 0, y: 0, width: 600, height: 400), labelMatchScore: 1))
+        // A weak name match keeps the old center rule.
+        #expect(!ScreenDrawingRingSnapping.shouldSnapRing(modelRect: modelRing, toControlFrame: CGRect(x: 300, y: 160, width: 90, height: 26), labelMatchScore: 0.5))
+    }
+
     @Test func wobbleIsStableForTheSameSeed() {
         let ringShape = ScreenDrawingMarkShape.ring(rect: CGRect(x: 10, y: 10, width: 100, height: 30), label: nil)
         let firstPath = ScreenDrawingMarkPathBuilder.strokePath(for: ringShape, wobbleSeed: 42)

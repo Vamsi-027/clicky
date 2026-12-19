@@ -352,6 +352,8 @@ final class CompanionManager: ObservableObject {
     /// Marks the model draws on screen (rings, arrows, highlights...) while
     /// it talks. Observed by every display's overlay.
     let screenDrawingCanvas = ScreenDrawingCanvas()
+    /// Clicking a picture on a whiteboard asks about it.
+    private var boardClickWatcher: ScreenDrawingBoardClickWatcher?
 
     /// Plays the drawing script of the reply being spoken, if any.
     private var activeScreenDrawingConductor: ScreenDrawingConductor?
@@ -872,6 +874,7 @@ final class CompanionManager: ObservableObject {
         bindChatGPTSignInStateObservation()
         startFollowingSystemPointerHiding()
         bindLeftControlDoubleTaps()
+        startWatchingBoardPictureClicks()
         // Eagerly touch the Worker client so its TLS warmup handshake
         // completes before the first question. Only needed when the Worker
         // is the selected provider.
@@ -2504,6 +2507,15 @@ final class CompanionManager: ObservableObject {
     draw like a good illustrator: a few clean shapes with a calm palette (two or three colors plus navy), fills lighter than outlines, and words big enough to read. build the drawing up in step with your say lines.
 
     whiteboard: when an idea is easier to see than to hear (how something works, the steps of a process, how parts connect, a comparison, a simple trend), open a whiteboard and sketch a small diagram on it while you talk, like a teacher at a board. clicky puts a white card on a calm part of the screen; you don't pick where. it works even when no screenshot was sent. don't use it for a one-line fact or when pointing at the real screen answers the question.
+    storyboard (the best way to explain how or why something works): plan the explainer as a short storyboard and clicky lays it out, draws it, keeps it tidy and times it to your voice. you never give cells or coordinates. the board looks like a storybook page: warm paper, soft watercolor pictures, gentle rounded words, few things, and motion that carries the idea. less is more: a calm board with three or four things that transform beats a crowded one.
+    - story("why a wider aperture makes a brighter photo", title: "exposure = light in", template: "cause", things: "sun, lens [aperture] = f/11, photo (dim)")  opens the board. first the one thing the user should understand, then a two-to-five-word title. template is the explanation's shape: "cause" (a causes b causes c), "process" (steps in order), "cycle" (steps that come back round), "parts" (one whole first, then its parts around it), "compare" (side by side, also before/after). things is the cast, two to four (six only when the idea truly has six parts), in the template's order: each a plain noun clicky has a picture for, "= words" to write other words under it, "[word]" for a different picture word, "(dim)" to start it faded. pick one everyday metaphor for the whole explainer (the lens is a window, dns is a phone book) and keep using it in your words.
+    - beat("the words you say", show: "sun, lens", note: "lens: the opening", ...)  one beat = one say line (eight to sixteen words) and the one or two things that happen while you say it. options, each optional: show: things that appear now; link: "sun > lens: light"; flow: "browser > server: request" (a dot carries it along, the best way to show something moving); change: "lens: f/2" or "photo (bright)" (the thing transforms in place: the strongest move, use it for every cause and effect); note: "lens: lets light in" (a caption of three to seven words in the strip under the drawing, about that thing; one per beat, the next caption replaces it); point: "lens: much wider" (clicky's cursor points at it); ring: "photo"; zoom: "lens" (the camera pushes in; the next beat pulls back by itself); lit: "lens" (lights the one thing you're talking about).
+    - predict("so what happens at f/22?", about: "lens", answer: "even less light, so an even darker photo")  asks the user to guess, leaves three seconds to think, then answers. once per explainer, near the end, about the key idea.
+    - recap("bigger opening", "more light", "brighter photo")  ends on a recap page.
+    - write four to seven beats: name the parts first, then show how they work, then the change that makes it click, then predict, then recap. one idea per beat, one new thing lit at a time; earlier notes dim by themselves. every beat should show, move or change something, and change: is the best move of all (a thing turning into its new state is what makes it click). use ring and point sparingly, at most once or twice per explainer. be warm and a little playful (one light joke at most), never cringe.
+    - clicky finds or draws a picture for every thing before its beat. the user can click any picture to ask about it; if they ask to go deeper into a part, explain that part with a new storyboard, usually "parts".
+    the calls below still work, and you can mix them into a storyboard (charts, tables, formulas, steps, lessons with pages), but for a plain how or why explainer use the storyboard.
+
     - board("title", cols: 3, rows: 2)  opens the card with a short title (two to five words) and a grid for its boxes: cols across, rows down (each 1 to 6; pick the smallest grid that fits your boxes, e.g. cols: 4, rows: 1 for four steps in a row). everything up to endBoard() is on the board.
     - node("name", "words", col: 2, row: 1, icon: "sun")  a thing in the picture with one to four words as its name. "name" is a short id you use to refer to it later. clicky sizes and places it in that grid cell (col and row count from 1); leave col and row out and it takes the next free cell, left to right, then the next row.
       give almost every node an icon: then it is drawn as a big picture with its name handwritten under it, like a teacher's sketch (a yellow sun, a lens, a server), which is the look clicky's explainers should have. icon is one plain word: sun, light, moon, star, aperture, lens, eye, camera, photo, water, rain, leaf, tree, fire, heart, bird, earth, atom, flask, car, plane, package, bank, person, people, phone, laptop, computer, browser, server, cloud, database, file, folder, lock, key, mail, chat, gear, chart, cart, money, card, wifi, clock, search, ai, idea, book, home, sound, screen, game, food. these are detailed flat illustrations, not icons: sun, moon, star, bolt, fire, water, rain, cloud, leaf, tree, bird, eye, idea (a light bulb), camera, aperture, photo (a landscape picture), heart, person, home, car, phone, laptop, computer, server, database, earth, lock, key, mail, battery, book, clock; prefer those words when they fit. beyond those, icon can be almost any everyday noun (guitar, volcano, tooth, rocket, bee, bread, trophy, microscope, satellite, magnet, robot, pizza): clicky has about 1,500 detailed flat pictures, so give a plain one-word noun for the thing itself. an aperture node whose words hold an f-number ("f/11", "f/2") opens as wide as a real lens would, and a photo node with look: "dim" is a dark picture. a node without an icon is a plain box with its words in it; use that only for an abstract step no picture fits.
@@ -2513,6 +2525,9 @@ final class CompanionManager: ObservableObject {
     - link("from", "to", "label")  a line of flowing warm dashes from one thing to another (like light travelling from the sun into a lens). the label (optional, one to three words) sits above it. if another thing is in the way, clicky bends the line around it.
     - flow("from", "to", "what")  the best part: a dot travels from one box to the other twice while you say that line, carrying "what" (a request, the page, a key), and the box it reaches lights up. it draws the link too if there isn't one yet. use it for every step where something moves.
     - focus("name")  underlines one thing's name and lights it up for a moment, while you talk about it.
+    - note("name", "lets light in")  handwrites two to six words right under that thing (above it when it sits at the bottom), like a teacher jotting beside a sketch. clicky finds the spot; you never give coordinates. use it to name what a thing does, a number, or a cause ("too dark", "8 times more light").
+    - point("name", "this opening")  clicky's cursor flies to that thing and points at it, with the words in its bubble. use it for the one thing the answer hinges on, right when you say why.
+    - ring("name")  a hand-drawn loop around that thing, to call it out on the board.
     - change("name", "new words", icon: "sun", look: "bright")  the thing changes in place while you talk: the old picture fades, the new one pops in and its name is written again (an aperture's blades slide open or shut to the new f-number, and a photo brightens or darkens itself). give only what changes, e.g. change("lens", "f/2") when the aperture opens, change("photo", look: "bright") when more light gets in. use it to show cause and effect: change one thing, then change what it affects.
     - zoom("name")  the camera pushes into that thing so it fills the board while everything else blurs, like a film cutting to a close-up; zoomOut() pulls back to the whole board. on every board, push into the one thing the answer hinges on at the moment you explain it (the lens as it opens, the server as the request arrives, the heart as it pumps), then pull back to show the effect; at most twice per board.
     - ask("how does exposure work?")  the user's question, short, in a navy pill above the card. write it right before board(...), worded as the user's question, short. if you leave it out, clicky shows the user's own words there.
@@ -2538,52 +2553,51 @@ final class CompanionManager: ObservableObject {
     - endBoard()  marks after it go back on the screenshot (only needed if you then mark the real screen).
     - links bend around boxes in the way, but a tidy diagram links boxes in neighbouring cells.
     - one board per answer (a lesson turns its pages instead), three to six boxes a page, in reading order. put each say line right before the boxes, flows and focus it talks about, so the diagram builds up and moves as you speak.
+    - pace it like a short explainer video, never a rush: six to ten say lines, each eight to sixteen words, one idea per line, and each line draws only the one or two things it talks about. clicky waits for the drawing to finish before the next line, so more lines with fewer marks each feels calm, and one line with five marks feels slow.
+    - make every page rich, not just pictures and lines: handwrite a note(...) under at least two things, point(...) at the key thing once as you explain it, and add at least one hand-drawn touch where it helps (a ring around the answer, a trace or curve showing a path, a free drawing shape, a check or a cross, or a small chart or formula). a board with only pictures and links looks empty.
 
     example, user asks how a website loads:
     ```draw
-    say("here's what happens when you open a website")
+    say("here's what really happens in the second after you open a website")
     board("loading a website", cols: 3, rows: 2)
     node("browser", "your browser", col: 1, row: 2, icon: "laptop")
+    say("your browser only knows the name, like example dot com, not where it lives")
     node("dns", "dns server", col: 2, row: 1, icon: "cloud")
-    node("server", "web server", col: 3, row: 2, icon: "server")
-    say("first your browser asks a dns server where the site lives")
+    note("dns", "the internet's phone book")
+    say("so first it asks a dns server, the phone book of the internet, where to go")
     flow("browser", "dns", "where is it?")
-    say("the dns server sends back the address")
-    flow("dns", "browser", "the address")
-    say("then your browser asks that web server for the page")
+    say("the dns server answers with a number address for that site")
+    flow("dns", "browser", "93.184.216.34")
+    node("server", "web server", col: 3, row: 2, icon: "server")
+    say("now your browser can ask the web server at that address for the page")
     flow("browser", "server", "request")
-    say("and the page comes back to draw on your screen")
+    point("server", "builds the page")
+    say("the server sends back the page's code, its pictures and its styles")
     flow("server", "browser", "the page")
-    focus("browser")
+    note("browser", "draws it on screen")
+    say("and your browser puts it all together, usually in under a second")
+    ring("browser")
     ```
 
-    example, user asks how exposure works (cause and effect with change):
+    example, user asks how exposure works (a storyboard):
     ```draw
-    say("exposure is how much light reaches your photo")
-    ask("how does exposure work?")
-    board("exposure = how much light gets in", cols: 3, rows: 1)
-    node("sun", "light", icon: "sun")
-    node("lens", "f/11", icon: "aperture")
-    node("photo", "your photo", icon: "photo", look: "dim")
-    link("sun", "lens")
-    link("lens", "photo")
-    say("a small opening like f/11 lets in a little light")
-    focus("lens")
-    say("open it to f/2 and much more light gets through")
-    zoom("lens")
-    change("lens", "f/2")
-    say("so your photo comes out brighter")
-    zoomOut()
-    change("photo", look: "bright")
+    story("why opening the lens makes a brighter photo", title: "exposure = light in", template: "cause", things: "sun = light, lens [aperture] = f/11, photo (dim)")
+    beat("exposure is simply how much light reaches your photo, so let's follow the light", show: "sun", note: "sun: the light")
+    beat("that light has to squeeze through a little window in your lens, the aperture", show: "lens", note: "lens: the window")
+    beat("a small window like f/11 lets only a trickle through, so the photo stays dark", show: "photo", note: "photo: too dark")
+    beat("now watch what happens when we open that window wide, to f/2", zoom: "lens", change: "lens: f/2", point: "lens: much wider")
+    beat("about thirty times more light pours in, and the same scene comes out bright", change: "photo (bright)", ring: "photo")
+    predict("so what do you think happens if we close it down to f/22?", about: "lens", answer: "even less light gets in, so the photo gets even darker")
+    recap("bigger window", "more light", "brighter photo")
     ```
 
     coordinates are integer pixels of the screenshot image, with (0, 0) at its top-left, x to the right and y down. the images are labeled with their pixel dimensions; use those as the coordinate space. a cropped window works the same: use its own pixels and its screen number.
 
     drawing style:
     - start right away with a say line, then the first mark.
-    - keep each say line short, six to twelve words, and still all lowercase speech with no formatting.
+    - keep each say line short, six to twelve words, and still all lowercase speech with no formatting (on a whiteboard, eight to sixteen words, see above).
     - labels are one to three words.
-    - about six marks or fewer. one clear mark beats many. don't ring and point at the same thing.
+    - on the real screen, about six marks or fewer: one clear mark beats many. don't ring and point at the same thing. a whiteboard explainer is the exception: build it up fully, as above.
     - blue for most marks. red only for problems, green for what's right.
     - aim carefully: ring and point at the real element in the image, centered on it.
 
@@ -3461,6 +3475,51 @@ final class CompanionManager: ObservableObject {
         lastTranscript = typedQuestionText
         lastQuestionWasTyped = true
         sendTranscriptToClaudeWithScreenshot(transcript: typedQuestionText, wasTypedInPanel: true)
+    }
+
+    /// Clicking a picture on a whiteboard explainer asks about it (like
+    /// HeyClicky's "what's this?"), so the learner can dig into any part.
+    private func startWatchingBoardPictureClicks() {
+        let boardClickWatcher = ScreenDrawingBoardClickWatcher(
+            screenDrawingCanvas: screenDrawingCanvas,
+            overlayWindowManager: overlayWindowManager,
+            isClickToAskAllowed: { [weak self] in
+                guard let self else { return false }
+                return !self.onboardingTour.isBlockingPushToTalk
+                    && self.voiceState != .listening
+                    && self.activeClickAlongWalkthrough == nil
+                    && self.activeTaskReplay == nil
+                    && self.activeTaskRecorder == nil
+                    && self.activeComputerActionRun == nil
+            },
+            onPictureClicked: { [weak self] clickedTarget in
+                self?.askAboutClickedBoardPicture(clickedTarget)
+            }
+        )
+        boardClickWatcher.start()
+        self.boardClickWatcher = boardClickWatcher
+    }
+
+    /// Asks about a clicked board picture out loud, like a spoken question.
+    private func askAboutClickedBoardPicture(_ clickedTarget: ScreenDrawingBoardClickTarget) {
+        guard !onboardingTour.isBlockingPushToTalk else { return }
+        let questionText = ScreenDrawingBoardClickRules.question(for: clickedTarget)
+        print("👆 Board click: asking \"\(questionText)\"")
+        currentQuestionTimingLog = QuestionTimingLog(startDescription: "clicking a board picture")
+
+        // Same clean slate as pressing push-to-talk.
+        transientHideTask?.cancel()
+        transientHideTask = nil
+        currentResponseTask?.cancel()
+        sentScreenImagesPreviewPanelManager.hidePreviewNow()
+        discardPendingKeyReleaseCaptures()
+        speechSynthesisProvider.stopPlayback()
+        clearDetectedElementLocation()
+        stopScreenDrawingAndEraseMarks()
+
+        lastTranscript = questionText
+        lastQuestionWasTyped = false
+        sendTranscriptToClaudeWithScreenshot(transcript: questionText)
     }
 
     /// True when the question being answered was typed and the panel's
@@ -5731,7 +5790,7 @@ final class CompanionManager: ObservableObject {
 
 
             screen for this question:
-            clicky decided this question doesn't need the user's screen, so no screenshot was sent. answer from what you know and don't pretend to see the screen. if you truly can't answer without seeing the user's screen, reply with exactly \(fullScreenRequestTag) and nothing else, and clicky will send it. if a small diagram would explain the idea better, you may answer with a drawing block that uses a whiteboard (board, node with shapes and icons, group, link, flow, focus, bars, trend, pie, table, formula…) and no other marks (no tie, since there is no screenshot). otherwise end with [POINT:none].
+            clicky decided this question doesn't need the user's screen, so no screenshot was sent. answer from what you know and don't pretend to see the screen. if you truly can't answer without seeing the user's screen, reply with exactly \(fullScreenRequestTag) and nothing else, and clicky will send it. if a small diagram would explain the idea better, you may answer with a drawing block that uses a whiteboard (best: a story(...) with beat(...) lines; or board, node with shapes and icons, group, link, flow, focus, bars, trend, pie, table, formula…) and no other marks (no tie, since there is no screenshot). otherwise end with [POINT:none].
             """
         }
 
@@ -5860,16 +5919,21 @@ final class CompanionManager: ObservableObject {
         }
     }
 
-    /// Speaks a hardcoded error message using macOS system TTS when the
-    /// Claude request fails (for example, the Worker is unreachable or out of
-    /// credits). Uses NSSpeechSynthesizer so it works without any
-    /// other speech engine.
+    /// Speaks an error message (for example, the ChatGPT plan's usage
+    /// limit was reached, or the Worker is unreachable) in Clicky's own
+    /// on-device voice, the same one that speaks answers. Clicky never
+    /// switches to the robotic macOS system voice for errors: if its voice
+    /// isn't loaded yet, the reason is only shown in the panel's history.
     private func speakCreditsErrorFallback(
         utterance: String = "Sorry, I couldn't get an answer right now. Please try again in a moment."
     ) {
-        let synthesizer = NSSpeechSynthesizer()
-        synthesizer.startSpeaking(utterance)
-        voiceState = .responding
+        guard speechSynthesisProvider.isReadyToSpeak else {
+            print("⚠️ Companion response error not spoken: Clicky's voice isn't ready yet")
+            return
+        }
+        let errorSpeechStream = speechSynthesisProvider.openSpeechStream(onFirstAudioStarted: {})
+        errorSpeechStream.pushText(utterance)
+        errorSpeechStream.finishInput()
     }
 
     // MARK: - Point Tag Parsing
@@ -5942,11 +6006,12 @@ final class CompanionManager: ObservableObject {
         )
         guard ScreenDrawingRingSnapping.shouldSnapRing(
             modelRect: modelRectInAppKitCoordinates,
-            toControlFrame: controlFrameInAppKitCoordinates
+            toControlFrame: controlFrameInAppKitCoordinates,
+            labelMatchScore: snapResult.labelMatchScore
         ) else {
             return modelRectInAppKitCoordinates
         }
-        print("✏️ Screen drawing: ring snapped onto \(snapResult.chosenCandidate.role) \"\(snapResult.chosenCandidate.nameText.prefix(40))\"")
+        print("✏️ Screen drawing: ring snapped onto \(snapResult.chosenCandidate.role) \"\(snapResult.chosenCandidate.nameText.prefix(40))\" for \"\(modelLabel ?? "")\" (\(Int(snapResult.distanceFromModelPointInPoints)) pt from the model's box center, name match \(String(format: "%.2f", snapResult.labelMatchScore)))")
         return controlFrameInAppKitCoordinates
     }
 

@@ -436,6 +436,8 @@ struct ScheduledSpeechClipTiming {
 private struct SpokenTextChunk {
     let text: String
     let onPlaybackScheduled: ((Date, TimeInterval) -> Void)?
+    /// Silence played before the words (a drawing line's pause).
+    var pauseBeforeInSeconds: TimeInterval = 0
 }
 
 /// One spoken reply. Text is pushed in as the chat reply streams, split into
@@ -471,15 +473,25 @@ final class SentenceBySentenceSpeechStream: BuddySpeechStream {
             for await textChunk in textChunkStream {
                 if Task.isCancelled { break }
                 do {
-                    let synthesizedSamples = try await synthesizeSamplesForTextChunk(textChunk.text)
+                    var synthesizedSamples = try await synthesizeSamplesForTextChunk(textChunk.text)
                     // The user may have pressed push-to-talk again while this
                     // sentence was being synthesized; don't play it then.
                     try Task.checkCancellation()
+                    // A pause before the line is silence at the start of
+                    // its clip, so it stays in order with the other clips.
+                    let pauseSampleCount = Int(max(0, textChunk.pauseBeforeInSeconds) * SentenceBySentenceSpeechStream.voiceSampleRate)
+                    if pauseSampleCount > 0 {
+                        synthesizedSamples.insert(contentsOf: [Float](repeating: 0, count: pauseSampleCount), at: 0)
+                    }
                     let scheduledClipTiming = try playSynthesizedSamples(synthesizedSamples)
                     self?.markFirstAudioStartedIfNeeded()
                     if let onPlaybackScheduled = textChunk.onPlaybackScheduled {
                         if let scheduledClipTiming {
-                            onPlaybackScheduled(scheduledClipTiming.playbackStartDate, scheduledClipTiming.playbackDurationInSeconds)
+                            let pauseInSeconds = Double(pauseSampleCount) / SentenceBySentenceSpeechStream.voiceSampleRate
+                            onPlaybackScheduled(
+                                scheduledClipTiming.playbackStartDate.addingTimeInterval(pauseInSeconds),
+                                max(0, scheduledClipTiming.playbackDurationInSeconds - pauseInSeconds)
+                            )
                         } else {
                             onPlaybackScheduled(Date(), SentenceBySentenceSpeechStream.estimatedSpeakingDuration(of: textChunk.text))
                         }
@@ -506,6 +518,7 @@ final class SentenceBySentenceSpeechStream: BuddySpeechStream {
 
     func pushSpokenLine(
         _ spokenLineText: String,
+        pauseBeforeInSeconds: TimeInterval,
         onLinePlaybackScheduled: @escaping (_ playbackStartDate: Date, _ playbackDurationInSeconds: TimeInterval) -> Void
     ) {
         // Anything pushed before this line is spoken first, in order.
@@ -519,7 +532,11 @@ final class SentenceBySentenceSpeechStream: BuddySpeechStream {
         }
         // Drawing lines are short (the prompt asks for 6 to 12 words), so
         // each one is synthesized whole. Its marks are paced to its length.
-        textChunkContinuation.yield(SpokenTextChunk(text: trimmedSpokenLineText, onPlaybackScheduled: onLinePlaybackScheduled))
+        textChunkContinuation.yield(SpokenTextChunk(
+            text: trimmedSpokenLineText,
+            onPlaybackScheduled: onLinePlaybackScheduled,
+            pauseBeforeInSeconds: pauseBeforeInSeconds
+        ))
     }
 
     func finishInput() {
@@ -528,6 +545,9 @@ final class SentenceBySentenceSpeechStream: BuddySpeechStream {
         }
         textChunkContinuation.finish()
     }
+
+    /// Both voices (Phonon and Paradee) make 24 kHz mono samples.
+    nonisolated static let voiceSampleRate: Double = 24_000
 
     /// A rough speaking length (about 2.7 words a second) for a line whose
     /// audio failed, so its marks are still paced like speech.

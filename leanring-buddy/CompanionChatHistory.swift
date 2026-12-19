@@ -221,6 +221,11 @@ enum CompanionChatHistoryAnswerText {
             // The closing fence ends the block; anything after it is not
             // part of the answer's words.
             if trimmedDrawingBlockLine.hasPrefix("```") { break }
+            // A storyboard beat's words are what is said for it.
+            if let beatSpokenText = ScreenDrawingStoryBeat.spokenText(ofScriptLine: trimmedDrawingBlockLine) {
+                readableParts.append(beatSpokenText)
+                continue
+            }
             switch ScreenDrawingLineParser.parse(trimmedDrawingBlockLine) {
             case .command(.say(let spokenText), _):
                 readableParts.append(spokenText)

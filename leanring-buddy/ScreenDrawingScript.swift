@@ -135,6 +135,15 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
     /// Whiteboard: a named box lights up for a moment (what is being
     /// talked about now).
     case boardFocus(name: String)
+    /// Whiteboard: short handwritten words beside a named box (under it,
+    /// or above it when the box sits at the bottom of the board), so the
+    /// model can annotate a picture without knowing where it was laid out.
+    case boardNote(name: String, text: String)
+    /// Whiteboard: Clicky's cursor flies to a named box and points at it,
+    /// with `label` in its bubble.
+    case boardPoint(name: String, label: String?)
+    /// Whiteboard: a hand-drawn loop around a named box.
+    case boardRing(name: String, label: String?)
     /// Whiteboard: a named box changes in place while Clicky talks (the
     /// lens goes from "f/11" to "f/2", the photo brightens): new words, a
     /// new picture, or a new look; what is left out stays.
@@ -176,16 +185,24 @@ nonisolated enum ScreenDrawingCommand: Equatable, Sendable {
     /// Words at x, y (their top-left, or top center/right with align:) in
     /// any font and size.
     case styledText(x: CGFloat, y: CGFloat, text: String, style: ScreenDrawingTextStyle)
+    /// Storyboard beats: as the next line starts, the notes, points and
+    /// rings of earlier beats on the board dim to 40%, so the new beat's
+    /// marks stand out (one lit thing at a time).
+    case dimEarlierNotes
+    /// A moment to think (a storyboard's predict beat): the next spoken
+    /// line waits this many extra seconds, 1 to 6.
+    case thinkingPause(seconds: Double)
 
     var isMark: Bool {
         switch self {
-        case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
+        case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen, .dimEarlierNotes, .thinkingPause,
              .waitForUser, .finishWalkthrough, .endBoard, .boardQuestion, .boardCameraPush, .boardCameraPullBack,
              .pictureStart, .pictureLayer, .pictureEnd:
             return false
         case .point, .ring, .highlight, .underline, .arrow, .label, .stepNumber,
              .frame, .trace, .write, .sticky, .check, .cross, .spotlight, .zoom, .callout, .clickTarget,
              .board, .boardNode, .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardChange, .boardTie,
+             .boardNote, .boardPoint, .boardRing,
              .boardChart, .boardTable, .boardFormula, .boardPage, .boardSteps, .boardTick, .boardRecap,
              .freeShape, .styledText:
             return true
@@ -641,6 +658,21 @@ nonisolated enum ScreenDrawingLineParser {
             guard let screenNumberFromOption = markOptions.screenNumber else { return nil }
             return .scrollToPageScreen(screenNumber: screenNumberFromOption)
 
+        case "point" where startsWithName, "pointat" where startsWithName:
+            // point("lens", "the opening"): at a box on the whiteboard.
+            guard let boxNames = names(count: 1) else { return nil }
+            return .boardPoint(name: boxNames[0], label: label(from: 1))
+
+        case "ring" where startsWithName, "circle" where startsWithName:
+            guard let boxNames = names(count: 1) else { return nil }
+            return .boardRing(name: boxNames[0], label: label(from: 1))
+
+        case "note" where startsWithName, "label" where startsWithName,
+             "write" where startsWithName, "handwrite" where startsWithName, "jot" where startsWithName:
+            // note("lens", "the opening"): words beside a box.
+            guard let boxNames = names(count: 1), let noteText = label(from: 1) else { return nil }
+            return .boardNote(name: boxNames[0], text: noteText)
+
         case "point", "pointat":
             guard let x = number(at: 0), let y = number(at: 1) else { return nil }
             return .point(x: x, y: y, label: label(from: 2))
@@ -870,6 +902,14 @@ nonisolated enum ScreenDrawingLineParser {
             }
             guard let inkColor = ScreenDrawingInkColor.named(textArguments[1]) else { return nil }
             return .recolorMark(markIdentifier: textArguments[0], inkColor: inkColor)
+
+        case "dimearliernotes", "dimearlier", "dimnotes", "settle":
+            return .dimEarlierNotes
+
+        case "pause", "thinkpause", "thinkingpause", "think":
+            // pause(3): a few seconds to think before the next line.
+            let pauseSeconds = arguments.first?.numberValue ?? 3
+            return .thinkingPause(seconds: min(6, max(1, pauseSeconds)))
 
         case "erase", "remove", "undraw":
             // erase("save") erases one mark; erase() erases everything.

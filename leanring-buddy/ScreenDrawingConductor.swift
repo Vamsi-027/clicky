@@ -107,6 +107,16 @@ final class ScreenDrawingConductor {
         var marksWaitingForPlayback: [PlacedMark] = []
         /// The earliest start for the next mark that arrives late.
         var nextLateMarkStartDate = Date.distantPast
+        /// The words, for guessing how long they take to say.
+        var spokenText = ""
+        /// Whiteboard lines draw their marks one after another instead of
+        /// squeezing them into the words, and the next line waits for them.
+        var hasBoardMarks = false
+        /// Every mark of this line in order (also ones drawn late), for
+        /// working out how long its drawing takes.
+        var allPlacedMarks: [PlacedMark] = []
+        /// A storyboard beat: earlier notes dim when this line starts.
+        var dimsEarlierNotesAtStart = false
     }
 
     /// A mark mapped to the screen, ready to draw, or a change to marks
@@ -114,6 +124,16 @@ final class ScreenDrawingConductor {
     private struct PlacedMark {
         /// Nil for a change to marks already drawn.
         let shape: ScreenDrawingMarkShape?
+
+        /// How long the pen takes on it (a short beat for a change).
+        var revealSeconds: TimeInterval {
+            guard let shape else { return 0.15 }
+            return ScreenDrawingConductor.revealDuration(for: shape)
+        }
+
+        var revealAndHoldSeconds: TimeInterval {
+            revealSeconds + holdsFollowingMarksForSeconds
+        }
         let displayFrame: CGRect
         /// For point(...): where the cursor flies, and its bubble text.
         let cursorTarget: CGPoint?
@@ -168,6 +188,11 @@ final class ScreenDrawingConductor {
     let streamedReplySpeechFeeder: StreamedReplySpeechFeeder
 
     private var replySplitter = ScreenDrawingReplySplitter()
+    /// Seconds added before the next spoken line (pause(...)).
+    private var extraPauseBeforeNextSpokenLineInSeconds: TimeInterval = 0
+    /// Turns story(...) and beat(...) lines into board lines
+    /// (ScreenDrawingStoryboard.swift).
+    private let storyboardCompiler = ScreenDrawingStoryboardCompiler()
     private let scriptLineContinuation: AsyncStream<String>.Continuation
     private var scriptLineProcessingTask: Task<Void, Never>?
     /// Cursor flights, sounds and erase/recolor changes waiting for their
@@ -224,6 +249,10 @@ final class ScreenDrawingConductor {
     var drawPictureWithModel: ((String) async -> ScreenDrawingDrawnPicture?)?
     private var pictureDrawingRequestsStarted = 0
     private var pictureWordsBeingDrawn: Set<String> = []
+    /// Picture words drawn ahead of their box (a storyboard named them
+    /// first), and the boxes waiting for each.
+    private var pictureWordsBeingPrefetched: Set<String> = []
+    private var boxesWaitingForPrefetchedPicture: [String: [(name: String, shape: ScreenDrawingMarkShape)]] = [:]
     static let maximumPictureDrawingRequestsPerReply = 4
     static let pictureDrawingTimeoutInSeconds: TimeInterval = 25
     /// ask("...") written before board(...): shown when the board opens.
@@ -345,14 +374,35 @@ final class ScreenDrawingConductor {
             scheduleMarks(marksBeforeFirstSpokenLine, startingAt: Date(), spacingInSeconds: 0.45)
             marksBeforeFirstSpokenLine.removeAll()
         }
-        // A last scrollTo(n) with no words after it: play it after the voice.
+        // A last scrollTo(n), page() or recap(...) with no words after it:
+        // play it once the last line has been spoken and its drawing is
+        // done. The last line's voice is often still queued behind earlier
+        // lines here, so this waits for it to be scheduled first; turning
+        // the page right away would erase only what is already drawn, and
+        // the pictures of the lines still to come would land on the new page.
         if !marksWaitingForNewPageSectionLine.isEmpty {
-            let lastSpokenLineEndDate = spokenLineBeats.last.flatMap { spokenLineBeat in
-                spokenLineBeat.playbackStartDate?.addingTimeInterval(spokenLineBeat.playbackDurationInSeconds)
-            } ?? Date()
-            scheduleMarks(marksWaitingForNewPageSectionLine, startingAt: max(Date(), lastSpokenLineEndDate), spacingInSeconds: 0.45)
+            let trailingPageSectionMarks = marksWaitingForNewPageSectionLine
             marksWaitingForNewPageSectionLine.removeAll()
             isNewPageSectionWaitingForSpokenLine = false
+            let lastSpokenLineBeat = spokenLineBeats.last
+            let trailingPageSectionTask = Task { [weak self] in
+                let waitingStartDate = Date()
+                while let lastSpokenLineBeat, lastSpokenLineBeat.playbackStartDate == nil {
+                    guard !Task.isCancelled else { return }
+                    // Speech that never starts (it failed) shouldn't hold the page forever.
+                    if Date().timeIntervalSince(waitingStartDate) > Self.trailingPageSectionLongestWaitInSeconds { break }
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                guard !Task.isCancelled, let self else { return }
+                let trailingPageSectionStartDate = Self.trailingPageSectionStartDate(
+                    lastLinePlaybackStartDate: lastSpokenLineBeat?.playbackStartDate,
+                    lastLinePlaybackDurationInSeconds: lastSpokenLineBeat?.playbackDurationInSeconds ?? 0,
+                    lastLineDrawingEndDate: lastSpokenLineBeat?.nextLateMarkStartDate ?? .distantPast,
+                    now: Date()
+                )
+                self.scheduleMarks(trailingPageSectionMarks, startingAt: trailingPageSectionStartDate, spacingInSeconds: 0.45)
+            }
+            scheduledStepTasks.append(trailingPageSectionTask)
         }
 
         // Anything said before the block was already pushed; this speaks
@@ -389,6 +439,28 @@ final class ScreenDrawingConductor {
     // MARK: - Script Lines
 
     private func handleScriptLine(_ scriptLine: String) async {
+        // A storyboard line becomes the board lines it stands for, played
+        // one by one like lines the model wrote itself.
+        let fixNoteCountBefore = storyboardCompiler.fixNotes.count
+        if let storyboardLines = storyboardCompiler.expandedScriptLines(forScriptLine: scriptLine) {
+            print("✏️ Screen drawing: storyboard line → \(storyboardLines.count) board lines")
+            for fixNote in storyboardCompiler.fixNotes.dropFirst(fixNoteCountBefore) {
+                print("✏️ Screen drawing: storyboard fix: \(fixNote)")
+            }
+            // Pictures ready early: every thing the story names gets its
+            // picture found, or drawn on the side, before its beat.
+            for iconWord in storyboardCompiler.takeIconWordsOfNewThings() {
+                prefetchPictureIfMissing(forIconWord: iconWord)
+            }
+            for storyboardLine in storyboardLines {
+                await handleParsedScriptLine(storyboardLine)
+            }
+            return
+        }
+        await handleParsedScriptLine(scriptLine)
+    }
+
+    private func handleParsedScriptLine(_ scriptLine: String) async {
         switch ScreenDrawingLineParser.parse(scriptLine) {
         case .ignored(let reason):
             if reason != "blank" {
@@ -499,6 +571,17 @@ final class ScreenDrawingConductor {
                     }
                 }
             ))
+        case .thinkingPause(let seconds):
+            extraPauseBeforeNextSpokenLineInSeconds += seconds
+        case .dimEarlierNotes:
+            // Dims when the current line starts speaking, so the new beat's
+            // marks are the only bright ones (no wait added to the drawing).
+            guard activeBoardLayout != nil, let currentSpokenLineBeat = spokenLineBeats.last else { return }
+            if currentSpokenLineBeat.playbackStartDate == nil {
+                currentSpokenLineBeat.dimsEarlierNotesAtStart = true
+            } else {
+                screenDrawingCanvas.dimBoardNoteMarks(startedBefore: Date())
+            }
         case .recolorMark(let markIdentifier, let inkColor, let customColor):
             addPlacedMark(PlacedMark(
                 shape: nil, displayFrame: .zero, cursorTarget: nil, cursorLabel: nil,
@@ -555,6 +638,9 @@ final class ScreenDrawingConductor {
             placedMark.customInkColor = .navy
         }
         placedMark.markIdentifier = markOptions.markIdentifier
+        if case .boardNote = command {
+            placedMark.markIdentifier = ScreenDrawingBoardCaptionStrip.markIdentifier
+        }
         if let activeBoardLayout, Self.movesWithBoardCamera(placedShape) {
             placedMark.boardContentFrame = activeBoardLayout.drawingAreaFrame
             placedMark.slidesInWithPageTurn = boardPageNumber > 1
@@ -755,6 +841,52 @@ final class ScreenDrawingConductor {
         scheduledStepTasks.append(pictureDrawingTask)
     }
 
+    /// Starts drawing a storyboard thing's picture before its box exists,
+    /// when it has no detailed picture yet. Boxes placed meanwhile show an
+    /// empty picture spot and get the picture when it comes back.
+    private func prefetchPictureIfMissing(forIconWord iconWord: String) {
+        guard shouldAskModelToDrawPicture(forIconWord: iconWord, currentStoredName: pictureStoredName(forIconWord: iconWord)),
+              let drawPictureWithModel else { return }
+        let normalizedWord = ScreenDrawingDrawnPictureRules.normalizedName(iconWord)
+        pictureDrawingRequestsStarted += 1
+        pictureWordsBeingDrawn.insert(normalizedWord)
+        pictureWordsBeingPrefetched.insert(normalizedWord)
+        screenDrawingCanvas.holdAutomaticErase(forReason: "picture-\(normalizedWord)", atMostSeconds: Self.pictureDrawingTimeoutInSeconds)
+        print("✏️ Screen drawing: asking the model to draw \"\(iconWord)\" ahead of its beat")
+        let pictureDrawingTask = Task { [weak self] in
+            let drawnPicture = await drawPictureWithModel(iconWord)
+            guard let self else { return }
+            self.pictureWordsBeingDrawn.remove(normalizedWord)
+            self.pictureWordsBeingPrefetched.remove(normalizedWord)
+            let waitingBoxes = self.boxesWaitingForPrefetchedPicture.removeValue(forKey: normalizedWord) ?? []
+            defer { self.screenDrawingCanvas.releaseAutomaticEraseHold(forReason: "picture-\(normalizedWord)") }
+            guard !Task.isCancelled, let drawnPicture else {
+                print("✏️ Screen drawing: no usable picture came back for \"\(iconWord)\"")
+                return
+            }
+            ScreenDrawingDrawnPictureStore.shared.save(drawnPicture)
+            self.drawnPictureNamesThisReply.insert(drawnPicture.name)
+            print("✏️ Screen drawing: drew a picture \"\(drawnPicture.name)\" ahead of its beat (\(drawnPicture.layers.count) layers)")
+            for waitingBox in waitingBoxes {
+                guard case .node(let boxRect, let boxText, let boxStyle, _, let boxLook) = waitingBox.shape else { continue }
+                if case .node(let currentBoxRect, _, _, _, _)? = self.boardBoxShapesByName[waitingBox.name], currentBoxRect == boxRect {
+                    self.changeBoardBox(named: waitingBox.name, newText: nil, newIconWord: drawnPicture.name, newLookWord: nil)
+                    continue
+                }
+                guard let drawnPictureStoredName = self.pictureStoredName(forIconWord: drawnPicture.name, boxStyle: boxStyle) else { continue }
+                let boxShapeWithDrawnPicture = ScreenDrawingMarkShape.node(
+                    rect: boxRect,
+                    text: boxText,
+                    style: boxStyle,
+                    iconSymbolName: drawnPictureStoredName,
+                    look: boxLook
+                )
+                _ = self.screenDrawingCanvas.changeBoardBoxMark(at: boxRect, to: boxShapeWithDrawnPicture)
+            }
+        }
+        scheduledStepTasks.append(pictureDrawingTask)
+    }
+
     /// Check marks are green and crosses red unless the model picks a
     /// color; everything else uses the cursor's blue.
     nonisolated static func defaultInkColor(for markShape: ScreenDrawingMarkShape) -> ScreenDrawingInkColor {
@@ -769,7 +901,21 @@ final class ScreenDrawingConductor {
     }
 
     private func startSpokenLine(_ spokenText: String) {
+        // On a whiteboard, the previous line's drawing gets to finish (plus
+        // a breath) before this line is spoken, so the explainer never
+        // rushes ahead of its pictures.
+        var pauseBeforeInSeconds: TimeInterval = 0
+        if let previousSpokenLineBeat = spokenLineBeats.last, previousSpokenLineBeat.hasBoardMarks {
+            pauseBeforeInSeconds = Self.pauseBeforeNextBoardLine(
+                previousLineDrawingSeconds: Self.sequentialDrawingDuration(of: previousSpokenLineBeat.allPlacedMarks.map { $0.revealAndHoldSeconds }),
+                previousLineSpeakingSeconds: SentenceBySentenceSpeechStream.estimatedSpeakingDuration(of: previousSpokenLineBeat.spokenText)
+            )
+        }
+        // A predict beat asked a question: time to think before the answer.
+        pauseBeforeInSeconds += extraPauseBeforeNextSpokenLineInSeconds
+        extraPauseBeforeNextSpokenLineInSeconds = 0
         let spokenLineBeat = SpokenLineBeat()
+        spokenLineBeat.spokenText = spokenText
         if spokenLineBeats.isEmpty {
             spokenLineBeat.marksWaitingForPlayback = marksBeforeFirstSpokenLine
             marksBeforeFirstSpokenLine.removeAll()
@@ -779,10 +925,15 @@ final class ScreenDrawingConductor {
             marksWaitingForNewPageSectionLine.removeAll()
             isNewPageSectionWaitingForSpokenLine = false
         }
+        // Marks carried over from before this line belong to its drawing.
+        spokenLineBeat.allPlacedMarks = spokenLineBeat.marksWaitingForPlayback
+        if activeBoardLayout != nil && !spokenLineBeat.marksWaitingForPlayback.isEmpty {
+            spokenLineBeat.hasBoardMarks = true
+        }
         spokenLineBeats.append(spokenLineBeat)
         spokenLines.append(spokenText)
 
-        speechStream.pushSpokenLine(spokenText) { [weak self, weak spokenLineBeat] playbackStartDate, playbackDurationInSeconds in
+        speechStream.pushSpokenLine(spokenText, pauseBeforeInSeconds: pauseBeforeInSeconds) { [weak self, weak spokenLineBeat] playbackStartDate, playbackDurationInSeconds in
             guard let self, let spokenLineBeat else { return }
             self.spokenLinePlaybackScheduled(spokenLineBeat, playbackStartDate: playbackStartDate, playbackDurationInSeconds: playbackDurationInSeconds)
         }
@@ -797,6 +948,10 @@ final class ScreenDrawingConductor {
             marksBeforeFirstSpokenLine.append(placedMark)
             return
         }
+        currentSpokenLineBeat.allPlacedMarks.append(placedMark)
+        if activeBoardLayout != nil {
+            currentSpokenLineBeat.hasBoardMarks = true
+        }
         guard currentSpokenLineBeat.playbackStartDate != nil else {
             currentSpokenLineBeat.marksWaitingForPlayback.append(placedMark)
             return
@@ -804,7 +959,10 @@ final class ScreenDrawingConductor {
         // Its line is already being spoken: draw it now, after the previous
         // mark of that line.
         let lateMarkStartDate = max(Date(), currentSpokenLineBeat.nextLateMarkStartDate)
-        currentSpokenLineBeat.nextLateMarkStartDate = lateMarkStartDate.addingTimeInterval(0.4 + placedMark.holdsFollowingMarksForSeconds)
+        let lateMarkStepInSeconds = currentSpokenLineBeat.hasBoardMarks
+            ? Self.sequentialMarkStep(revealSeconds: placedMark.revealSeconds)
+            : 0.4
+        currentSpokenLineBeat.nextLateMarkStartDate = lateMarkStartDate.addingTimeInterval(lateMarkStepInSeconds + placedMark.holdsFollowingMarksForSeconds)
         scheduleMarks([placedMark], startingAt: lateMarkStartDate, spacingInSeconds: 0)
     }
 
@@ -813,12 +971,94 @@ final class ScreenDrawingConductor {
         spokenLineBeat.playbackStartDate = playbackStartDate
         spokenLineBeat.playbackDurationInSeconds = playbackDurationInSeconds
 
+        if spokenLineBeat.dimsEarlierNotesAtStart {
+            let dimmingTask = Task { [weak self] in
+                let secondsUntilLineStarts = playbackStartDate.timeIntervalSinceNow
+                if secondsUntilLineStarts > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(secondsUntilLineStarts * 1_000_000_000))
+                }
+                guard !Task.isCancelled, let self else { return }
+                self.screenDrawingCanvas.dimBoardNoteMarks(startedBefore: playbackStartDate)
+            }
+            scheduledStepTasks.append(dimmingTask)
+        }
+
         let waitingMarks = spokenLineBeat.marksWaitingForPlayback
         spokenLineBeat.marksWaitingForPlayback.removeAll()
+        let totalHoldInSeconds = waitingMarks.reduce(0) { holdSoFar, waitingMark in holdSoFar + waitingMark.holdsFollowingMarksForSeconds }
+        if spokenLineBeat.hasBoardMarks || activeBoardLayout != nil {
+            // Whiteboard: one thing at a time, each starting once most of
+            // the one before it is drawn.
+            let markStartOffsets = Self.sequentialMarkStartOffsets(revealSeconds: waitingMarks.map(\.revealSeconds))
+            scheduleMarks(waitingMarks, startingAt: playbackStartDate, spacingInSeconds: 0, markStartOffsetsInSeconds: markStartOffsets)
+            let stepsInSeconds = waitingMarks.reduce(0) { stepsSoFar, waitingMark in stepsSoFar + Self.sequentialMarkStep(revealSeconds: waitingMark.revealSeconds) }
+            spokenLineBeat.nextLateMarkStartDate = playbackStartDate.addingTimeInterval(stepsInSeconds + totalHoldInSeconds)
+            return
+        }
         let markSpacingInSeconds = Self.markSpacing(forMarkCount: waitingMarks.count, spokenLineDurationInSeconds: playbackDurationInSeconds)
         scheduleMarks(waitingMarks, startingAt: playbackStartDate, spacingInSeconds: markSpacingInSeconds)
-        let totalHoldInSeconds = waitingMarks.reduce(0) { holdSoFar, waitingMark in holdSoFar + waitingMark.holdsFollowingMarksForSeconds }
         spokenLineBeat.nextLateMarkStartDate = playbackStartDate.addingTimeInterval(markSpacingInSeconds * Double(waitingMarks.count) + totalHoldInSeconds)
+    }
+
+    /// On a whiteboard the next mark starts once most of this one is drawn
+    /// (pictures build in, names are written), never sooner than 0.45 s
+    /// and never more than 1.5 s later.
+    nonisolated static func sequentialMarkStep(revealSeconds: TimeInterval) -> TimeInterval {
+        min(1.5, max(0.45, revealSeconds * 0.8))
+    }
+
+    /// Start offsets for marks drawn one after another on a whiteboard.
+    nonisolated static func sequentialMarkStartOffsets(revealSeconds: [TimeInterval]) -> [TimeInterval] {
+        var markStartOffsets: [TimeInterval] = []
+        var nextMarkStartOffset: TimeInterval = 0
+        for markRevealSeconds in revealSeconds {
+            markStartOffsets.append(nextMarkStartOffset)
+            nextMarkStartOffset += sequentialMarkStep(revealSeconds: markRevealSeconds)
+        }
+        return markStartOffsets
+    }
+
+    /// How long a line's marks take drawn one after another: every step,
+    /// then the rest of the last mark. Each entry is a mark's reveal plus
+    /// any wait it holds the following marks for.
+    nonisolated static func sequentialDrawingDuration(of revealAndHoldSeconds: [TimeInterval]) -> TimeInterval {
+        guard let lastMarkSeconds = revealAndHoldSeconds.last else { return 0 }
+        let stepsBeforeLastMark = revealAndHoldSeconds.dropLast().reduce(0) { stepsSoFar, markSeconds in
+            stepsSoFar + sequentialMarkStep(revealSeconds: markSeconds)
+        }
+        return stepsBeforeLastMark + lastMarkSeconds
+    }
+
+    /// Silence before a whiteboard line: whatever the previous line's
+    /// drawing still needs once its words end, plus a short breath so the
+    /// picture can land, at most 3 s.
+    /// How long a trailing page turn waits for the last line's voice to be
+    /// scheduled before it goes ahead anyway.
+    nonisolated static let trailingPageSectionLongestWaitInSeconds: TimeInterval = 60
+
+    /// When a page turn with no words after it (a last `recap(...)`,
+    /// `page()` or `scrollTo(n)`) starts: after the last line has been
+    /// spoken and its drawing is done, plus a short breath, and never in
+    /// the past.
+    nonisolated static func trailingPageSectionStartDate(
+        lastLinePlaybackStartDate: Date?,
+        lastLinePlaybackDurationInSeconds: TimeInterval,
+        lastLineDrawingEndDate: Date,
+        now: Date
+    ) -> Date {
+        guard let lastLinePlaybackStartDate else { return now }
+        let lastLineSpeakingEndDate = lastLinePlaybackStartDate.addingTimeInterval(lastLinePlaybackDurationInSeconds)
+        let lastLineFinishedDate = max(lastLineSpeakingEndDate, lastLineDrawingEndDate)
+        return max(now, lastLineFinishedDate.addingTimeInterval(trailingPageSectionBreathInSeconds))
+    }
+
+    /// The breath between the last line and a trailing page turn.
+    nonisolated static let trailingPageSectionBreathInSeconds: TimeInterval = 0.45
+
+    nonisolated static func pauseBeforeNextBoardLine(previousLineDrawingSeconds: TimeInterval, previousLineSpeakingSeconds: TimeInterval) -> TimeInterval {
+        let breathInSeconds: TimeInterval = 0.45
+        let drawingStillNeededInSeconds = max(0, previousLineDrawingSeconds - previousLineSpeakingSeconds)
+        return min(3, breathInSeconds + drawingStillNeededInSeconds)
     }
 
     /// Marks of one line are spread over most of it, but never so tight
@@ -829,12 +1069,25 @@ final class ScreenDrawingConductor {
         return min(1.2, max(0.3, evenSpacing))
     }
 
-    private func scheduleMarks(_ placedMarks: [PlacedMark], startingAt firstStartDate: Date, spacingInSeconds: TimeInterval) {
+    /// `markStartOffsetsInSeconds`, when given, sets each mark's start from
+    /// `firstStartDate` instead of the even spacing.
+    private func scheduleMarks(
+        _ placedMarks: [PlacedMark],
+        startingAt firstStartDate: Date,
+        spacingInSeconds: TimeInterval,
+        markStartOffsetsInSeconds: [TimeInterval]? = nil
+    ) {
         // Time added by scrolls earlier in this list (marks after a scroll
         // wait for the page to arrive).
         var heldTimeInSeconds: TimeInterval = 0
         for (markIndex, placedMark) in placedMarks.enumerated() {
-            let markStartDate = firstStartDate.addingTimeInterval(spacingInSeconds * Double(markIndex) + heldTimeInSeconds)
+            let markStartOffsetInSeconds: TimeInterval
+            if let markStartOffsetsInSeconds, markIndex < markStartOffsetsInSeconds.count {
+                markStartOffsetInSeconds = markStartOffsetsInSeconds[markIndex]
+            } else {
+                markStartOffsetInSeconds = spacingInSeconds * Double(markIndex)
+            }
+            let markStartDate = firstStartDate.addingTimeInterval(markStartOffsetInSeconds + heldTimeInSeconds)
             heldTimeInSeconds += placedMark.holdsFollowingMarksForSeconds
 
             // An erase or recolor of a mark already drawn, or a page scroll.
@@ -981,6 +1234,28 @@ final class ScreenDrawingConductor {
     /// Free words' size in points: the model's size in its own units
     /// (screenshot pixels or board units) scaled to the screen, or the
     /// default (bigger for titles), within readable limits.
+    /// Handwritten notes beside whiteboard boxes: a little smaller than
+    /// box names, so they read as side notes.
+    nonisolated static func boardNoteFontSizeInPoints(pointsPerUnit: CGFloat) -> CGFloat {
+        min(18, max(12, 17 * pointsPerUnit))
+    }
+
+    /// Where a note about a box goes (the top middle of its words, AppKit
+    /// coordinates, y up): just under the box when it fits inside the
+    /// board's drawing area, else just above it, kept inside the area
+    /// side to side.
+    nonisolated static func boardNoteTopCenter(besideBoxFrame boxFrame: CGRect, noteSize: CGSize, drawingAreaFrame: CGRect) -> CGPoint {
+        let gapInPoints: CGFloat = 4
+        let halfNoteWidth = min(noteSize.width, drawingAreaFrame.width) / 2
+        let noteCenterX = min(max(boxFrame.midX, drawingAreaFrame.minX + halfNoteWidth), drawingAreaFrame.maxX - halfNoteWidth)
+        let topBelowBox = boxFrame.minY - gapInPoints
+        if topBelowBox - noteSize.height >= drawingAreaFrame.minY {
+            return CGPoint(x: noteCenterX, y: topBelowBox)
+        }
+        let topAboveBox = min(drawingAreaFrame.maxY, boxFrame.maxY + gapInPoints + noteSize.height)
+        return CGPoint(x: noteCenterX, y: topAboveBox)
+    }
+
     nonisolated static func styledTextSizeInPoints(style: ScreenDrawingTextStyle, pointsPerUnit: CGFloat) -> CGFloat {
         let sizeInPoints: CGFloat
         if let sizeInModelUnits = style.size {
@@ -1124,6 +1399,7 @@ final class ScreenDrawingConductor {
         }
         switch command {
         case .boardNode, .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardChange, .boardTie,
+             .boardNote, .boardPoint, .boardRing,
              .boardChart, .boardTable, .boardFormula, .boardPage, .boardSteps, .boardTick, .boardRecap:
             print("✏️ Screen drawing: a whiteboard line outside a board was skipped")
             return nil
@@ -1281,9 +1557,10 @@ final class ScreenDrawingConductor {
             }
             return await placeCallout(calloutRect: calloutRect, text: text, screenCapture: screenCapture)
 
-        case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
+        case .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen, .dimEarlierNotes, .thinkingPause,
              .waitForUser, .finishWalkthrough, .board, .boardNode, .endBoard,
              .boardBox, .boardGroup, .boardLink, .boardFlow, .boardFocus, .boardChange, .boardTie,
+             .boardNote, .boardPoint, .boardRing,
              .boardChart, .boardTable, .boardFormula, .boardPage, .boardSteps, .boardTick, .boardRecap,
              .boardQuestion, .boardCameraPush, .boardCameraPullBack, .pictureStart, .pictureLayer, .pictureEnd:
             return nil
@@ -1714,6 +1991,14 @@ final class ScreenDrawingConductor {
             // swaps it in when it arrives. Meanwhile the symbol shows, or an
             // empty picture spot so the box already has its picture layout.
             var pictureWordToDraw: String?
+            // Its picture is already being drawn ahead (a storyboard named
+            // it): an empty picture spot now, the picture when it arrives.
+            let prefetchedPictureWord = iconWord
+                .map { ScreenDrawingDrawnPictureRules.normalizedName($0) }
+                .flatMap { pictureWordsBeingPrefetched.contains($0) ? $0 : nil }
+            if let prefetchedPictureWord, boxStyle != .diamond, iconSymbolName == nil {
+                iconSymbolName = ScreenDrawingPictureReference.pendingDrawnPrefix + prefetchedPictureWord
+            }
             if let iconWord, boxStyle != .diamond, shouldAskModelToDrawPicture(forIconWord: iconWord, currentStoredName: iconSymbolName) {
                 pictureWordToDraw = iconWord
                 if iconSymbolName == nil {
@@ -1750,6 +2035,9 @@ final class ScreenDrawingConductor {
                 look: ScreenDrawingBoardPictureLook.named(lookWord) ?? .normal
             )
             boardBoxShapesByName[name] = boxShape
+            if let prefetchedPictureWord, boxStyle != .diamond {
+                boxesWaitingForPrefetchedPicture[prefetchedPictureWord, default: []].append((name, boxShape))
+            }
             if let pictureWordToDraw {
                 askModelToDrawPicture(forIconWord: pictureWordToDraw, boxName: name, boxShape: boxShape)
             }
@@ -1778,6 +2066,32 @@ final class ScreenDrawingConductor {
         case .boardFocus(let name):
             guard let focusedBox = boardBoxFrame(named: name) else { return nil }
             return boardMarkWithCursorBeside(.boxGlow(rect: focusedBox.frame), boxFrame: focusedBox.frame)
+        case .boardNote(let name, let text):
+            guard let annotatedBox = boardBoxFrame(named: name) else { return nil }
+            // A caption in the strip under the drawing, not words squeezed
+            // under the picture (they ran into links and other pictures);
+            // the cursor still goes to the picture it's about, and the
+            // next caption fades this one (see `placeAndAddMark`).
+            var captionStyle = ScreenDrawingTextStyle()
+            captionStyle.alignment = .center
+            captionStyle.fontName = ScreenDrawingBoardTheme.captionFontName
+            captionStyle.size = ScreenDrawingBoardCaptionStrip.fontSizeInPoints(pointsPerUnit: boardLayout.pointsPerUnit)
+            let captionText = ScreenDrawingStoryboardText.limitedToWordCount(text, maximumWordCount: ScreenDrawingBoardCaptionStrip.maximumWordCount)
+            let captionSize = ScreenDrawingStyledTextLayout.estimatedSize(of: captionText, style: captionStyle)
+            let captionTopCenter = ScreenDrawingBoardCaptionStrip.captionTopCenter(
+                captionStripFrame: boardLayout.captionStripFrame,
+                captionHeightInPoints: captionSize.height
+            )
+            return boardMarkWithCursorBeside(.styledText(origin: captionTopCenter, text: captionText, style: captionStyle), boxFrame: annotatedBox.frame)
+        case .boardPoint(let name, let label):
+            guard let pointedBox = boardBoxFrame(named: name) else { return nil }
+            // Not riding along: the cursor flies there first, with its
+            // bubble, and the small ring lands as it arrives.
+            let pointedSpot = spotThroughBoardCamera(ScreenDrawingBoardPictureNode.cursorSpot(besideBoxFrame: pointedBox.frame))
+            return PlacedMark(shape: .pointRing(center: pointedSpot), displayFrame: displayFrame, cursorTarget: pointedSpot, cursorLabel: label ?? "")
+        case .boardRing(let name, let label):
+            guard let ringedBox = boardBoxFrame(named: name) else { return nil }
+            return boardMarkWithCursorBeside(.ring(rect: ringedBox.frame.insetBy(dx: -6, dy: -6), label: label), boxFrame: ringedBox.frame)
         case .boardChart(let kind, _, let items, let unit, let column, let row):
             let chartArea = ScreenDrawingChartLayout.areaInBoardUnits(
                 column: column, row: row,
@@ -1811,7 +2125,7 @@ final class ScreenDrawingConductor {
             // They are about the real screen; the board is Clicky's own.
             print("✏️ Screen drawing: zoom or callout on a board was skipped (use endBoard() first)")
             return nil
-        case .board, .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen,
+        case .board, .say, .onScreen, .clearDrawing, .eraseMark, .recolorMark, .scrollToPageScreen, .dimEarlierNotes, .thinkingPause,
              .waitForUser, .finishWalkthrough, .endBoard, .boardTie, .boardPage, .boardChange,
              .boardQuestion, .boardCameraPush, .boardCameraPullBack, .pictureStart, .pictureLayer, .pictureEnd:
             return nil
@@ -1918,10 +2232,18 @@ nonisolated enum ScreenDrawingRingSnapping {
     /// since the model's box is rough) and about the same size: not a tiny
     /// icon inside a big ring around a whole panel, and not a whole toolbar
     /// around a small ring.
-    static func shouldSnapRing(modelRect: CGRect, toControlFrame controlFrame: CGRect) -> Bool {
+    ///
+    /// A control whose name matches the ring's label well (found by name in
+    /// the window, the model's box being off) is the thing meant: the ring
+    /// goes around it wherever it is, unless it is far bigger than the box.
+    static func shouldSnapRing(modelRect: CGRect, toControlFrame controlFrame: CGRect, labelMatchScore: Double = 0) -> Bool {
         guard modelRect.width > 0, modelRect.height > 0,
               controlFrame.width > 0, controlFrame.height > 0 else {
             return false
+        }
+        if labelMatchScore >= PrecisePointingSnapper.windowLabelSearchMinimumMatchScore {
+            let modelArea = max(400, modelRect.width * modelRect.height)
+            return controlFrame.width * controlFrame.height / modelArea <= 9
         }
         let centerSlack = max(16, max(modelRect.width, modelRect.height) * 0.25)
         let modelRectWithSlack = modelRect.insetBy(dx: -centerSlack, dy: -centerSlack)

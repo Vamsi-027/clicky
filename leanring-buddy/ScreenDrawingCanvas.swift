@@ -447,6 +447,9 @@ nonisolated struct ScreenDrawingMark: Identifiable, Sendable {
     /// Any color beyond the six inks (`color: "#0FA3A3"`); drawn instead of
     /// `inkColor` when set.
     var customInkColor: ScreenDrawingRGBColor? = nil
+    /// Set when a later storyboard beat starts: this note, point or ring
+    /// eases down to 40% so the new beat stands out.
+    var dimmingStartDate: Date? = nil
 
     var revealEndDate: Date {
         drawStartDate.addingTimeInterval(revealDurationInSeconds)
@@ -477,9 +480,10 @@ final class ScreenDrawingCanvas: ObservableObject {
     /// Marks erase themselves this long after the last one finished drawing
     /// Short, so the drawing never sits over what the user is working on.
     static let marksStayOnScreenInSeconds: TimeInterval = 3
-    /// A drawing with a whiteboard card stays a little longer, so the
-    /// diagram can be read.
-    static let boardStaysOnScreenInSeconds: TimeInterval = 8
+    /// A drawing with a whiteboard card stays longer, so the finished
+    /// explainer can be read at leisure (the next push-to-talk still
+    /// clears it at once).
+    static let boardStaysOnScreenInSeconds: TimeInterval = 12
 
     /// True while a walkthrough waits for the user to click its target:
     /// the drawing stays up (no automatic erase) so the ring is still there
@@ -529,6 +533,17 @@ final class ScreenDrawingCanvas: ObservableObject {
         // A new mark while the old drawing is fading: drop the old one now.
         if erasingStartDate != nil {
             removeAllMarksNow()
+        }
+
+        // A new board caption: the one before it fades just as this one
+        // starts, so the strip holds one line at a time.
+        if markIdentifier == ScreenDrawingBoardCaptionStrip.markIdentifier, boardContentRect != nil {
+            let earlierCaptionFadeStartDate = drawStartDate.addingTimeInterval(-ScreenDrawingBoardCaptionStrip.earlierCaptionFadeLeadInSeconds)
+            for markIndex in marks.indices where marks[markIndex].markIdentifier == ScreenDrawingBoardCaptionStrip.markIdentifier
+                && marks[markIndex].drawStartDate < drawStartDate
+                && marks[markIndex].individualErasingStartDate == nil {
+                marks[markIndex].individualErasingStartDate = earlierCaptionFadeStartDate
+            }
         }
 
         nextMarkIdentifier += 1
@@ -611,6 +626,78 @@ final class ScreenDrawingCanvas: ObservableObject {
                 mark.individualErasingStartDate == eraseStartDate
             }
         }
+    }
+
+    /// The board pictures that can be clicked to ask about them: fully
+    /// drawn, not fading, on a board whose camera isn't pushed in (the
+    /// pictures are elsewhere on screen then), with words under them.
+    func boardClickTargets(at date: Date) -> [ScreenDrawingBoardClickTarget] {
+        var boardTitlesByContentRect: [(rect: CGRect, title: String?)] = []
+        for mark in marks {
+            if case .board(let boardRect, let boardTitle, _) = mark.shape, mark.individualErasingStartDate == nil {
+                boardTitlesByContentRect.append((boardRect, boardTitle))
+            }
+        }
+        var clickTargets: [ScreenDrawingBoardClickTarget] = []
+        for mark in marks {
+            guard case .node(let nodeRect, let nodeText, _, let iconSymbolName, _) = mark.shape,
+                  iconSymbolName != nil,
+                  let boardContentRect = mark.boardContentRect,
+                  mark.individualErasingStartDate == nil,
+                  mark.revealProgress(at: date) >= 1,
+                  !nodeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let cameraMovesOnThisBoard = boardCameraMoves.filter { $0.boardContentRect == boardContentRect }
+            if let latestCameraMove = cameraMovesOnThisBoard.last, latestCameraMove.targetRect != nil {
+                continue
+            }
+            let nodeCenter = CGPoint(x: nodeRect.midX, y: nodeRect.midY)
+            let boardTitle = boardTitlesByContentRect.last { $0.rect.contains(nodeCenter) }?.title
+            clickTargets.append(ScreenDrawingBoardClickTarget(frame: nodeRect, thingText: nodeText, boardTitle: boardTitle))
+        }
+        return clickTargets
+    }
+
+    /// How far earlier storyboard notes dim, and how long that takes.
+    nonisolated static let dimmedNoteOpacity: Double = 0.4
+    nonisolated static let noteDimmingDurationInSeconds: TimeInterval = 0.45
+
+    /// Dims the board's notes, points, rings and hand-drawn ticks that
+    /// started before `date` (an earlier beat's), leaving the pictures and
+    /// links bright. Marks on the real screen are left alone.
+    func dimBoardNoteMarks(startedBefore date: Date) {
+        let dimmingStartDate = Date()
+        var didDimMark = false
+        for markIndex in marks.indices {
+            let mark = marks[markIndex]
+            guard mark.boardContentRect != nil,
+                  mark.drawStartDate < date,
+                  mark.individualErasingStartDate == nil,
+                  mark.dimmingStartDate == nil,
+                  Self.isNoteLikeMark(mark.shape) else { continue }
+            marks[markIndex].dimmingStartDate = dimmingStartDate
+            didDimMark = true
+        }
+        if didDimMark {
+            animateUntil(dimmingStartDate.addingTimeInterval(Self.noteDimmingDurationInSeconds))
+        }
+    }
+
+    /// Notes and call-outs, not the diagram itself.
+    nonisolated static func isNoteLikeMark(_ markShape: ScreenDrawingMarkShape) -> Bool {
+        switch markShape {
+        case .pointRing, .ring, .styledText, .label, .write, .underline, .check, .cross:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// 1 until a mark is dimmed, then eases (smoothstep) down to 40%.
+    nonisolated static func dimmedOpacity(dimmingStartDate: Date?, at drawingDate: Date) -> Double {
+        guard let dimmingStartDate else { return 1 }
+        let linearProgress = min(1, max(0, drawingDate.timeIntervalSince(dimmingStartDate) / noteDimmingDurationInSeconds))
+        let easedProgress = linearProgress * linearProgress * (3 - 2 * linearProgress)
+        return 1 - (1 - dimmedNoteOpacity) * easedProgress
     }
 
     /// Fades out the marks the model named `markIdentifier`. Returns false
@@ -1376,10 +1463,20 @@ struct ScreenDrawingMarksView: View {
     private static let stickyNotePaperColor = Color(red: 1.0, green: 0.95, blue: 0.69)
     private static let stickyNoteInkColor = Color(hex: "#0E1C36")
 
-    /// The mark's own color (any color the model named), else its ink.
+    /// The mark's own color (any color the model named), else its ink;
+    /// on a board the ink names use the board's palette.
     static func penColor(for mark: ScreenDrawingMark) -> Color {
         if let customInkColor = mark.customInkColor {
+            // Clicky's navy is the default for free words; on a board it
+            // means "the board's text color" (navy would vanish on the
+            // dark card).
+            if mark.boardContentRect != nil, customInkColor == .navy {
+                return Color(hex: ScreenDrawingBoardTheme.current.primaryTextHex)
+            }
             return swiftUIColor(for: customInkColor)
+        }
+        if mark.boardContentRect != nil {
+            return Color(hex: ScreenDrawingBoardTheme.current.inkHex(for: mark.inkColor))
         }
         return swiftUIColor(for: mark.inkColor)
     }
@@ -1433,6 +1530,7 @@ struct ScreenDrawingMarksView: View {
                     let revealProgress = mark.revealProgress(at: drawingDate)
                     guard revealProgress > 0 else { continue }
                     let markOpacity = Self.fadeOpacity(erasingStartDate: mark.individualErasingStartDate, at: drawingDate)
+                        * ScreenDrawingCanvas.dimmedOpacity(dimmingStartDate: mark.dimmingStartDate, at: drawingDate)
                     guard markOpacity > 0 else { continue }
                     let viewShape = mark.shape.convertedToView(ofScreenFrame: screenFrame)
                     guard viewShape.approximateBounds.intersects(visibleArea) else { continue }
@@ -1475,6 +1573,7 @@ struct ScreenDrawingMarksView: View {
                                     drawingDate: drawingDate,
                                     wobbleSeed: mark.wobbleSeed,
                                     inkColor: Self.penColor(for: mark),
+                                    isOnBoard: mark.boardContentRect != nil,
                                     revealProgress: 1,
                                     canvasSize: canvasSize,
                                     in: oldShapeContext
@@ -1490,6 +1589,7 @@ struct ScreenDrawingMarksView: View {
                         drawingDate: drawingDate,
                         wobbleSeed: mark.wobbleSeed,
                         inkColor: Self.penColor(for: mark),
+                        isOnBoard: mark.boardContentRect != nil,
                         revealProgress: revealProgressForShape,
                         canvasSize: canvasSize,
                         pictureMorph: pictureMorphForShape,
@@ -1546,6 +1646,9 @@ struct ScreenDrawingMarksView: View {
         drawingDate: Date,
         to markContext: inout GraphicsContext
     ) {
+        // Captions sit in the strip under the drawing: the camera and the
+        // page pan leave them where they are.
+        guard mark.markIdentifier != ScreenDrawingBoardCaptionStrip.markIdentifier else { return }
         let viewBoardContentRect = Self.viewRect(boardContentRect, screenFrame: screenFrame)
 
         var pageTurnOffset: CGFloat = 0
@@ -1621,7 +1724,9 @@ struct ScreenDrawingMarksView: View {
     private static func fadeOpacity(erasingStartDate: Date?, at drawingDate: Date) -> Double {
         guard let erasingStartDate else { return 1 }
         let erasedFraction = drawingDate.timeIntervalSince(erasingStartDate) / ScreenDrawingCanvas.eraseDurationInSeconds
-        return max(0, 1 - erasedFraction)
+        // A fade can be set to start later (a board caption fades when the
+        // next one starts), so before then the mark stays fully there.
+        return min(1, max(0, 1 - erasedFraction))
     }
 
     private func draw(
@@ -1629,13 +1734,43 @@ struct ScreenDrawingMarksView: View {
         drawingDate: Date,
         wobbleSeed: UInt64,
         inkColor penColor: Color,
+        isOnBoard: Bool = false,
         revealProgress: Double,
         canvasSize: CGSize,
         pictureMorph: ScreenDrawingPictureMorph? = nil,
         in graphicsContext: GraphicsContext
     ) {
-        if let strokePath = ScreenDrawingMarkPathBuilder.strokePath(for: viewShape, wobbleSeed: wobbleSeed) {
+        // On a board: clean geometric lines (no hand-drawn wobble) and,
+        // instead of the white casing that keeps lines readable on the
+        // real screen, the card's own color, which leaves a neat gap
+        // where lines cross.
+        let casingColor: Color = isOnBoard ? Self.boardCardColor : .white.opacity(0.85)
+        let boardTheme = ScreenDrawingBoardTheme.current
+        let boardStrokePath = (isOnBoard && boardTheme.usesCrispLines)
+            ? ScreenDrawingMarkPathBuilder.crispBoardStrokePath(for: viewShape)
+            : nil
+        if let strokePath = boardStrokePath ?? ScreenDrawingMarkPathBuilder.strokePath(for: viewShape, wobbleSeed: wobbleSeed) {
             let revealedPath = strokePath.trimmedPath(from: 0, to: revealProgress)
+            let isHighlighterBand: Bool
+            if case .highlight = viewShape { isHighlighterBand = true } else { isHighlighterBand = false }
+            if isOnBoard, boardTheme.paintsWatercolorWashUnderLines, !isHighlighterBand {
+                // Storybook watercolor: a wide, blurred, see-through stroke
+                // of the same color under the line, so it looks soaked into
+                // the paper instead of printed on it.
+                var watercolorWashContext = graphicsContext
+                watercolorWashContext.addFilter(.blur(radius: 2.5))
+                let washColor: Color
+                if case .link = viewShape {
+                    washColor = Self.boardFlowLineColor
+                } else {
+                    washColor = penColor
+                }
+                watercolorWashContext.stroke(
+                    revealedPath,
+                    with: .color(washColor.opacity(0.28)),
+                    style: StrokeStyle(lineWidth: 9, lineCap: .round, lineJoin: .round)
+                )
+            }
             switch viewShape {
             case .highlight(let rect):
                 // A highlighter: a wide translucent band, no glow.
@@ -1645,14 +1780,14 @@ struct ScreenDrawingMarksView: View {
                     style: StrokeStyle(lineWidth: max(8, rect.height + 4), lineCap: .butt, lineJoin: .round)
                 )
             case .link:
-                // The explainer look: a line of short warm dashes, like
-                // light travelling, that keep flowing from the first box to
-                // the second while the drawing is up.
-                let dashFlowPhase = -CGFloat((drawingDate.timeIntervalSinceReferenceDate * 26).truncatingRemainder(dividingBy: 17))
+                // One calm solid stroke in the look's link color (the dark
+                // math-video look adds a small arrow head through
+                // `crispBoardStrokePath`); motion comes from the flowing
+                // dots, not the line itself.
                 graphicsContext.stroke(
                     revealedPath,
                     with: .color(Self.boardFlowLineColor),
-                    style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round, dash: [9, 8], dashPhase: dashFlowPhase)
+                    style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round)
                 )
             case .group:
                 // A soft dashed outline around boxes that belong together
@@ -1670,7 +1805,7 @@ struct ScreenDrawingMarksView: View {
                 // line readable on dark, blue or busy screens.
                 graphicsContext.stroke(
                     revealedPath,
-                    with: .color(.white.opacity(0.85)),
+                    with: .color(casingColor),
                     style: StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round, dash: [10, 7])
                 )
                 graphicsContext.stroke(
@@ -1681,7 +1816,7 @@ struct ScreenDrawingMarksView: View {
             default:
                 graphicsContext.stroke(
                     revealedPath,
-                    with: .color(.white.opacity(0.85)),
+                    with: .color(casingColor),
                     style: StrokeStyle(lineWidth: Self.penLineWidth + 2.5, lineCap: .round, lineJoin: .round)
                 )
                 graphicsContext.stroke(
@@ -1698,6 +1833,29 @@ struct ScreenDrawingMarksView: View {
         switch viewShape {
         case .ring(let rect, let label):
             guard let label, textOpacity > 0 else { return }
+            if isOnBoard {
+                // On a board: plain words in the ring's color just right of
+                // the rectangle (left when the right is the card's edge),
+                // no pill.
+                var boardLabelContext = graphicsContext
+                boardLabelContext.opacity *= textOpacity
+                let resolvedBoardLabel = boardLabelContext.resolve(
+                    Text(label)
+                        .font(Self.boardFont(size: Self.boardNodeFontSize, weight: .medium))
+                        .foregroundColor(penColor)
+                )
+                let boardLabelWidth = resolvedBoardLabel.measure(in: CGSize(width: 400, height: 100)).width
+                let surroundingRect = rect.insetBy(dx: -6, dy: -6)
+                let fitsOnTheRight = surroundingRect.maxX + 10 + boardLabelWidth < canvasSize.width
+                boardLabelContext.draw(
+                    resolvedBoardLabel,
+                    at: fitsOnTheRight
+                        ? CGPoint(x: surroundingRect.maxX + 10, y: rect.midY)
+                        : CGPoint(x: surroundingRect.minX - 10, y: rect.midY),
+                    anchor: fitsOnTheRight ? .leading : .trailing
+                )
+                return
+            }
             // The name sits just outside the loop (which is wider than the
             // box), on the right unless it would run off the screen.
             let ringLoopGeometry = ScreenDrawingMarkPathBuilder.ringLoopGeometry(hugging: rect)
@@ -1820,7 +1978,7 @@ struct ScreenDrawingMarksView: View {
             }
             let resolvedNodeText = graphicsContext.resolve(
                 Text(text)
-                    .font(ClickyFonts.spoken(size: Self.boardNodeFontSize))
+                    .font(Self.boardFont(size: Self.boardNodeFontSize))
                     .foregroundColor(Self.boardInkColor)
             )
             let availableTextSize = CGSize(
@@ -1833,7 +1991,7 @@ struct ScreenDrawingMarksView: View {
                 // A board shrunk for a small display: a smaller size fits.
                 resolvedNodeTextThatFits = graphicsContext.resolve(
                     Text(text)
-                        .font(ClickyFonts.spoken(size: Self.boardNodeSmallFontSize))
+                        .font(Self.boardFont(size: Self.boardNodeSmallFontSize))
                         .foregroundColor(Self.boardInkColor)
                 )
                 measuredTextSize = resolvedNodeTextThatFits.measure(in: availableTextSize)
@@ -1878,8 +2036,8 @@ struct ScreenDrawingMarksView: View {
             linkLabelContext.opacity *= textOpacity
             linkLabelContext.draw(
                 Text(label)
-                    .font(ClickyFonts.spoken(size: Self.boardGroupLabelFontSize))
-                    .foregroundColor(Self.boardInkColor.opacity(0.8)),
+                    .font(Self.boardFont(size: Self.boardGroupLabelFontSize).italic())
+                    .foregroundColor(Self.boardSecondaryTextColor),
                 at: CGPoint(x: lineMiddle.x, y: lineMiddle.y - 8),
                 anchor: .bottom
             )
@@ -1892,8 +2050,8 @@ struct ScreenDrawingMarksView: View {
             groupLabelContext.opacity *= textOpacity
             groupLabelContext.draw(
                 Text(label)
-                    .font(ClickyFonts.spoken(size: Self.boardGroupLabelFontSize))
-                    .foregroundColor(Self.boardInkColor.opacity(0.75)),
+                    .font(Self.boardFont(size: Self.boardGroupLabelFontSize).italic())
+                    .foregroundColor(Self.boardSecondaryTextColor),
                 at: CGPoint(x: rect.minX + 14, y: rect.minY + 5),
                 anchor: .topLeading
             )
@@ -2039,7 +2197,7 @@ struct ScreenDrawingMarksView: View {
             )
 
         case .styledText(let origin, let text, let style):
-            drawStyledText(text, origin: origin, style: style, inkColor: penColor, revealProgress: revealProgress, in: graphicsContext)
+            drawStyledText(text, origin: origin, style: style, inkColor: penColor, isOnBoard: isOnBoard, revealProgress: revealProgress, in: graphicsContext)
 
         case .pointRing, .highlight, .underline, .check, .cross:
             return
@@ -2094,6 +2252,7 @@ struct ScreenDrawingMarksView: View {
         origin: CGPoint,
         style: ScreenDrawingTextStyle,
         inkColor: Color,
+        isOnBoard: Bool = false,
         revealProgress: Double,
         in graphicsContext: GraphicsContext
     ) {
@@ -2127,7 +2286,8 @@ struct ScreenDrawingMarksView: View {
                 + Text(hiddenRemainder).font(font).foregroundColor(.clear)
         }
 
-        if style.backgroundColor == nil {
+        // On a board the card is calm already, so the words need no casing.
+        if style.backgroundColor == nil, !isOnBoard {
             let casingWidth = max(1.2, fontSize / 18)
             let casingText = graphicsContext.resolve(typedWords(in: .white.opacity(0.9)))
             for casingAngleIndex in 0..<8 {
@@ -2174,7 +2334,7 @@ struct ScreenDrawingMarksView: View {
         let sidePadding = ScreenDrawingQuestionPillLayout.sidePaddingInPoints
         let resolvedQuestion = graphicsContext.resolve(
             Text(text)
-                .font(ClickyFonts.display(size: ScreenDrawingQuestionPillLayout.fontSize))
+                .font(Self.boardFont(size: ScreenDrawingQuestionPillLayout.fontSize, weight: .medium))
                 .foregroundColor(.white)
         )
         let questionSize = resolvedQuestion.measure(in: CGSize(width: max(40, rect.width - sidePadding * 2), height: rect.height))
@@ -2387,7 +2547,7 @@ struct ScreenDrawingMarksView: View {
         func resolvedNameText(_ nameText: String) -> GraphicsContext.ResolvedText {
             graphicsContext.resolve(
                 Text(nameText)
-                    .font(ClickyFonts.spoken(size: nameFontSize))
+                    .font(Self.boardFont(size: nameFontSize))
                     .foregroundColor(Self.boardInkColor)
             )
         }
@@ -2400,6 +2560,22 @@ struct ScreenDrawingMarksView: View {
         let pictureProgress = pictureMorph == nil ? min(1, revealProgress / ScreenDrawingPictureBuild.pictureShareOfReveal) : 1
         let easedPictureProgress = ScreenDrawingSceneEasing.easeOut(pictureProgress)
         let popScale = CGFloat(0.7 + 0.3 * easedPictureProgress)
+
+        // Storybook watercolor: a pale, soft-edged color bloom behind the
+        // picture, painted in as the picture builds.
+        if pictureProgress > 0, let bloomHex = ScreenDrawingBoardTheme.current.pictureBloomHex(forPictureNamed: text) {
+            var bloomContext = graphicsContext
+            bloomContext.addFilter(.blur(radius: 6))
+            bloomContext.opacity *= 0.65 * min(1, pictureProgress * 1.4)
+            let bloomSize = pictureNodeParts.picture.width * 1.12 * popScale
+            let bloomRect = CGRect(
+                x: pictureNodeParts.picture.midX - bloomSize / 2,
+                y: pictureNodeParts.picture.midY - bloomSize * 0.46,
+                width: bloomSize,
+                height: bloomSize * 0.92
+            )
+            bloomContext.fill(Path(ellipseIn: bloomRect), with: .color(Color(hex: bloomHex)))
+        }
         var heroIllustrationName: String?
         if case .symbol(let pictureSymbolName) = ScreenDrawingPictureReference(storedName: symbolName) {
             heroIllustrationName = ScreenDrawingIllustrations.illustrationName(forSymbolName: pictureSymbolName)
@@ -2598,13 +2774,13 @@ struct ScreenDrawingMarksView: View {
         Color(hex: "#f2a600"), Color(hex: "#ee7fac"), Color(hex: "#008a17"),
     ]
     /// Axis lines stay quiet so the data stands out.
-    private static let chartAxisColor = Color(hex: "#C9CED8")
-    private static let chartSecondaryTextColor = Color(hex: "#56647A")
+    private static var chartAxisColor: Color { Color(hex: ScreenDrawingBoardTheme.current.ruleHex) }
+    private static var chartSecondaryTextColor: Color { boardSecondaryTextColor }
     private static let chartLabelFontSize: CGFloat = 12
 
     private func chartText(_ words: String, isStrong: Bool = false) -> Text {
         Text(words)
-            .font(.system(size: Self.chartLabelFontSize, weight: isStrong ? .semibold : .regular, design: .rounded))
+            .font(Self.boardFont(size: Self.chartLabelFontSize, weight: isStrong ? .semibold : .regular))
             .foregroundColor(isStrong ? Self.boardInkColor : Self.chartSecondaryTextColor)
     }
 
@@ -2874,7 +3050,7 @@ struct ScreenDrawingMarksView: View {
             let textRect = ScreenDrawingLessonLayout.textRect(inStepRow: rowFrame)
             let resolvedStepText = graphicsContext.resolve(
                 Text(items[rowIndex])
-                    .font(ClickyFonts.spoken(size: fontSize))
+                    .font(Self.boardFont(size: fontSize))
                     .foregroundColor(Self.boardInkColor)
             )
             let measuredStepTextSize = resolvedStepText.measure(in: textRect.size)
@@ -2957,18 +3133,29 @@ struct ScreenDrawingMarksView: View {
         }
     }
     private static let boardTitleFontSize: CGFloat = 22
-    /// Clicky's navy ink, for words on the white board (16:1 on white).
-    private static let boardInkColor = Color(hex: "#0E1C36")
-    /// The explainer's flowing dashed lines between pictures (warm, like
-    /// light travelling).
-    private static let boardFlowLineColor = Color(hex: "#F2A93B")
-    /// Pictures without a natural color: a slightly softer navy than text.
-    private static let boardPictureInkColor = Color(hex: "#22385E")
+    /// Words on the board, in the board's look (`ScreenDrawingBoardTheme`:
+    /// off-white on the dark card, navy on the white one).
+    private static var boardInkColor: Color { Color(hex: ScreenDrawingBoardTheme.current.primaryTextHex) }
+    /// Lines between pictures: a calm gray, so pictures and words lead.
+    private static var boardFlowLineColor: Color { Color(hex: ScreenDrawingBoardTheme.current.linkLineHex) }
+    /// Pictures without a natural color.
+    private static var boardPictureInkColor: Color { Color(hex: ScreenDrawingBoardTheme.current.pictureInkHex) }
+    private static var boardSecondaryTextColor: Color { Color(hex: ScreenDrawingBoardTheme.current.secondaryTextHex) }
+    /// What sits under a board line where the real screen gets a white
+    /// casing: the card's own color, so crossing lines get a clean gap.
+    private static var boardCardColor: Color { Color(hex: ScreenDrawingBoardTheme.current.cardFillHex) }
 
-    /// A white card that settles in from slightly smaller, with its title in
-    /// Clicky's hand over a blue highlighter stroke (like the panel's group
-    /// titles). The model's diagram is drawn on top of it.
+    /// Every word on a board is set in the board's crisp serif.
+    private static func boardFont(size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        ScreenDrawingBoardTheme.font(size: size, weight: weight)
+    }
+
+    /// The board's card (near black in the math-video look, white in the
+    /// light one) settles in from slightly smaller, then its title is
+    /// wiped in from left to right in the board's serif. The model's
+    /// diagram is drawn on top of it.
     private func drawBoardCard(rect: CGRect, title: String?, pageLabel: String?, revealProgress: Double, in graphicsContext: GraphicsContext) {
+        let boardTheme = ScreenDrawingBoardTheme.current
         let settleScale = CGFloat(0.97 + 0.03 * min(1, revealProgress * 3))
         var cardContext = graphicsContext
         // The card is in quickly; the rest of the reveal writes the title.
@@ -2979,10 +3166,10 @@ struct ScreenDrawingMarksView: View {
 
         let cardPath = Path(roundedRect: rect, cornerRadius: 18, style: .continuous)
         cardContext.drawLayer { shadowContext in
-            shadowContext.addFilter(.shadow(color: .black.opacity(0.22), radius: 18, x: 0, y: 6))
-            shadowContext.fill(cardPath, with: .color(.white))
+            shadowContext.addFilter(.shadow(color: .black.opacity(boardTheme.cardShadowOpacity), radius: 18, x: 0, y: 6))
+            shadowContext.fill(cardPath, with: .color(Self.boardCardColor))
         }
-        cardContext.stroke(cardPath, with: .color(Self.boardInkColor.opacity(0.08)), lineWidth: 1)
+        cardContext.stroke(cardPath, with: .color(Color(hex: boardTheme.cardEdgeHex).opacity(boardTheme.cardEdgeOpacity)), lineWidth: 1)
 
         if let pageLabel {
             // "2 of 3", quiet in the top-right corner.
@@ -2994,23 +3181,30 @@ struct ScreenDrawingMarksView: View {
         }
 
         guard let title, !title.isEmpty else { return }
-        // Centered at the top and written in letter by letter, like a
-        // teacher writing the heading on the board.
-        let titleProgress = max(0, min(1, (revealProgress - 0.15) / 0.85))
-        let revealedTitleLength = Int((Double(title.count) * titleProgress).rounded(.up))
-        guard revealedTitleLength > 0 else { return }
-        let fullTitleSize = cardContext.resolve(
+        // Centered at the top and wiped in from left to right, like the
+        // titles of a math video.
+        let titleProgress = ScreenDrawingSceneEasing.easeOut(max(0, min(1, (revealProgress - 0.15) / 0.85)))
+        guard titleProgress > 0 else { return }
+        let resolvedTitle = cardContext.resolve(
             Text(title)
-                .font(ClickyFonts.display(size: Self.boardTitleFontSize))
+                .font(Self.boardFont(size: Self.boardTitleFontSize, weight: .medium))
                 .foregroundColor(Self.boardInkColor)
-        ).measure(in: CGSize(width: rect.width - ScreenDrawingBoard.cardPaddingInPoints * 2, height: 60))
-        let titleOrigin = CGPoint(x: rect.midX - fullTitleSize.width / 2, y: rect.minY + 12)
-        cardContext.draw(
-            Text(String(title.prefix(revealedTitleLength)))
-                .font(ClickyFonts.display(size: Self.boardTitleFontSize))
-                .foregroundColor(Self.boardInkColor),
-            in: CGRect(origin: titleOrigin, size: CGSize(width: fullTitleSize.width + 4, height: fullTitleSize.height))
         )
+        let fullTitleSize = resolvedTitle.measure(in: CGSize(width: rect.width - ScreenDrawingBoard.cardPaddingInPoints * 2, height: 60))
+        let titleRect = CGRect(
+            x: rect.midX - fullTitleSize.width / 2,
+            y: rect.minY + 10,
+            width: fullTitleSize.width,
+            height: fullTitleSize.height
+        )
+        var titleContext = cardContext
+        titleContext.clip(to: Path(CGRect(
+            x: titleRect.minX - 2,
+            y: titleRect.minY - 4,
+            width: (titleRect.width + 4) * CGFloat(titleProgress),
+            height: titleRect.height + 8
+        )))
+        titleContext.draw(resolvedTitle, in: titleRect)
     }
 
     /// A pale yellow card with handwriting, tilted a little and popping in

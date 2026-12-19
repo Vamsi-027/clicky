@@ -9,10 +9,12 @@
 //  reads), so after the reply arrives Clicky looks around the model's spot
 //  and moves the cursor onto the center of the real control.
 //
-//  Only a nearby control is ever chosen, and a control whose name matches
-//  the model's label ("save button", "color inspector") wins over one that
-//  is merely closest. When nothing suitable is close, the model's spot is
-//  kept. Runs off the main thread with a small time budget, since it asks
+//  A nearby control whose name matches the model's label ("save button",
+//  "color inspector") wins over one that is merely closest. When nothing
+//  near the spot carries the label's name, the window is searched for the
+//  control that does (within 360 pt), since the model's spot can be off by
+//  more than the nearby probes reach. When nothing suitable is found, the
+//  model's spot is kept. Runs off the main thread with a small time budget, since it asks
 //  other apps.
 //
 
@@ -113,7 +115,135 @@ nonisolated enum PrecisePointingSnapper {
             candidates.append(candidate)
         }
 
-        return chooseSnapTarget(among: candidates, modelPoint: modelPoint, modelLabel: modelLabel)
+        let nearbyResult = chooseSnapTarget(among: candidates, modelPoint: modelPoint, modelLabel: modelLabel)
+        if let nearbyResult, nearbyResult.labelMatchScore >= labelMatchScoreForNearbyMatch {
+            return nearbyResult
+        }
+
+        // Nothing near the spot carries the label's name. The model's spot
+        // is often off by more than the probe rings reach (it reads a
+        // 1024 px screenshot), and the control the spot happens to be on is
+        // then a neighbor, which is how a ring ends up around the wrong
+        // button. Look through the window for the control the label names.
+        if let modelLabel, !significantWords(in: modelLabel).isEmpty,
+           let labelledResult = findControlNamedByLabelInWindow(nearModelPoint: modelPoint, modelLabel: modelLabel) {
+            return labelledResult
+        }
+        return nearbyResult
+    }
+
+    /// A nearby control's name matches the label at least this well.
+    static let labelMatchScoreForNearbyMatch = 0.5
+
+    /// The window search: only controls this close to the model's spot,
+    /// matching the label at least this well, within this time and this
+    /// many elements.
+    static let windowLabelSearchRadiusInPoints: CGFloat = 360
+    static let windowLabelSearchMinimumMatchScore = 0.75
+    static let windowLabelSearchTimeBudgetInSeconds: TimeInterval = 0.35
+    static let windowLabelSearchElementLimit = 3_000
+
+    /// Walks the window under the model's spot (or the focused window) for
+    /// pointable controls and picks the one whose name best matches the
+    /// label, nearest first among equals. Call off the main thread.
+    static func findControlNamedByLabelInWindow(nearModelPoint modelPoint: CGPoint, modelLabel: String) -> PointingSnapResult? {
+        let searchDeadline = Date().addingTimeInterval(windowLabelSearchTimeBudgetInSeconds)
+        guard let windowElement = windowToSearch(nearModelPoint: modelPoint) else { return nil }
+
+        var candidates: [PointingSnapCandidate] = []
+        var elementsToVisit: [AXUIElement] = [windowElement]
+        var visitedElementCount = 0
+        while !elementsToVisit.isEmpty,
+              visitedElementCount < windowLabelSearchElementLimit,
+              Date() < searchDeadline {
+            let element = elementsToVisit.removeFirst()
+            visitedElementCount += 1
+            AccessibilityElementReading.setShortMessagingTimeout(on: element)
+            let role = AccessibilityElementReading.stringAttribute(kAXRoleAttribute, of: element) ?? ""
+            if pointableRoles.contains(role),
+               let elementFrame = AccessibilityElementReading.frameInCoreGraphicsCoordinates(of: element),
+               elementFrame.width > 0, elementFrame.height > 0,
+               elementFrame.width <= largestControlSideInPoints,
+               elementFrame.height <= largestControlSideInPoints {
+                let nameText = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXHelpAttribute]
+                    .compactMap { attributeName in AccessibilityElementReading.stringAttribute(attributeName, of: element) }
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " ")
+                if !nameText.isEmpty {
+                    candidates.append(PointingSnapCandidate(role: role, nameText: nameText, frameInCoreGraphicsCoordinates: elementFrame))
+                }
+            }
+            elementsToVisit.append(contentsOf: AccessibilityElementReading.children(of: element))
+        }
+        return chooseControlNamedByLabel(among: candidates, modelPoint: modelPoint, modelLabel: modelLabel)
+    }
+
+    /// The rules for the window search, free of Accessibility calls so they
+    /// can be tested: a strong name match within the radius, the best match
+    /// first, then the nearest, then the smallest.
+    static func chooseControlNamedByLabel(
+        among candidates: [PointingSnapCandidate],
+        modelPoint: CGPoint,
+        modelLabel: String
+    ) -> PointingSnapResult? {
+        var bestResult: PointingSnapResult?
+        for candidate in candidates {
+            let distance = distanceFromPoint(modelPoint, to: candidate.frameInCoreGraphicsCoordinates)
+            guard distance <= windowLabelSearchRadiusInPoints else { continue }
+            let matchScore = labelMatchScore(modelLabel: modelLabel, candidateName: candidate.nameText)
+            guard matchScore >= windowLabelSearchMinimumMatchScore else { continue }
+            let candidateResult = PointingSnapResult(
+                snappedPointInCoreGraphicsCoordinates: CGPoint(
+                    x: candidate.frameInCoreGraphicsCoordinates.midX,
+                    y: candidate.frameInCoreGraphicsCoordinates.midY
+                ),
+                chosenCandidate: candidate,
+                labelMatchScore: matchScore,
+                distanceFromModelPointInPoints: distance
+            )
+            guard let currentBest = bestResult else {
+                bestResult = candidateResult
+                continue
+            }
+            if matchScore > currentBest.labelMatchScore + 0.001 {
+                bestResult = candidateResult
+            } else if abs(matchScore - currentBest.labelMatchScore) <= 0.001 {
+                if distance < currentBest.distanceFromModelPointInPoints - 0.5 {
+                    bestResult = candidateResult
+                } else if abs(distance - currentBest.distanceFromModelPointInPoints) <= 0.5 {
+                    let candidateArea = candidate.frameInCoreGraphicsCoordinates.width * candidate.frameInCoreGraphicsCoordinates.height
+                    let bestArea = currentBest.chosenCandidate.frameInCoreGraphicsCoordinates.width * currentBest.chosenCandidate.frameInCoreGraphicsCoordinates.height
+                    if candidateArea < bestArea { bestResult = candidateResult }
+                }
+            }
+        }
+        return bestResult
+    }
+
+    /// The window that holds the model's spot, or the focused app's focused
+    /// window when the spot is on Clicky's own overlay or nothing.
+    private static func windowToSearch(nearModelPoint modelPoint: CGPoint) -> AXUIElement? {
+        let systemWideElement = AXUIElementCreateSystemWide()
+        AccessibilityElementReading.setShortMessagingTimeout(on: systemWideElement)
+        var elementAtModelPoint: AXUIElement?
+        if AXUIElementCopyElementAtPosition(systemWideElement, Float(modelPoint.x), Float(modelPoint.y), &elementAtModelPoint) == .success,
+           let elementAtModelPoint {
+            var owningProcessIdentifier: pid_t = 0
+            let isOwnElement = AXUIElementGetPid(elementAtModelPoint, &owningProcessIdentifier) == .success
+                && owningProcessIdentifier == ProcessInfo.processInfo.processIdentifier
+            if !isOwnElement, let windowElement = elementAttribute("AXWindow", of: elementAtModelPoint) {
+                return windowElement
+            }
+        }
+        guard let focusedApplication = elementAttribute(kAXFocusedApplicationAttribute, of: systemWideElement) else { return nil }
+        return elementAttribute(kAXFocusedWindowAttribute, of: focusedApplication)
+    }
+
+    private static func elementAttribute(_ attributeName: String, of element: AXUIElement) -> AXUIElement? {
+        var attributeValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attributeName as CFString, &attributeValue) == .success,
+              let attributeValue, CFGetTypeID(attributeValue) == AXUIElementGetTypeID() else { return nil }
+        return (attributeValue as! AXUIElement)
     }
 
     /// The control under one spot (the element there, walked up to the
@@ -255,7 +385,7 @@ nonisolated enum PrecisePointingSnapper {
         return Double(matchedWordCount) / Double(labelWords.count)
     }
 
-    private static func significantWords(in text: String) -> [String] {
+    static func significantWords(in text: String) -> [String] {
         text.lowercased()
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
             .filter { word in word.count >= 2 && !labelWordsToIgnore.contains(word) }

@@ -31,6 +31,18 @@ nonisolated struct ScreenDrawingBoardLayout: Equatable, Sendable {
     /// The display the card is on (AppKit global).
     let displayFrame: CGRect
 
+    /// The strip along the bottom of the card, under the drawing area,
+    /// where captions go one at a time (`ScreenDrawingBoardCaptionStrip`).
+    var captionStripFrame: CGRect {
+        let stripBottom = cardFrame.minY + ScreenDrawingBoard.cardPaddingInPoints / 2
+        return CGRect(
+            x: drawingAreaFrame.minX,
+            y: stripBottom,
+            width: drawingAreaFrame.width,
+            height: max(1, drawingAreaFrame.minY - stripBottom)
+        )
+    }
+
     /// Board units (top-left origin, clamped to the board) → AppKit global.
     func appKitPoint(forBoardUnitPoint boardUnitPoint: CGPoint) -> CGPoint {
         let clampedX = min(max(0, boardUnitPoint.x), ScreenDrawingBoard.widthInUnits)
@@ -63,6 +75,14 @@ nonisolated enum ScreenDrawingBoard {
     static let cardPaddingInPoints: CGFloat = 16
     /// Room for the title above the drawing area.
     static let titleHeightInPoints: CGFloat = 40
+    /// Room under the drawing area for the caption strip, at one point per
+    /// unit; it shrinks with the board, but not below 70%.
+    static let captionStripHeightInPoints: CGFloat = 46
+
+    static func captionStripHeight(pointsPerUnit: CGFloat) -> CGFloat {
+        captionStripHeightInPoints * max(0.7, pointsPerUnit)
+    }
+
     /// Room kept between the card and the display's edges.
     static let displayMarginInPoints: CGFloat = 24
 
@@ -70,7 +90,7 @@ nonisolated enum ScreenDrawingBoard {
     /// shrinks to at most about half of a small display's width.
     static func pointsPerUnit(forDisplaySize displaySize: CGSize) -> CGFloat {
         let widthLimitedScale = (displaySize.width * 0.5 - cardPaddingInPoints * 2) / widthInUnits
-        let heightLimitedScale = (displaySize.height * 0.6 - cardPaddingInPoints * 2 - titleHeightInPoints) / heightInUnits
+        let heightLimitedScale = (displaySize.height * 0.6 - cardPaddingInPoints * 2 - titleHeightInPoints - captionStripHeightInPoints) / heightInUnits
         return max(0.5, min(1, widthLimitedScale, heightLimitedScale))
     }
 
@@ -78,6 +98,7 @@ nonisolated enum ScreenDrawingBoard {
         CGSize(
             width: widthInUnits * pointsPerUnit + cardPaddingInPoints * 2,
             height: heightInUnits * pointsPerUnit + cardPaddingInPoints * 2 + titleHeightInPoints
+                + captionStripHeight(pointsPerUnit: pointsPerUnit)
         )
     }
 
@@ -97,7 +118,7 @@ nonisolated enum ScreenDrawingBoard {
         )
         let drawingAreaFrame = CGRect(
             x: cardFrame.minX + cardPaddingInPoints,
-            y: cardFrame.minY + cardPaddingInPoints,
+            y: cardFrame.minY + cardPaddingInPoints + captionStripHeight(pointsPerUnit: pointsPerUnit),
             width: widthInUnits * pointsPerUnit,
             height: heightInUnits * pointsPerUnit
         )
