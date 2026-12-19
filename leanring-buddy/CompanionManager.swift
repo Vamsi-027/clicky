@@ -6006,11 +6006,12 @@ final class CompanionManager: ObservableObject {
         )
         guard ScreenDrawingRingSnapping.shouldSnapRing(
             modelRect: modelRectInAppKitCoordinates,
-            toControlFrame: controlFrameInAppKitCoordinates
+            toControlFrame: controlFrameInAppKitCoordinates,
+            labelMatchScore: snapResult.labelMatchScore
         ) else {
             return modelRectInAppKitCoordinates
         }
-        print("✏️ Screen drawing: ring snapped onto \(snapResult.chosenCandidate.role) \"\(snapResult.chosenCandidate.nameText.prefix(40))\"")
+        print("✏️ Screen drawing: ring snapped onto \(snapResult.chosenCandidate.role) \"\(snapResult.chosenCandidate.nameText.prefix(40))\" for \"\(modelLabel ?? "")\" (\(Int(snapResult.distanceFromModelPointInPoints)) pt from the model's box center, name match \(String(format: "%.2f", snapResult.labelMatchScore)))")
         return controlFrameInAppKitCoordinates
     }
 

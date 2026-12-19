@@ -57,4 +57,26 @@ struct PrecisePointingSnapperTests {
         #expect(PrecisePointingSnapper.distanceFromPoint(CGPoint(x: 15, y: 15), to: frame) == 0)
         #expect(PrecisePointingSnapper.distanceFromPoint(CGPoint(x: 0, y: 15), to: frame) == 10)
     }
+
+    @Test func windowSearchFindsAFarControlByItsName() {
+        let cancelButton = control("AXButton", "Cancel", CGRect(x: 100, y: 100, width: 60, height: 24))
+        let exportButton = control("AXButton", "Export", CGRect(x: 300, y: 220, width: 70, height: 24))
+        let snapResult = PrecisePointingSnapper.chooseControlNamedByLabel(among: [cancelButton, exportButton], modelPoint: CGPoint(x: 130, y: 112), modelLabel: "export button")
+        #expect(snapResult?.chosenCandidate.nameText == "Export")
+        #expect(snapResult?.snappedPointInCoreGraphicsCoordinates == CGPoint(x: 335, y: 232))
+    }
+
+    @Test func windowSearchIgnoresWeakOrFarMatches() {
+        let farExportButton = control("AXButton", "Export", CGRect(x: 900, y: 600, width: 70, height: 24))
+        let unrelatedButton = control("AXButton", "Share", CGRect(x: 150, y: 100, width: 60, height: 24))
+        let snapResult = PrecisePointingSnapper.chooseControlNamedByLabel(among: [farExportButton, unrelatedButton], modelPoint: CGPoint(x: 130, y: 112), modelLabel: "export")
+        #expect(snapResult == nil)
+    }
+
+    @Test func windowSearchPrefersTheNearerOfTwoSameNames() {
+        let nearSaveButton = control("AXButton", "Save", CGRect(x: 200, y: 100, width: 60, height: 24))
+        let farSaveButton = control("AXButton", "Save", CGRect(x: 400, y: 100, width: 60, height: 24))
+        let snapResult = PrecisePointingSnapper.chooseControlNamedByLabel(among: [farSaveButton, nearSaveButton], modelPoint: CGPoint(x: 100, y: 112), modelLabel: "save")
+        #expect(snapResult?.chosenCandidate.frameInCoreGraphicsCoordinates.minX == 200)
+    }
 }

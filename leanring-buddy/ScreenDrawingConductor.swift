@@ -2232,10 +2232,18 @@ nonisolated enum ScreenDrawingRingSnapping {
     /// since the model's box is rough) and about the same size: not a tiny
     /// icon inside a big ring around a whole panel, and not a whole toolbar
     /// around a small ring.
-    static func shouldSnapRing(modelRect: CGRect, toControlFrame controlFrame: CGRect) -> Bool {
+    ///
+    /// A control whose name matches the ring's label well (found by name in
+    /// the window, the model's box being off) is the thing meant: the ring
+    /// goes around it wherever it is, unless it is far bigger than the box.
+    static func shouldSnapRing(modelRect: CGRect, toControlFrame controlFrame: CGRect, labelMatchScore: Double = 0) -> Bool {
         guard modelRect.width > 0, modelRect.height > 0,
               controlFrame.width > 0, controlFrame.height > 0 else {
             return false
+        }
+        if labelMatchScore >= PrecisePointingSnapper.windowLabelSearchMinimumMatchScore {
+            let modelArea = max(400, modelRect.width * modelRect.height)
+            return controlFrame.width * controlFrame.height / modelArea <= 9
         }
         let centerSlack = max(16, max(modelRect.width, modelRect.height) * 0.25)
         let modelRectWithSlack = modelRect.insetBy(dx: -centerSlack, dy: -centerSlack)
