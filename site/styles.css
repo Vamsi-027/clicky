@@ -219,6 +219,17 @@ a:active { color: var(--color-accent-edge); }
 .sent__send { background: var(--color-accent); color: var(--color-accent-ink); }
 .sent__note { position: absolute; right: var(--space-lg); top: calc(-1 * var(--space-lg)); padding: var(--space-xs) var(--space-md); background: var(--color-sticky); color: var(--color-sticky-ink); font: 600 var(--text-note)/1 var(--font-hand); font-variation-settings: var(--hand-settings); rotate: 4deg; box-shadow: var(--shadow-tile); }
 
+/* ── Opening it the first time (not signed by Apple) ─── */
+.open { padding-block: var(--section-pad); }
+.open__grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: var(--space-2xl); align-items: start; }
+.open .lead { margin-top: var(--space-sm); }
+.open__steps { margin: 0; padding: 0; list-style: none; counter-reset: open-step; }
+.open__steps li { counter-increment: open-step; display: grid; grid-template-columns: 44px minmax(0, 1fr); column-gap: var(--space-md); padding: var(--space-sm) 0; }
+.open__steps li::before { content: counter(open-step); grid-row: span 2; display: grid; place-items: center; width: 44px; height: 44px; border-radius: var(--radius-pill); background: var(--color-paper-2); color: var(--color-accent-deep); font: 700 var(--text-lg)/1 var(--font-display); font-variation-settings: var(--display-settings); }
+.open__steps strong { font: 600 var(--text-lg)/1.3 var(--font-display); font-variation-settings: var(--display-settings); color: var(--color-ink); }
+.open__steps span { color: var(--color-ink-2); }
+.hero__terms a { color: var(--color-ink-2); text-underline-offset: 3px; }
+
 /* ── Close: the blue band ─────────────────────────────── */
 .close { padding-block: var(--band-pad); background: var(--color-accent); color: var(--color-accent-ink); }
 .close__inner { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-xl); align-items: center; }
@@ -253,7 +264,7 @@ a:active { color: var(--color-accent-edge); }
 @media (max-width: 60rem) {
   .bar__nav { display: none; }
   .bar__inner { grid-template-columns: minmax(0, 1fr) auto; }
-  .hero__grid, .privacy__grid, .head { grid-template-columns: minmax(0, 1fr); gap: var(--space-xl); }
+  .hero__grid, .privacy__grid, .open__grid, .head { grid-template-columns: minmax(0, 1fr); gap: var(--space-xl); }
   .desk { min-height: 460px; }
   .asks__inner { grid-template-columns: minmax(0, 1fr); gap: var(--space-md); }
   .desk { min-height: 480px; }
